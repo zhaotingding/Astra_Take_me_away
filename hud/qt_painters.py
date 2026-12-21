@@ -954,6 +954,10 @@ class HUDPainting:
                 gap = q['pace_gap']
                 qcolor = quota_color(gap, theme['dark'])
                 tip = f"额度{q['remaining_text']} · 每格为总额度的 1/{segments}"
+                if q['pending']:
+                    tip = '等待 Codex 写入该周期的新额度。刷新只重读本机日志，不会请求服务器。'
+                elif q['observed_at'] is not None:
+                    tip += time.strftime(' · 记录于 %m-%d %H:%M:%S', time.localtime(q['observed_at']))
                 if gap is not None:
                     difference = f'{gap:+.1f}'
                     if 10 < abs(gap) < 10.05:

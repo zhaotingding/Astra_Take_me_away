@@ -12,6 +12,38 @@ from meter import read_official
 
 RAW=dict(limit_id='codex',primary=dict(used_percent=20,window_minutes=300,resets_at=10000),secondary=dict(used_percent=30,window_minutes=10080,resets_at=20000))
 class AccountTests(unittest.TestCase):
+    def test_plus_windows_update_independently_and_expired_readings_stay_expired(self):
+        from accounts import QuotaReadings
+        readings = QuotaReadings()
+        now = 10005
+        readings.observe(dict(RAW, plan_type='plus'), 9999, 0, now)
+        self.assertTrue(readings.display(now)[0][0]['pending'])
+        readings.observe(dict(plan_type='plus', primary=dict(RAW['secondary'],used_percent=15)), 10004, 0, now)
+        readings.observe(dict(plan_type='plus', secondary=dict(RAW['primary'],used_percent=2,resets_at=28000)), 10002, 0, now)
+        rows, stamp = readings.display(now)
+        self.assertEqual([row['remaining_percent'] for row in rows], [98,85])
+        self.assertEqual(stamp, 10004)
+        self.assertEqual([row['observed_at'] for row in rows], [10002,10004])
+        readings.observe(dict(RAW,plan_type='plus'),10005,0,now)
+        self.assertEqual(readings.display(now)[0][0]['remaining_percent'], 98)
+        readings.observe(dict(RAW,plan_type='plus'),9999,0,now)
+        self.assertEqual(readings.display(now)[0][0]['remaining_percent'], 98)
+        readings.observe(dict(plan_type='pro',primary=RAW['secondary']),10005,0,now)
+        self.assertEqual([row['window_minutes'] for row in readings.display(now)[0]], [10080])
+
+    def test_recovery_respects_login_bucket_and_snapshot_dates(self):
+        from accounts import QuotaReadings
+        readings = QuotaReadings()
+        weekly = dict(plan_type='plus', secondary=RAW['secondary'])
+        readings.observe(weekly, 10001, 10000, 10003)
+        for at, bucket in [(9999,'codex'),(20000,'codex'),(10002,'other')]:
+            readings.observe(dict(plan_type='plus',limit_id=bucket,
+                                  primary=dict(RAW['primary'],resets_at=28000)), at, 10000, 10003)
+        rows, stamp = readings.display(10003)
+        self.assertTrue(rows[0]['pending'])
+        self.assertIsNone(rows[0]['remaining_percent'])
+        self.assertEqual(stamp, 10001)
+
     def test_plus_clock_order_follows_period_not_primary(self):
         raw = dict(planType='Plus', primary=RAW['secondary'], secondary=RAW['primary'])
         bucket = snapshot(raw, 9000, 0, 9100)['limits'][0]
@@ -29,7 +61,7 @@ class AccountTests(unittest.TestCase):
         snap = build_hud_snapshot(windows=display_windows(bucket), now_wall=10001)
         missing, weekly = snap['quotas']
         self.assertEqual(len(bucket['windows']), 1)
-        self.assertEqual((missing['reset_text'], missing['clock_text'], missing['remaining_text']), ('待刷新','—','未知'))
+        self.assertEqual((missing['reset_text'], missing['clock_text'], missing['remaining_text']), ('等新快照','—','未知'))
         self.assertIsNone(missing['time_left_percent'])
         self.assertEqual(snap['lowest_quota'], weekly)
         self.assertEqual(weekly['remaining_percent'], 70)

@@ -1,6 +1,7 @@
 """Offline account-boundary detection. Auth files are stat'ed, never opened."""
 
 from datetime import datetime, timezone
+import heapq
 import json
 import math
 from pathlib import Path
@@ -67,6 +68,13 @@ def windows(raw, *, keep_unknown=False):
     return result
 
 
+def _current(window, at, now):
+    reset = window['resets_at']
+    if type(reset) in (float, int):
+        return math.isfinite(reset) and reset > now
+    return now - at <= 600
+
+
 def snapshot(raw, at, not_before, now, *, allow_last_observation=False):
     if not isinstance(raw, dict) or at is None or at < not_before or at > now + 5:
         return None
@@ -76,15 +84,7 @@ def snapshot(raw, at, not_before, now, *, allow_last_observation=False):
     # A reset time is a freshness boundary, not proof the quota has refilled.
     if allow_last_observation:
         # A dated reading remains useful until that particular window resets.
-        parsed = [
-            w
-            for w in parsed
-            if (
-                math.isfinite(w['resets_at']) and w['resets_at'] > now
-                if type(w['resets_at']) in (float, int)
-                else now - at <= 600
-            )
-        ]
+        parsed = [w for w in parsed if _current(w, at, now)]
         if not parsed:
             return None
     elif now - at > 600 or any(
@@ -132,19 +132,58 @@ def display_windows(bucket):
     ]
 
 
-def read_local_limits(home, now=None):
-    import time
+class QuotaReadings:
+    """浮窗按周期缓存读数。仅 Plus 的同一额度桶可以拼合部分快照。"""
+    def __init__(self):
+        self.plan = None
+        self.latest = None
+        self.rows = {}
 
-    now = time.time() if now is None else now
-    boundary = AccountBoundary(home)
-    best = None
-    best_at = 0
+    def observe(self, raw, at, not_before, now):
+        if not isinstance(raw, dict) or at is None or not not_before <= at <= now + 5:
+            return
+        if (raw.get('limit_id') or raw.get('limitId') or 'codex') != 'codex':
+            return
+        rows = windows(raw)
+        if not rows:
+            return
+        plan = str(raw.get('plan_type') or raw.get('planType') or '').strip().lower()
+        split = (plan == self.plan == 'plus' and self.rows.keys() <= {300, 10080}
+                 and all(w['window_minutes'] in (300, 10080) for w in rows))
+        if not split:
+            if self.latest is not None and at < self.latest:
+                return
+            self.rows.clear()
+        self.latest = at if self.latest is None else max(self.latest, at)
+        self.plan = plan
+        for row in rows:
+            period = row['window_minutes']
+            previous = self.rows.get(period)
+            # 新的周读数可能仍携带上一周期已过期的短窗，不让它覆盖重置后的读数。
+            if previous and _current(previous, previous['observed_at'], now) and not _current(row, at, now):
+                continue
+            if not previous or at >= previous['observed_at']:
+                self.rows[period] = dict(row, observed_at=at)
+
+    def display(self, now):
+        # 先选同一周期的最新记录再验证时效，避免过期后倒退到更早的读数。
+        rows = [w for w in self.rows.values() if _current(w, w['observed_at'], now)]
+        at = max((w['observed_at'] for w in rows), default=None)
+        return display_windows(dict(plan=self.plan, bucket='codex', windows=rows)), at
+
+
+def recent_limit_events(home):
+    from catalog import rollout_paths
     # Bounded tail reads inspect usage events only; do not open credentials or start any service.
-    paths = [
-        p for folder in ('sessions', 'archived_sessions') for p in (Path(home) / folder).rglob('*.jsonl')
-    ]
-    paths.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    for p in paths[:24]:
+    def dated_paths():
+        for name in rollout_paths(home):
+            p = Path(name)
+            try:
+                yield p.stat().st_mtime_ns, p
+            except OSError:
+                continue
+
+    for _, p in heapq.nlargest(24, dated_paths()):
         try:
             with p.open('rb') as f:
                 size = p.stat().st_size
@@ -160,16 +199,31 @@ def read_local_limits(home, now=None):
                     r = json.loads(line)
                 except (ValueError, UnicodeError):
                     continue
-                payload = r.get('payload') or {}
-                if r.get('type') != 'event_msg' or payload.get('type') != 'token_count':
+                if not isinstance(r, dict) or r.get('type') != 'event_msg':
                     continue
+                payload = r.get('payload')
+                if not isinstance(payload, dict) or payload.get('type') != 'token_count':
+                    continue
+                raw = payload.get('rate_limits')
                 at = timestamp(r.get('timestamp'))
-                value = snapshot(payload.get('rate_limits'), at, boundary.not_before, now)
-                if value and at >= best_at:
-                    best = value
-                    best_at = at
+                if isinstance(raw, dict) and at is not None:
+                    yield raw, at
         except OSError:
             continue
+
+
+def read_local_limits(home, now=None):
+    import time
+
+    now = time.time() if now is None else now
+    boundary = AccountBoundary(home)
+    best = None
+    best_at = 0
+    for raw, at in recent_limit_events(home):
+        value = snapshot(raw, at, boundary.not_before, now)
+        if value and at >= best_at:
+            best = value
+            best_at = at
     if auth_signature(home) != boundary.signature:
         best = None
     return best or dict(

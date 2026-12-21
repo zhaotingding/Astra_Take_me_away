@@ -182,7 +182,7 @@ class Widget(RuntimeEngine):
         self.session_menu = tk.Menu(self.menu, tearoff=False)
         self.session_menu.add_command(label='自动跟随当前对话', command=self.enable_follow)
         self.session_menu.add_command(label='手动选择对话…', command=self.choose)
-        self.session_menu.add_command(label='刷新额度快照', command=self.refresh_official)
+        self.session_menu.add_command(label='刷新额度快照', command=self.request_quota_refresh)
         self.session_menu.add_separator()
         self.session_menu.add_command(label='速度按整轮耗时计算，含工具与等待', state='disabled')
         self.menu.add_cascade(label='对话与额度', menu=self.session_menu)

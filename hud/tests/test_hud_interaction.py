@@ -182,6 +182,82 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertEqual([q['window_minutes'] for q in w.hud_snapshot()['quotas']], [10080])
         self.assertNotIn('clock-1', [key for _,key,_ in w._hit_regions])
 
+    def test_plus_manual_refresh_reads_another_thread_after_reset(self):
+        import json
+        from datetime import datetime, timezone
+        w = self.w
+        now = int(time.time())
+        w.loading = False
+        w.meter.home.mkdir(exist_ok=True)
+        (w.meter.home/'auth.json').touch()
+        from accounts import AccountBoundary
+        w.account_boundary = AccountBoundary(w.meter.home)
+        w.account_boundary.not_before = now-200
+        week = dict(window_minutes=10080,used_percent=15,resets_at=now+500000)
+        old = dict(window_minutes=300,used_percent=95,resets_at=now-50)
+        w.tail = SimpleNamespace(rate_limits=dict(plan_type='plus',primary=old,secondary=week), rate_limits_at=now-60)
+        w.refresh_official()
+        w.tail = None
+        self.assertTrue(w.windows[0]['pending'])
+        folder = w.meter.home/'sessions'
+        folder.mkdir(exist_ok=True)
+        def event(at, window):
+            return json.dumps(dict(type='event_msg',timestamp=datetime.fromtimestamp(at,timezone.utc).isoformat(),
+                              payload=dict(type='token_count',rate_limits=dict(plan_type='plus',primary=window))))+'\n'
+        (folder/'other.jsonl').write_text(event(now-20,dict(old,used_percent=3,resets_at=now+17200)) +
+                                         event(now-10,week)+'{bad}\n', encoding='utf8')
+        def refresh_from_menu():
+            menu = self.app.activePopupWidget()
+            sub = next(a.menu() for a in menu.actions() if a.text() == '对话与额度')
+            next(a for a in sub.actions() if a.text() == '刷新额度快照').trigger()
+            menu.close()
+
+        QTimer.singleShot(0, refresh_from_menu)
+        w._show_context_menu(w.geometry().center())
+        for _ in range(100):
+            QTest.qWait(15)
+            w.pump_queue()
+            if not w.official_busy:
+                break
+        self.assertFalse(w.official_busy)
+        w.refresh_official()
+        self.assertEqual([row['remaining_percent'] for row in w.windows], [97,85])
+        self.assertEqual(w.windows[0]['resets_at'], now+17200)
+        self.assertIn('已更新', w._toast_text)
+
+    def test_pending_quota_scan_throttled_and_dropped_after_login_change(self):
+        from accounts import AccountBoundary
+        w = self.w
+        w.meter.home.mkdir(exist_ok=True)
+        auth = w.meter.home/'auth.json'
+        auth.write_text('account1')
+        w.account_boundary = AccountBoundary(w.meter.home)
+        w.app_active = True
+        now = time.time()
+        week = dict(window_minutes=10080,used_percent=15,resets_at=now+500000)
+        short = dict(window_minutes=300,used_percent=3,resets_at=now+17500)
+        raw = dict(plan_type='plus', primary=week)
+        w.refresh_official([(raw, now)])
+        self.assertTrue(w.windows[0]['pending'])
+        with patch('runtime.threading.Thread') as worker:
+            w.tick_update()
+            self.assertTrue(w.official_busy)
+            w._on_quota_scan(0, True, [])
+            self.assertIn('等待 Codex', w._toast_text)
+            w.tick_update()
+            worker.assert_called_once()
+            self.assertIsNone(w.windows[0]['remaining_percent'])
+            w.request_quota_refresh()
+            self.assertEqual(worker.call_count, 2)
+            late = [(dict(plan_type='plus',primary=short,secondary=week),now)]
+            auth.write_text('another login')
+            w._on_quota_scan(0, True, late)
+            self.assertTrue(w.windows[0]['pending'])
+            self.assertTrue(w.account_boundary.poll(time.time()))
+            w.reset_account()
+            w._on_quota_scan(0, False, late)
+            self.assertEqual(w.windows, [])
+
     def test_brand_replaces_chat_and_model_names_in_both_headers(self):
         w = self.w
         snap = w.hud_snapshot()

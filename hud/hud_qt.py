@@ -293,6 +293,9 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             manual = self._watch_dialog and self._watch_dialog.task
             self.auto_probe.tick(manual_busy=bool(manual and not manual.manual))
 
+    def _quota_notice(self, message):
+        self._show_toast(message, seconds=3)
+
     def _show_toast(self, text, seconds=1.6):
         self._toast_text = text
         self._toast_until = time.monotonic() + seconds

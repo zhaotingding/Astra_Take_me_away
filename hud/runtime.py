@@ -1,4 +1,5 @@
 """UI-independent session routing, telemetry, and shared preferences."""
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import time
 
 from local_io import StatusWriter
 from native_window import create_mutex, windows_dll
-from accounts import AccountBoundary, display_windows, snapshot, timestamp, windows as quota_windows
+from accounts import AccountBoundary, QuotaReadings, auth_signature, recent_limit_events
 from astra_watch import visible_watch, watch_turn
 from catalog import CatalogRefresh, read_catalog
 from composer import ComposerStrip, free_composer_slot
@@ -125,6 +126,7 @@ class RuntimeEngine:
         self.closed = False
         self.exit_code = 0
         self.official_busy = False
+        self.next_quota_scan = 0
         self.count_busy = False
         self.follow = True
         self.loading = True
@@ -716,18 +718,65 @@ class RuntimeEngine:
                 self.sync_performance()
             self.draw()
 
-    def refresh_official(self):
+    def refresh_official(self, events=()):
         now = time.time()
+        if self.last_quota_observation is None:
+            self.last_quota_observation = QuotaReadings()
+        readings = self.last_quota_observation
+        for raw, at in events:
+            readings.observe(raw, at, self.account_boundary.not_before, now)
         if self.tail:
-            raw, at = self.tail.rate_limits, self.tail.rate_limits_at
-            if (at is not None and self.account_boundary.not_before <= at <= now+5 and quota_windows(raw)
-                    and (not self.last_quota_observation or at >= self.last_quota_observation[1])):
-                self.last_quota_observation = (raw, at)
-        raw, at = self.last_quota_observation or (None, None)
-        value = snapshot(raw, at, self.account_boundary.not_before, now, allow_last_observation=True)
-        self.windows = display_windows(value['limits'][0] if value else None)
-        self.official_at = value['observed_at'] if value else None
-        self.quota_caption = snapshot_caption(at if value else None, now)
+            readings.observe(self.tail.rate_limits, self.tail.rate_limits_at, self.account_boundary.not_before, now)
+        self.windows, at = readings.display(now)
+        self.official_at = datetime.fromtimestamp(at, timezone.utc).isoformat() if at is not None else None
+        self.quota_caption = snapshot_caption(at, now)
+
+    def request_quota_refresh(self, *, manual=True):
+        if self.closed:
+            return
+        if self.official_busy or not self.account_boundary.signature:
+            if manual:
+                self._quota_notice('正在读取本地快照' if self.official_busy else '等待确认 Codex 登录')
+            return
+        self.official_busy = True
+        self.next_quota_scan = time.monotonic() + 60
+        home = self.meter.home
+        generation = self.account_boundary.generation
+        if manual:
+            self.quota_caption = '读取本地快照…'
+            self.draw()
+
+        def work():
+            try:
+                events = sorted(recent_limit_events(home), key=lambda item: item[1])
+            except (OSError, RuntimeError):
+                events = None
+            self.q.put(('quota_scan', (generation, manual, events)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_quota_scan(self, generation, manual, events):
+        if generation != self.account_boundary.generation:
+            return
+        self.official_busy = False
+        if auth_signature(self.meter.home) != self.account_boundary.signature:
+            return
+        before = self.windows
+        self.refresh_official(events or ())
+        if manual:
+            if events is None:
+                self._quota_notice('本地快照读取失败')
+            elif any(row.get('pending') for row in self.windows):
+                self._quota_notice('等待 Codex 写入新周期额度')
+            elif not self.windows:
+                self._quota_notice('暂无有效额度快照')
+            elif before == self.windows:
+                self._quota_notice('没有更新的本地快照')
+            else:
+                self._quota_notice('已更新本地额度快照')
+
+    def _quota_notice(self, message):
+        self.quota_caption = message
 
     def reset_account(self):
         self.epoch += 1
@@ -749,6 +798,8 @@ class RuntimeEngine:
         self.windows = []
         self.official_at = None
         self.last_quota_observation = None
+        self.official_busy = False
+        self.next_quota_scan = 0
         self.quota_caption = '等待快照'
         self.error = None
         self.loading = True
@@ -874,14 +925,8 @@ class RuntimeEngine:
                 self.total, self.today = value
             elif kind == 'error':
                 self.notice = str(value)
-            elif kind == 'official_done':
-                self.official_busy = False
-            elif kind == 'official':
-                buckets = value.get('limits') or []
-                bucket = next((b for b in buckets if b['bucket'] == 'codex'), buckets[0] if buckets else None)
-                self.windows = display_windows(bucket)
-                self.official_at = value.get('observed_at')
-                self.quota_caption = snapshot_caption(timestamp(self.official_at) if bucket else None, time.time())
+            elif kind == 'quota_scan':
+                self._on_quota_scan(*value)
         if frames is not None:
             self.accept_frames(frames)
         if changed:
@@ -1033,6 +1078,9 @@ class RuntimeEngine:
         if self.account_boundary.poll(time.time()):
             self.reset_account()
         self.refresh_official()
+        if (self.app_active and any(row.get('pending') for row in self.windows)
+                and time.monotonic() >= self.next_quota_scan):
+            self.request_quota_refresh(manual=False)
         self.sync_performance()
         self.draw()
         status = self.build_status_payload(geometry_str)

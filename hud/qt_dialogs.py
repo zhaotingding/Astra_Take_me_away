@@ -413,7 +413,7 @@ class DialogActions:
         chat_sub = menu.addMenu('对话与额度')
         chat_sub.addAction('自动跟随当前对话').triggered.connect(self.enable_follow)
         chat_sub.addAction('手动选择对话…').triggered.connect(self.choose)
-        chat_sub.addAction('刷新额度快照').triggered.connect(lambda: (self.refresh_official(), self.draw()))
+        chat_sub.addAction('刷新额度快照').triggered.connect(lambda: self.request_quota_refresh())
         chat_sub.addSeparator()
         info = chat_sub.addAction('速度按整轮耗时计算，含工具与等待')
         info.setEnabled(False)
