@@ -20,6 +20,29 @@ class Root:
     def deiconify(self):pass
 
 class WidgetStateTests(unittest.TestCase):
+    def test_atomic_status_heartbeat_and_failed_replace_recovery(self):
+        import json
+        from local_io import StatusWriter
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'widget-status.json'
+            writer = StatusWriter(path)
+            status = dict(updated_at=0, nested=dict(count=1))
+            with patch('local_io.time.monotonic', side_effect=[0, 1, 20, 21, 22]):
+                writer.write(status)
+                status['updated_at'] = 1
+                writer.write(status)
+                self.assertEqual(json.loads(path.read_text())['updated_at'], 0)
+                status['updated_at'] = 20
+                writer.write(status)
+                self.assertEqual(json.loads(path.read_text())['updated_at'], 20)
+                status['nested']['count'] += 1
+                with patch.object(Path, 'replace', side_effect=PermissionError), self.assertRaises(PermissionError):
+                    writer.write(status)
+                self.assertEqual(json.loads(path.read_text())['nested']['count'], 1)
+                self.assertEqual(list(path.parent.iterdir()), [path])
+                writer.write(status)
+                self.assertEqual(json.loads(path.read_text())['nested']['count'], 2)
+
     def test_snapshot_caption_stays_at_last_valid_observation(self):
         from datetime import datetime
         at = datetime(2026, 12, 21, 14, 9, 14).timestamp()

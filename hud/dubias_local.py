@@ -8,21 +8,13 @@ import tempfile
 import time
 
 from astra_watch import TARGET, probe_effort
+from local_io import desktop_codex as native_codex
 from lifecycle import KillJob
 
 
 TOOLS = Path(__file__).resolve().parent.parent / 'dubias'
 CLI = TOOLS / 'node_modules' / 'lmfpd' / 'bin' / 'fpd.js'
 NODE = TOOLS / 'node.exe'
-
-
-def native_codex():
-    # 桌面客户端更新时更换带版本号的目录，不走当前项目或环境中的同名脚本。
-    root = Path(os.environ['LOCALAPPDATA']) / 'OpenAI' / 'Codex' / 'bin'
-    candidates = [item for item in root.glob('*/codex.exe') if item.is_file()]
-    if not candidates:
-        raise FileNotFoundError('找不到桌面版 Codex CLI')
-    return max(candidates, key=lambda path: path.stat().st_mtime_ns)
 
 
 def pasted_samples(blocks):

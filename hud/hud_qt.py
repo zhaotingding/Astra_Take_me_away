@@ -1318,7 +1318,9 @@ class QtHUDWindow(QWidget, RuntimeEngine):
 
     def _show_anttrail(self):
         # 介绍在本机显示，只有点击项目链接才交给默认浏览器。
-        rect = next(r for r, action, _ in self._hit_regions if action == 'anttrail')
+        rect = next((r for r, action, _ in self._hit_regions if action == 'anttrail'), None)
+        if rect is None:
+            return
         theme = self._active_theme()
         menu = QMenu(self)
         menu.setAttribute(Qt.WA_DeleteOnClose)

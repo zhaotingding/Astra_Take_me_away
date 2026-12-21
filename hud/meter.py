@@ -18,6 +18,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 
+from local_io import desktop_codex
 from release import VERSION
 ROOT = Path(__file__).resolve().parent
 FIELDS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens")
@@ -303,12 +304,10 @@ def find_codex():
             raise ValueError("CODEX_USAGE_CODEX_BIN 指向的程序不存在")
         return override
     if os.name == "nt":
-        base = Path(os.environ.get("LOCALAPPDATA", "")) / "OpenAI" / "Codex" / "bin"
-        bases=[base]
-        bases.extend((Path(os.environ.get('LOCALAPPDATA',''))/'Packages').glob('OpenAI.Codex_*/LocalCache/Local/OpenAI/Codex/bin'))
-        candidates = sorted((p for folder in bases for p in folder.glob('*/codex.exe')), key=lambda p: p.stat().st_mtime, reverse=True)
-        if candidates:
-            return str(candidates[0].resolve())
+        try:
+            return str(desktop_codex())
+        except FileNotFoundError:
+            pass
     executable = shutil.which("codex.exe" if os.name == "nt" else "codex")
     if not executable:
         raise ValueError("未找到可用 Codex 程序；可设置 CODEX_USAGE_CODEX_BIN。本地统计仍可使用。")

@@ -1,5 +1,6 @@
 """Color-key transparency and sparse background sampling; no images or sockets."""
 import ctypes
+from native_window import windows_dll
 from ctypes import wintypes
 import os
 from statistics import median
@@ -54,8 +55,8 @@ class DesktopColors:
     def __init__(self):
         self.available=os.name=='nt'
         if not self.available:return
-        self.u=ctypes.WinDLL('user32',use_last_error=True)
-        self.g=ctypes.WinDLL('gdi32',use_last_error=True)
+        self.u=windows_dll('user32')
+        self.g=windows_dll('gdi32')
         self.u.GetDC.argtypes=[wintypes.HWND];self.u.GetDC.restype=wintypes.HDC
         self.u.ReleaseDC.argtypes=[wintypes.HWND,wintypes.HDC]
         self.u.GetCursorPos.argtypes=[ctypes.POINTER(wintypes.POINT)]

@@ -5,6 +5,30 @@ No shell/taskbar entry and no focus activation on display or interaction.
 import ctypes
 from ctypes import wintypes
 import os
+from functools import lru_cache
+
+
+@lru_cache(maxsize=None)
+def windows_dll(name):
+    return ctypes.WinDLL(name, use_last_error=True)
+
+
+def create_mutex(name):
+    if os.name != 'nt':
+        return True
+    kernel = windows_dll('kernel32')
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel.CreateMutexW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    ctypes.set_last_error(0)
+    handle = kernel.CreateMutexW(None, False, 'Local\\' + name)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if ctypes.get_last_error() == 183:
+        kernel.CloseHandle(handle)
+        return None
+    return handle
+
 
 WS_EX_APPWINDOW = 0x00040000
 WS_EX_TOOLWINDOW = 0x00000080
@@ -36,7 +60,7 @@ class _WindowCompositionAttributeData(ctypes.Structure):
 def foreground_window():
     if os.name != 'nt':
         return None
-    api = ctypes.windll.user32
+    api = windows_dll('user32')
     api.GetForegroundWindow.restype = wintypes.HWND
     return api.GetForegroundWindow()
 
@@ -46,7 +70,7 @@ def restore_initial_focus(previous, overlay):
     # focus stolen by this exact wrapper; never override a user's intervening switch.
     if not previous or not overlay or foreground_window() != overlay:
         return
-    api = ctypes.windll.user32
+    api = windows_dll('user32')
     api.IsWindow.argtypes = [wintypes.HWND]
     api.SetForegroundWindow.argtypes = [wintypes.HWND]
     if api.IsWindow(previous):
@@ -61,7 +85,7 @@ def configure_hwnd(handle):
     """Apply zero-focus, zero-taskbar overlay extended styles to any native HWND."""
     if os.name != 'nt' or not handle:
         return None
-    api = ctypes.WinDLL('user32', use_last_error=True)
+    api = windows_dll('user32')
     api.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
     api.GetWindowLongPtrW.restype = ctypes.c_ssize_t
     api.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
@@ -91,7 +115,7 @@ def configure_hwnd(handle):
 def configure_overlay(root):
     if os.name != 'nt':
         return None
-    api = ctypes.WinDLL('user32', use_last_error=True)
+    api = windows_dll('user32')
     api.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
     api.GetAncestor.restype = wintypes.HWND
     handle = api.GetAncestor(root.winfo_id(), 2)
@@ -105,7 +129,7 @@ def show_hwnd_noactivate(handle):
     if os.name != 'nt' or not handle:
         return None
     hwnd = configure_hwnd(handle)
-    api = ctypes.WinDLL('user32', use_last_error=True)
+    api = windows_dll('user32')
     api.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
     api.SetWindowPos.argtypes = [
         wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT
@@ -133,8 +157,8 @@ def apply_acrylic(handle, enabled, tint_abgr=0xB8121620, width=0, height=0, radi
     if os.name != 'nt' or not handle:
         return False
     try:
-        user32 = ctypes.WinDLL('user32', use_last_error=True)
-        gdi32 = ctypes.WinDLL('gdi32', use_last_error=True)
+        user32 = windows_dll('user32')
+        gdi32 = windows_dll('gdi32')
         set_wca = getattr(user32, 'SetWindowCompositionAttribute', None)
         if set_wca is None:
             return False

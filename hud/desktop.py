@@ -13,6 +13,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 import release
+from local_io import write_json_atomic
 from lifecycle import runtime_dir, stop_watcher
 from meter import default_home
 from widget_control import WidgetRequests, SHOW_PANEL
@@ -48,7 +49,10 @@ def legacy_handoff(data, restore=False):
     elif not stop.exists():
         status = old/'data'/'widget-status.json'
         if status.is_file():
-            probe = json.loads(status.read_text(encoding='utf-8')).get('auto_probe', {})
+            try:
+                probe = json.loads(status.read_text(encoding='utf-8')).get('auto_probe', {})
+            except ValueError as exc:
+                raise RuntimeError('旧版状态文件正在更新，请稍后重试。') from exc
             if probe.get('running') or probe.get('queued'):
                 raise RuntimeError('请在旧浮窗完成抽测后重试。')
         try:
@@ -109,7 +113,7 @@ def main():
         hud.show_settings()
     receipt = dict(version=release.VERSION, pid=os.getpid(), theme=hud.skin, data=str(data),
                    exe=sys.executable, mode=hud.auto_probe.mode)
-    (ROOT/'instance.json').write_text(json.dumps(receipt), encoding='utf-8')
+    write_json_atomic(ROOT/'instance.json', receipt)
     for file in (ROOT/'updates').glob(f'{release.APP_ID}-*-windows-x64.exe'):
         try:
             file.unlink()

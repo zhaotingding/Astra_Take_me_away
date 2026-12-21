@@ -1,5 +1,6 @@
 """Forward an explicit open request to the single HUD for a local Codex home."""
 import ctypes
+from native_window import windows_dll
 from ctypes import wintypes
 import hashlib
 import os
@@ -15,7 +16,7 @@ SHOW_PANEL = 'open-astra-panel'
 
 def instance_name(home):
     # Keep the mutex compatible with the pre-HUD widget during an upgrade.
-    key = hashlib.sha256((str(home) + 'automatic-v04').encode()).hexdigest()[:24]
+    key = hashlib.sha256((str(Path(home).resolve()) + 'automatic-v04').encode()).hexdigest()[:24]
     return 'CodexUsageWidget_' + key
 
 
@@ -26,7 +27,7 @@ class WidgetRequests:
         self.actions = {}
 
     def running(self):
-        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel = windows_dll('kernel32')
         kernel.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
         kernel.OpenMutexW.restype = wintypes.HANDLE
         kernel.CloseHandle.argtypes = [wintypes.HANDLE]

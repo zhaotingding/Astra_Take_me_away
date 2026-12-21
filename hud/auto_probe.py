@@ -10,6 +10,7 @@ import secrets
 import sqlite3
 import time
 
+from local_io import write_json_atomic
 from accounts import auth_signature, timestamp
 from catalog import local_rollout
 from astra_watch import TARGET, probe_effort
@@ -89,13 +90,19 @@ class DesktopTurns:
                 if (b'"session_meta"' not in head and b'"task_started"' not in head
                         and not (self.pending and b'"turn_context"' in head)):
                     continue
-                obj = json.loads(line)
-                p = obj.get('payload') or {}
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict) or not isinstance(obj.get('payload'), dict):
+                    continue
+                p = obj['payload']
                 if obj.get('type') == 'session_meta':
                     owner = p.get('id')
                     continue
                 if owner == thread and obj.get('type') == 'turn_context':
-                    turn = self.pending.pop((thread, p.get('turn_id')), None)
+                    ident = p.get('turn_id')
+                    turn = self.pending.pop((thread, ident), None) if isinstance(ident, str) else None
                     if turn:
                         turn.effort = probe_effort(price_identity(p)[2])
                         turns.append(turn)
@@ -105,7 +112,7 @@ class DesktopTurns:
                     continue
                 attr = p.get('turn_attribution') or {}
                 ident = p.get('turn_id')
-                if (attr.get('turn_trigger') != 'composer' or attr.get('parent_turn_id')
+                if (not isinstance(attr, dict) or attr.get('turn_trigger') != 'composer' or attr.get('parent_turn_id')
                         or not isinstance(ident, str) or not UUID.fullmatch(ident)):
                     continue
                 first = self.first.setdefault(thread, ident) == ident and created >= int(self.since)
@@ -209,10 +216,8 @@ class AutoProbe:
             return
         # 仅保留已结束任务的关联信息和排名，不保存题目、回答、对话标题或登录内容。
         saved = dict(login=self.login, records=[asdict(p) for p in self.history])
-        temp = self.history_path.with_suffix('.tmp')
         try:
-            temp.write_text(json.dumps(saved, ensure_ascii=False), encoding='utf-8')
-            temp.replace(self.history_path)
+            write_json_atomic(self.history_path, saved)
             self.history_error = ''
         except OSError:
             self.history_error = '记录暂存于内存，无法写入本地。'
@@ -242,10 +247,8 @@ class AutoProbe:
         if type(retries) is not int or not 0 <= retries <= MAX_RETRIES:
             raise ValueError('补抽次数须为 0、1 或 2')
         settings = dict(new=new, random=random, login=self.login, percent=percent, retries=retries)
-        tmp = self.path.with_suffix('.tmp')
         try:
-            tmp.write_text(json.dumps(settings), encoding='utf-8')
-            tmp.replace(self.path)
+            write_json_atomic(self.path, settings)
             self.percent = percent
             self.retries = retries
             self.error = ''

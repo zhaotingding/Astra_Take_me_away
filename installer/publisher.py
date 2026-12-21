@@ -15,12 +15,18 @@ def dpapi(value, protect):
     result = Blob()
     api = ct.windll.crypt32
     transform = api.CryptProtectData if protect else api.CryptUnprotectData
+    transform.argtypes = [ct.POINTER(Blob), ct.c_wchar_p if protect else ct.POINTER(ct.c_wchar_p),
+                          ct.POINTER(Blob), ct.c_void_p, ct.c_void_p, ct.c_uint32, ct.POINTER(Blob)]
+    transform.restype = ct.c_int
+    free = ct.windll.kernel32.LocalFree
+    free.argtypes = [ct.c_void_p]
+    free.restype = ct.c_void_p
     if not transform(ct.byref(source), None, None, None, None, 1, ct.byref(result)):
         raise ct.WinError()
     try:
         return ct.string_at(result.data, result.size)
     finally:
-        ct.windll.kernel32.LocalFree(ct.c_void_p(result.data))
+        free(result.data)
 
 
 def key(test=False, create=False):

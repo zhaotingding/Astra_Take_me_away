@@ -1,6 +1,9 @@
 """Windows desktop lifecycle: a small logon watcher starts/stops only our widget tree."""
 import argparse
 import ctypes
+from native_window import windows_dll, create_mutex as mutex
+from accounts import auth_signature
+from local_io import StatusWriter
 from ctypes import wintypes
 import hashlib
 import json
@@ -25,7 +28,7 @@ def runtime_dir():
 
 def desktop_windows():
     if os.name!='nt':return []
-    u=ctypes.WinDLL('user32',use_last_error=True);k=ctypes.WinDLL('kernel32',use_last_error=True)
+    u=windows_dll('user32');k=windows_dll('kernel32')
     u.GetWindow.argtypes=[wintypes.HWND,wintypes.UINT];u.GetWindow.restype=wintypes.HWND
     u.IsWindowVisible.argtypes=[wintypes.HWND];u.GetWindowThreadProcessId.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.DWORD)]
     u.GetClassNameW.argtypes=[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int]
@@ -72,7 +75,7 @@ class KillJob:
     def __init__(self,process):
         self.handle=None
         if os.name!='nt':return
-        k=self.k=ctypes.WinDLL('kernel32',use_last_error=True)
+        k=self.k=windows_dll('kernel32')
         class Basic(ctypes.Structure):
             _fields_=[('a',ctypes.c_int64),('b',ctypes.c_int64),('flags',wintypes.DWORD),('min',ctypes.c_size_t),('max',ctypes.c_size_t),('count',wintypes.DWORD),('affinity',ctypes.c_size_t),('priority',wintypes.DWORD),('scheduling',wintypes.DWORD)]
         class IO(ctypes.Structure):_fields_=[('v',ctypes.c_uint64*6)]
@@ -89,7 +92,7 @@ class KillJob:
 
 def request_close(pid):
     if os.name!='nt':return
-    u=ctypes.WinDLL('user32',use_last_error=True)
+    u=windows_dll('user32')
     u.GetWindowThreadProcessId.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.DWORD)]
     u.PostMessageW.argtypes=[wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM]
     @ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)
@@ -139,13 +142,6 @@ class Runner:
         if self.job:self.job.close();self.job=None
         self.child=None
 
-def mutex(name):
-    if os.name!='nt':return True
-    k=ctypes.WinDLL('kernel32',use_last_error=True)
-    k.CreateMutexW.argtypes=[ctypes.c_void_p,wintypes.BOOL,wintypes.LPCWSTR];k.CreateMutexW.restype=wintypes.HANDLE
-    handle=k.CreateMutexW(None,False,'Local\\'+name)
-    return None if ctypes.get_last_error()==183 else handle
-
 def read_config(path):
     c=json.loads(Path(path).read_text(encoding='utf-8'))
     if not Path(c['plugin_root'],'widget.py').is_file() or not Path(c['pythonw']).is_file():raise ValueError('Invalid installed runtime')
@@ -155,11 +151,9 @@ def supervise(path):
     path=Path(path);lock=mutex('CodexUsageLifecycle_'+hashlib.sha256(str(path).encode()).hexdigest()[:20])
     if not lock:return
     config=read_config(path);runner=Runner(config);status=path.with_name('supervisor-state.json')
+    writer = StatusWriter(status)
     def signature():
-        try:
-            s=(Path(config.get('codex_home',str(Path.home()/'.codex')))/'auth.json').stat()
-            return (s.st_ino,s.st_mtime_ns,s.st_size)
-        except OSError:return None
+        return auth_signature(config.get('codex_home', Path.home()/'.codex'))
     auth=signature();last_hosts=None
     try:
         while True:
@@ -176,7 +170,7 @@ def supervise(path):
                            managed_session=runner.policy.session,action=action,updated_at=time.time(),version=config.get('version'),
                            child_job_managed=bool(runner.job and runner.job.handle),plugin_root=config['plugin_root'],
                            paused=runner.paused,retries=runner.failures,network_listener=False)
-                tmp=status.with_suffix('.tmp');tmp.write_text(json.dumps(value),encoding='utf-8');tmp.replace(status)
+                writer.write(value)
             except (OSError,ValueError):pass
             time.sleep(1)
     finally:runner.stop()
@@ -185,7 +179,7 @@ def stop_watcher(target):
     (target/'stop.request').write_text('stop',encoding='utf-8')
     try:pid=json.loads((target/'supervisor-state.json').read_text())['pid']
     except (OSError,ValueError,KeyError):return
-    k=ctypes.WinDLL('kernel32',use_last_error=True)
+    k=windows_dll('kernel32')
     k.OpenProcess.argtypes=[wintypes.DWORD,wintypes.BOOL,wintypes.DWORD];k.OpenProcess.restype=wintypes.HANDLE
     k.WaitForSingleObject.argtypes=[wintypes.HANDLE,wintypes.DWORD];k.CloseHandle.argtypes=[wintypes.HANDLE]
     handle=k.OpenProcess(0x100000,False,pid)
@@ -210,6 +204,11 @@ def install(root=None):
     root=Path(root or Path(__file__).parent).resolve();python=Path(sys.executable)
     if python.with_name('pythonw.exe').exists():python=python.with_name('pythonw.exe')
     python=python.resolve()
+    # The legacy scheduled task runs this module outside the checkout.
+    for name in ('accounts.py', 'native_window.py', 'local_io.py'):
+        source = Path(__file__).with_name(name)
+        if source.resolve() != (target/name).resolve():
+            shutil.copy2(source, target/name)
     launcher=target/'lifecycle.py'
     if launcher.resolve()!=Path(__file__).resolve():shutil.copy2(__file__,launcher)
     startup=target/'startup.py'

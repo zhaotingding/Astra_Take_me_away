@@ -55,8 +55,10 @@ def freeze(work, version, test, pub):
     channel = (HUD/'release.py').read_text(encoding='utf-8')
     if test:
         shutil.copy2(HERE/'test_driver.py', src)
-        channel = channel.replace('TEST = False', 'TEST = True').replace(release.PUBLIC_KEY, pub)
-        channel = channel.replace(release.VERSION, version)
+        for name, value in [('TEST', True), ('PUBLIC_KEY', pub), ('VERSION', version)]:
+            channel, count = re.subn(rf'^{name} = .*$', f'{name} = {value!r}', channel, flags=re.M)
+            if count != 1:
+                raise ValueError(f'Missing or duplicate release assignment: {name}')
         channel += "\nBASE = 'http://127.0.0.1:49261/releases'\n"
     (src/'release.py').write_text(channel, encoding='utf-8')
     icon(work/'astra.ico')
@@ -128,6 +130,8 @@ def main():
     version = args.test_version if test else release.VERSION
     assert re.fullmatch(r'(?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2}', version)
     if not test:
+        if not re.search(rf'^\*\*Windows x64\*\* .* v{re.escape(version)}$', (ROOT/'README.md').read_text(encoding='utf-8'), re.M):
+            raise ValueError('Version mismatch in README.md')
         for file in (HUD/'plugin.json', HUD/'.codex-plugin'/'plugin.json'):
             if json.loads(file.read_text(encoding='utf-8'))['version'] != version:
                 raise ValueError(f'Version mismatch in {file}')

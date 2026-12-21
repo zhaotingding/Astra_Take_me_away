@@ -11,6 +11,8 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
+from local_io import StatusWriter
+from native_window import create_mutex, windows_dll
 from accounts import AccountBoundary, display_windows, snapshot, timestamp, windows as quota_windows
 from astra_watch import visible_watch, watch_turn
 from catalog import CatalogRefresh, read_catalog
@@ -94,6 +96,7 @@ class RuntimeEngine:
 
     def _init_runtime_state(self, thread=None, home=None, data=None):
         self.meter = Meter(home, data)
+        self.status_writer = StatusWriter(self.meter.data / 'widget-status.json')
         self.preferences_path = self.meter.data / 'ui-settings.json'
         prefs = read_preferences(self.preferences_path)
         self.skin = prefs['skin']
@@ -299,22 +302,11 @@ class RuntimeEngine:
     def lock_instance(self):
         if os.name != 'nt':
             return True
-        import ctypes
-
-        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-        kernel.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
-        kernel.CreateMutexW.restype = ctypes.c_void_p
-        handle = kernel.CreateMutexW(None, False, 'Local\\' + instance_name(self.meter.home))
+        handle = create_mutex(instance_name(self.meter.home))
         if not handle:
-            raise ctypes.WinError(ctypes.get_last_error())
-        duplicate = ctypes.get_last_error() == 183
-        if duplicate:
-            kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-            kernel.CloseHandle(handle)
             return False
         if self.mutex:
-            kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-            kernel.CloseHandle(self.mutex)
+            windows_dll('kernel32').CloseHandle(self.mutex)
         self.mutex = handle
         return True
 
@@ -1105,10 +1097,7 @@ class RuntimeEngine:
         self.draw()
         status = self.build_status_payload(geometry_str)
         try:
-            serialized = json.dumps(status, ensure_ascii=False)
-            if self.thread:
-                (self.meter.data / ('widget-status-' + self.thread + '.json')).write_text(serialized, encoding='utf-8')
-            (self.meter.data / 'widget-status.json').write_text(serialized, encoding='utf-8')
+            self.status_writer.write(status)
         except OSError:
             pass
 

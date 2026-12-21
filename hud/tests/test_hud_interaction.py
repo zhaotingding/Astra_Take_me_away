@@ -304,6 +304,8 @@ class HUDInteractionTests(unittest.TestCase):
         from PySide6.QtCore import QUrl
         from PySide6.QtWidgets import QMenu
         w = self.w
+        w._show_anttrail()
+        self.assertFalse(w._menu_open)
         self.expand()
         height = w.logical_height
         rects = {action: rect for rect, action, _ in w._hit_regions}

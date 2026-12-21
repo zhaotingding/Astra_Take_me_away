@@ -6,7 +6,7 @@ import json
 import math
 from pathlib import Path
 import re
-from tempfile import NamedTemporaryFile
+from local_io import write_json_atomic
 import threading
 import time
 from urllib.request import Request, urlopen
@@ -244,20 +244,11 @@ class PriceCatalog:
                 data[key] = entry
                 failed.discard(key)
             if data:
-                tmp = None
                 try:
-                    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.path.parent, delete=False) as stream:
-                        tmp = Path(stream.name)
-                        json.dump(data, stream)
-                    tmp.replace(self.path)
+                    write_json_atomic(self.path, data)
                 except OSError:
+                    # The validated response is still usable in memory.
                     pass
-                finally:
-                    if tmp is not None and tmp.exists():
-                        try:
-                            tmp.unlink()
-                        except OSError:
-                            pass
             self.state = (data, frozenset(failed))
         finally:
             self.busy = False

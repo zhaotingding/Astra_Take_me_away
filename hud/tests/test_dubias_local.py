@@ -3,15 +3,32 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dubias_local import Detection, pasted_samples, read_result, RejectedSample
+from dubias_local import Detection, native_codex, pasted_samples, read_result, RejectedSample
 
 
 class DetectionTests(unittest.TestCase):
+    def test_desktop_paths_only_including_store_cache(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'LOCALAPPDATA':folder, 'PATH':folder}):
+            root = Path(folder)
+            (root/'codex.exe').touch()
+            with self.assertRaises(FileNotFoundError):
+                native_codex()
+            store = root/'Packages/OpenAI.Codex_sample/LocalCache/Local/OpenAI/Codex/bin/build/codex.exe'
+            store.parent.mkdir(parents=True)
+            store.touch()
+            self.assertEqual(native_codex(), store.resolve())
+            classic = root/'OpenAI/Codex/bin/newer/codex.exe'
+            classic.parent.mkdir(parents=True)
+            classic.touch()
+            os.utime(store, (1000, 1000))
+            self.assertEqual(native_codex(), classic.resolve())
+
     def test_input_accepts_only_numeric_samples(self):
         for bad in ([''], ['1 2'], ['hello ' + '1 ' * 100], ['1 ' * 100 + '356']):
             with self.subTest(sample=bad), self.assertRaises(ValueError):

@@ -3,6 +3,7 @@ import json
 import math
 from pathlib import Path
 
+from local_io import write_json_atomic
 from sizing import normalize_scale
 from transparent import mix
 
@@ -245,7 +246,6 @@ def write_preferences(path, skin, minimal, compact, pin=True, position=None, sca
     if view_mode not in VIEW_MODE_KEYS:
         view_mode = 'auto'
     path = Path(path)
-    tmp = path.with_suffix('.tmp')
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = dict(
         skin=skin,
@@ -259,8 +259,7 @@ def write_preferences(path, skin, minimal, compact, pin=True, position=None, sca
     )
     if position is not None and position_size:
         payload['position_size'] = list(position_size)
-    tmp.write_text(json.dumps(payload), encoding='utf-8')
-    tmp.replace(path)
+    write_json_atomic(path, payload)
 
 
 def motion_cells(rate, active, loading, seconds, count=32):

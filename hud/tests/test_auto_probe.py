@@ -56,6 +56,24 @@ class AutoProbeTests(unittest.TestCase):
                 stream.write(json.dumps(dict(type='turn_context', payload=dict(turn_id=ident, effort=effort))) + '\n')
         return ident
 
+    def test_bad_complete_lines_do_not_block_new_turns_or_consume_partial_lines(self):
+        reader = DesktopTurns(self.home, self.now - 10)
+        _, path = self.create()
+        with path.open('ab') as f:
+            f.write(b'{"type":"task_started",\xff\n{"type":"event_msg","payload":"task_started"}\n')
+        first = self.append(path)
+        with path.open('ab') as f:
+            f.write(b'{"type":"task_started",')
+        self.assertEqual([t.turn for t in reader.scan()], [first])
+        offset = reader.offsets[path][1]
+        self.assertLess(offset, path.stat().st_size)
+        self.assertEqual(reader.scan(), [])
+        with path.open('ab') as f:
+            f.write(b'\n')
+        second = self.append(path)
+        self.assertEqual([t.turn for t in reader.scan()], [second])
+        self.assertEqual(reader.offsets[path][1], path.stat().st_size)
+
     def test_wait_for_matching_context_and_skip_unknown(self):
         reader = DesktopTurns(self.home, self.now - 10)
         _, path = self.create()
