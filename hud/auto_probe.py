@@ -5,6 +5,7 @@ from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime
 import json
+import re
 from pathlib import Path
 import secrets
 import sqlite3
@@ -138,6 +139,7 @@ class Probe:
     confidence: float | None = None
     runner_up: float | None = None
     legacy: bool = False
+    samples: list[dict] | None = None
 
     @property
     def signal(self):
@@ -186,6 +188,7 @@ class Probe:
 
     def ranked(self, result):
         ranked = result['ranked']
+        self.samples = result.get('samples')
         self.used = result['used']
         self.winner = self.status = ranked[0][0]
         if self.used == PROBE_COUNT:
@@ -201,6 +204,26 @@ class Probe:
         if self.winner:
             return f'{self.winner} · {self.samples_text} · {self.verdict}'
         return self.status
+
+
+def valid_samples(slots):
+    if not isinstance(slots, list) or len(slots) != PROBE_COUNT:
+        return False
+    for slot in slots:
+        if not isinstance(slot, dict) or set(slot) != {'text', 'expected_count', 'raw', 'issue'}:
+            return False
+        text, raw, expected = slot['text'], slot['raw'], slot['expected_count']
+        if (type(expected) is not int or not 1 <= expected <= 1000
+                or not all(isinstance(s, str) and len(s) <= 12000 and re.fullmatch('[0-9 ]*', s)
+                           for s in (text, raw))):
+            return False
+        if not text:
+            if raw or slot['issue'] not in ('服务端拒绝', '未取得有效数字'):
+                return False
+        elif (slot['issue'] != '' or not 80 <= len(text.split()) <= expected
+              or any(len(n) > 3 or not 1 <= int(n) <= 355 for n in text.split())):
+            return False
+    return True
 
 
 class AutoProbe:
@@ -270,6 +293,9 @@ class AutoProbe:
                 if probe.winner and (probe.used is None or
                         (probe.used == 1 and not probe.manual and '单样本排名 · ' in probe.detail)):
                     probe.legacy = True
+                # 损坏的数字记录不影响同一批的摘要，也不影响其他记录。
+                if probe.samples is not None and not valid_samples(probe.samples):
+                    probe.samples = None
                 self.history.append(probe)
         except (OSError, KeyError, TypeError, ValueError):
             self.history.clear()
@@ -282,7 +308,7 @@ class AutoProbe:
         self.history.appendleft(probe)
         if not self.login:
             return
-        # 仅保留已结束任务的关联信息和排名，不保存题目、回答、对话标题或登录内容。
+        # 数字样本随批次一起保留和淘汰，不保存题目、对话正文或登录内容。
         saved = dict(login=self.login, records=[asdict(p) for p in self.history])
         try:
             write_json_atomic(self.history_path, saved)
@@ -388,6 +414,7 @@ class AutoProbe:
         try:
             result = self.task.read()
         except ProbeError as exc:
+            self.running.samples = exc.samples
             self._finish(exc.status, str(exc))
         except (ValueError, OSError):
             self._finish('检测异常', '无法读取检测结果，可稍后重试。')

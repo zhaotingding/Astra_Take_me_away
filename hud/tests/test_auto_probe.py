@@ -352,6 +352,24 @@ class AutoProbeTests(unittest.TestCase):
         self.assertNotIn('1/3', restored.history[0].explanation)
         self.detect.assert_not_called()
 
+    def test_digit_history_keeps_position_and_does_not_mix_accounts(self):
+        slots = [dict(text=('11 22 ' * 50).strip(), expected_count=100, raw='', issue=''),
+                 dict(text='', expected_count=302, raw='', issue='服务端拒绝'),
+                 dict(text=('32 21 ' * 50).strip(), expected_count=100, raw='', issue='')]
+        for manual in (True, False):
+            p = Probe(Turn('chat', str(manual), time.time(), False, 'high'), '抽检', attempts=1, manual=manual)
+            p.ranked(dict(used=2, ranked=[(TARGET, None)], samples=slots))
+            self.auto.record(p)
+        restored = AutoProbe(self.home, self.home)
+        self.addCleanup(restored.close)
+        self.assertEqual([p.samples for p in restored.history], [slots, slots])
+        self.assertEqual(restored.latest('chat').signal, 'uncertain')
+        (self.home/'auth.json').write_text('different')
+        other = AutoProbe(self.home, self.home)
+        self.addCleanup(other.close)
+        self.assertFalse(other.history)
+        self.detect.assert_not_called()
+
     def test_history_round_trip_is_bounded_account_scoped_and_never_dispatches(self):
         for i in range(33):
             probe = Probe(Turn('chat', str(i), time.time(), False, 'high'), '随机 20%', attempts=1)

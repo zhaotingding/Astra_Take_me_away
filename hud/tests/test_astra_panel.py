@@ -217,6 +217,67 @@ class PanelTests(unittest.TestCase):
         QTest.mouseClick(panel.probe_tab, Qt.LeftButton)
         self.assertFalse(panel.probe_records.isVisible())
 
+    def test_sample_view_follows_chat_preserves_edits_and_copies_by_slot(self):
+        import time
+        from auto_probe import Probe, Turn
+        win = self.win
+        def record(ident):
+            p = Probe(Turn('local', str(ident), time.time(), False, 'high'), '随机 20%', attempts=1)
+            seq = ('7 8 ' * 49) + f'9 {ident}'
+            slots = [dict(text=seq, expected_count=100, raw='358 ' + seq, issue=''),
+                     dict(text='', expected_count=300, raw='', issue='服务端拒绝'),
+                     dict(text=('3 2 ' * 50).strip(), expected_count=100, raw='', issue='')]
+            p.ranked(dict(used=2, ranked=[(TARGET,None)], samples=slots))
+            win.auto_probe.record(p)
+            return p
+
+        first = record(1)
+        self.click_region('model-probe')
+        panel = win._watch_dialog
+        self.assertEqual([box.toPlainText() for box in panel.inputs], [s['text'] for s in first.samples])
+        self.assertFalse(panel.copy_buttons[1].isEnabled())
+        self.assertIn('拒绝', panel.inputs[1].placeholderText())
+        with patch('astra_panel.QApplication.clipboard') as clip:
+            QTest.mouseClick(panel.copy_buttons[2], Qt.LeftButton)
+            clip.return_value.setText.assert_called_once_with(first.samples[2]['text'])
+            QTest.mouseClick(panel.raw_btn, Qt.LeftButton)
+            QTest.mouseClick(panel.copy_buttons[0], Qt.LeftButton)
+            clip.return_value.setText.assert_called_with(first.samples[0]['raw'])
+        next_probe = record(2)
+        panel.refresh()
+        self.assertEqual(panel.inputs[0].toPlainText(), next_probe.samples[0]['text'])
+        QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
+        table = panel.auto_table
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=table.visualItemRect(table.topLevelItem(1)).center())
+        self.assertEqual(panel.stack.currentIndex(), 1)
+        self.assertIs(panel.sample_source, first)
+        with patch('astra_panel.Detection') as run:
+            task = run.return_value
+            task.manual = True
+            task.start = time.monotonic()
+            task.proc.poll.return_value = 0
+            task.read.return_value = dict(used=2, counts=[100,None,100], bank=84, ranked=[(TARGET,None)])
+            QTest.mouseClick(panel.score_btn, Qt.LeftButton)
+            run.assert_called_once_with([dict(text=s['text'], expected_count=s['expected_count'])
+                                         for s in first.samples])
+            panel.poll_probe()
+            self.assertIn('原批次', panel.result_title.text())
+            self.assertEqual(len(win.auto_probe.history), 2)
+        panel.inputs[0].setPlainText('9 ' * 100)
+        record(3)
+        panel.refresh()
+        self.assertEqual(panel.inputs[0].toPlainText(), '9 ' * 100)
+        QTest.mouseClick(panel.latest_btn, Qt.LeftButton)
+        self.assertTrue(panel.inputs[0].toPlainText().endswith('9 3'))
+        QTest.mouseClick(panel.clear_btn, Qt.LeftButton)
+        panel.refresh()
+        self.assertFalse(any(box.toPlainText() for box in panel.inputs))
+        self.assertEqual(len(win.auto_probe.history), 3)
+        QTest.mouseClick(panel.latest_btn, Qt.LeftButton)
+        win.thread = 'other'
+        panel.refresh()
+        self.assertFalse(any(box.toPlainText() for box in panel.inputs))
+
     def test_version_opens_settings(self):
         self.click_region('version')
         dialog = self.win.settings_dialog

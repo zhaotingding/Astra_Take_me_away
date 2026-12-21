@@ -169,6 +169,28 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual(result['counts'], [302, None, 299])
         self.assertEqual(result['ranked'], [('test', None)])
 
+    def test_record_only_scoring_digits_and_sanitized_numeric_originals(self):
+        values = [7, 8, 9] * 100
+        text = ' '.join(map(str, values))
+        samples = [
+            dict(state='truncated', expectedCount=300, count=300, scoredNumbers=values,
+                 rawText='358 ' + text + ' 42', transportSessionId='SECRET'),
+            dict(state='failed', expectedCount=320, promptRejected=True, error='SECRET'),
+            dict(state='complete', expectedCount=330, count=300, scoredNumbers=values,
+                 rawText='SECRET ' + text)]
+        analysis = dict(used_outputs=2, results=[dict(model='a')])
+        report = dict(bank=dict(models=84), scored_rounds=1, rounds=[dict(samples=samples, analysis=analysis)])
+        slots = read_result(json.dumps(report), 0)['samples']
+        self.assertEqual([s['text'] for s in slots], [text, '', text])
+        self.assertEqual(slots[0]['raw'], '358 ' + text + ' 42')
+        self.assertEqual(slots[1]['issue'], '服务端拒绝')
+        self.assertEqual(slots[2]['expected_count'], 330)
+        self.assertNotIn('SECRET', str(slots))
+        analysis['decision'] = 'not_model'
+        with self.assertRaises(RejectedSample) as error:
+            read_result(json.dumps(report), 0)
+        self.assertEqual(error.exception.samples, slots)
+
     def test_only_full_calibrated_scores_reach_the_lamp(self):
         analysis = dict(used_outputs=3, results=[dict(model='a', probability=.95),
                                                 dict(model='b', probability=.04)])

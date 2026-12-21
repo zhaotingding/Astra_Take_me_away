@@ -41,6 +41,7 @@ class ProbeError(ValueError):
     def __init__(self, status, message):
         super().__init__(message)
         self.status = status
+        self.samples = None
 
 
 class RejectedSample(ProbeError):
@@ -66,10 +67,41 @@ def _replacement_note(one):
     return '拒绝后换题 · ' + '，'.join(notes) if notes else ''
 
 
+def _number_slots(one):
+    """保留题号和计分顺序，不把未通过校验的 CLI 文本或错误写入历史。"""
+    items = one.get('samples', [])
+    if len(items) != PROBE_COUNT or not all('expectedCount' in s for s in items):
+        return None
+    slots = []
+    for item in items:
+        expected = item['expectedCount']
+        if type(expected) is not int or not 1 <= expected <= 1000:
+            return None
+        text = raw = issue = ''
+        if item.get('state') in ('complete', 'truncated'):
+            values = item.get('scoredNumbers')
+            if (not isinstance(values, list) or not 80 <= len(values) <= expected
+                    or len(values) != item.get('count')
+                    or not all(type(v) is int and 1 <= v <= 355 for v in values)):
+                return None
+            text = ' '.join(map(str, values))
+            original = item.get('rawText', '')
+            if len(original) <= 12000 and re.fullmatch(r'[0-9\s,，、\[\];；]+', original):
+                digits = ' '.join(re.findall('[0-9]+', original))
+                if digits != text:
+                    raw = digits
+        else:
+            issue = '服务端拒绝' if item.get('promptRejected') else '未取得有效数字'
+        slots.append(dict(text=text, expected_count=expected, raw=raw, issue=issue))
+    return slots
+
+
 def read_result(raw, code):
+    slots = None
     try:
         report = json.loads(raw)
         one = report['rounds'][0]
+        slots = _number_slots(one)
         result = one.get('analysis') or {}
         rows = result.get('results') or []
         note = _replacement_note(one)
@@ -107,12 +139,13 @@ def read_result(raw, code):
             if prob is not None and (type(prob) not in (int, float) or not 0 <= prob <= 1):
                 raise ValueError
             ranked.append((entry['model'], prob))
-        # 只向界面公开数量和状态，不输出原始提示、答案、会话标识或命令行错误。
+        # 展示数字，不输出原始提示、会话标识或命令行错误。
         samples = [s['count'] if s.get('state') in ('complete', 'truncated') else None
                    for s in one.get('samples', [])]
         return dict(used=used, ranked=ranked, bank=report['bank']['models'], counts=samples,
-                    replacement_note=note)
-    except ProbeError:
+                    replacement_note=note, samples=slots)
+    except ProbeError as exc:
+        exc.samples = slots
         raise
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ProbeError('报告异常', f'Dubias 未返回可识别的检测报告（退出码 {code}）。') from exc

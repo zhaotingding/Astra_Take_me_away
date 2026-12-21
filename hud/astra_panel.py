@@ -1,4 +1,5 @@
 """Qt 面板。逐轮记录与独立的 Dubias 数字实验分开展示。"""
+import re
 import time
 
 from PySide6.QtCore import Qt, QTimer, QRect
@@ -183,6 +184,8 @@ class ModelPanel(QDialog):
 
     def present(self, probe=False, centered=False):
         self.apply_theme()
+        if not self.isVisible() and self.sample_source:
+            self.sync_samples(force=True)
         self.keep_visible = centered
         if centered:
             self.turn.setCurrentIndex(0)
@@ -312,14 +315,89 @@ class ModelPanel(QDialog):
                 element.hide()
 
     def clear_samples(self):
-        for item in self.inputs:
-            item.clear()
+        self.show_samples(None, follow=False)
         self.empty_bars()
         self.result_title.setText('手动结果')
         self.result_msg.setText('仅在本机计算。请保留原始顺序，每组约 300 个 1 到 355 之间的整数。')
 
+    def sample_edited(self):
+        self.empty_bars()
+        self.result_title.setText('本地计分')
+        self.result_msg.setText('数字已编辑，点击「本地计分」重新计算。')
+        self.sample_source = None
+        self.follow_samples = False
+        self.raw_btn.hide()
+        self.sample_title.setText('自填样本 · 不写入历史')
+        self.update_sample_buttons()
+
+    def update_sample_buttons(self):
+        for i, (edit, copy, title) in enumerate(zip(self.inputs, self.copy_buttons, self.sample_labels)):
+            count = len(re.findall(r'\d+', edit.toPlainText()))
+            title.setText(f'样本 {i+1}' + (f' · {count} 个' if count else ''))
+            copy.setText('复制')
+            copy.setEnabled(bool(count))
+
+    def copy_slot(self, index):
+        value = self.inputs[index].toPlainText()
+        if value:
+            QApplication.clipboard().setText(value)
+            self.copy_buttons[index].setText('已复制')
+
+    def show_samples(self, probe, *, follow, raw=False):
+        self.sample_source = probe
+        self.follow_samples = follow
+        self.sample_thread = self.host.thread
+        slots = probe.samples if probe else None
+        self.raw_btn.setVisible(bool(slots and any(s['raw'] for s in slots)))
+        self.raw_btn.setText('看计分数字' if raw else '看原始数字')
+        self.raw_view = raw
+        if probe:
+            mode = '原始数字' if raw else '计分数字'
+            if not slots:
+                mode = '此批未保存数字'
+            scope = '最近' if follow else '回看'
+            self.sample_title.setText(f'{scope} {probe_time(probe.finished_at)} · {probe.reason} · {mode}')
+        else:
+            self.sample_title.setText('本对话暂无样本' if follow else '自填样本 · 不写入历史')
+        for i, edit in enumerate(self.inputs):
+            slot = slots[i] if slots else None
+            text = slot['text'] if slot else ''
+            if slot and raw and slot['raw']:
+                text = slot['raw']
+            edit.blockSignals(True)
+            edit.setPlainText(text)
+            edit.setPlaceholderText(slot['issue'] if slot else '粘贴数字')
+            edit.blockSignals(False)
+        self.update_sample_buttons()
+
+    def sync_samples(self, force=False):
+        if self.task:
+            return
+        changed = self.sample_thread != self.host.thread
+        if not force and not changed and not self.follow_samples:
+            return
+        latest = self.host._latest_probe()
+        if force or changed or latest is not self.sample_source:
+            self.show_samples(latest, follow=True)
+            self.show_saved_summary(latest)
+
+    def show_saved_summary(self, probe):
+        self.empty_bars()
+        self.result_title.setText('原批次结果' if probe else '手动结果')
+        self.result_msg.setText(probe.explanation if probe else '可粘贴数字或选择一条历史记录。')
+
+    def select_record(self, item, column):
+        if self.task:
+            return
+        stamp = item.data(0, Qt.UserRole)
+        probe = next((p for p in self.host.auto_probe.history if stamp and p.finished_at == stamp), None)
+        if probe:
+            self.show_samples(probe, follow=False)
+            self.show_saved_summary(probe)
+            self.select(1)
+
     def busy(self, running):
-        for item in (self.clear_btn, self.score_btn, *self.inputs):
+        for item in (self.clear_btn, self.score_btn, self.latest_btn, self.raw_btn, *self.inputs):
             item.setEnabled(not running)
         self.refresh_effort()
         self.stop_btn.setVisible(running)
@@ -351,8 +429,13 @@ class ModelPanel(QDialog):
             return
         self.empty_bars()
         try:
-            samples = pasted_samples([box.toPlainText() for box in self.inputs]) if manual else None
             if manual:
+                slots = self.sample_source.samples if self.sample_source else None
+                if slots and any(s['text'] for s in slots):
+                    # 保留缺失位置与原题要求的数字数，原始数字仅供核对。
+                    samples = [dict(text=s['text'], expected_count=s['expected_count']) for s in slots]
+                else:
+                    samples = pasted_samples([box.toPlainText() for box in self.inputs])
                 self.task = Detection(samples)
             else:
                 watch = visible_watch(self.host)
@@ -395,12 +478,16 @@ class ModelPanel(QDialog):
             if self.pending_probe:
                 self.pending_probe.status = self.result_title.text()
                 self.pending_probe.detail = str(exc) if isinstance(exc, ProbeError) else '无法读取检测结果。'
+                self.pending_probe.samples = exc.samples if isinstance(exc, ProbeError) else None
         else:
             if self.pending_probe:
                 self.pending_probe.ranked(result)
-            kind = '手动样本' if task.manual else '独立抽测 · ' + effort_text(task.effort)
+            kind = '本地复测' if task.manual else '独立抽测 · ' + effort_text(task.effort)
             verdict = '  ·  ' + self.pending_probe.verdict if self.pending_probe else ''
-            self.result_title.setText(f"{kind}  ·  {clock_text(time.time())}  ·  有效 {result['used']}/{PROBE_COUNT}{verdict}")
+            stamp = clock_text(time.time())
+            if task.manual and self.sample_source:
+                stamp = '原批次 ' + probe_time(self.sample_source.finished_at)
+            self.result_title.setText(f"{kind}  ·  {stamp}  ·  有效 {result['used']}/{PROBE_COUNT}{verdict}")
             counts = ' / '.join(str(n) if n is not None else '失败' for n in result['counts'])
             summary = f"各组数字数  {counts}    ·    库内前 3 名，共 {result['bank']} 个候选。"
             self.result_msg.setText(summary + ('\n' + result['replacement_note'] if result.get('replacement_note') else ''))
@@ -423,6 +510,11 @@ class ModelPanel(QDialog):
             if status:
                 self.pending_probe.status, self.pending_probe.detail = status, detail
             self.host.auto_probe.record(self.pending_probe)
+            latest = self.host._latest_probe()
+            if latest is self.pending_probe or self.host.thread != self.sample_thread:
+                self.show_samples(latest, follow=True)
+            if self.pending_probe.source.thread != self.host.thread:
+                self.result_title.setText('其他对话的手动抽测 · ' + probe_time(self.pending_probe.finished_at))
             self.pending_probe = None
             self.refresh_auto()
             self.host.draw()
@@ -498,14 +590,15 @@ class ModelPanel(QDialog):
         self.last_rows = None
         return box
 
-    @staticmethod
-    def record_table():
+    def record_table(self):
         table = QTreeWidget()
         table.setRootIsDecorated(False)
+        table.itemClicked.connect(self.select_record)
+        table.setToolTip('点击已完成的记录查看该批数字')
         table.setHeaderLabels(['完成时间', '对话', '触发方式', '档位', '首选 / 状态', '有效', '置信度', '判定'])
         table.header().setStretchLastSection(False)
         table.header().setSectionResizeMode(1, QHeaderView.Stretch)
-        for index, width in enumerate((84, 74, 76, 58, 118, 66, 63, 57)):
+        for index, width in enumerate((79, 74, 72, 78, 111, 66, 61, 57)):
             table.setColumnWidth(index, width)
         table.headerItem().setToolTip(5, '新版每批 3 次，显示有效组数 / 3。旧版单组排名和缺失数据单独标记。')
         table.headerItem().setToolTip(6, '第一候选的库内校准概率，缺失时显示 —')
@@ -555,6 +648,7 @@ class ModelPanel(QDialog):
 
     def refresh_records(self):
         auto = self.host.auto_probe
+        self.sync_samples()
         # 首行与浮窗使用同一条完成记录。其他对话、排队和手动任务都保留。
         latest = self.host._latest_probe()
         items = [p for p in (latest, self.pending_probe, auto.running) if p]
@@ -583,6 +677,7 @@ class ModelPanel(QDialog):
             table.clear()
             for stamp, at, pinned, name, reason, effort, status, used, confidence, verdict, signal, detail in rows:
                 item = QTreeWidgetItem([stamp, name, reason, effort, status, used, confidence, verdict])
+                item.setData(0, Qt.UserRole, at)
                 item.setForeground(7, QColor(self.host._lamp_color(signal, self.palette_data)))
                 if pinned:
                     font = table.font()
@@ -600,14 +695,14 @@ class ModelPanel(QDialog):
 
     def probe_page(self):
         box, line = page()
+        line.setSpacing(6)
         self.probe_status = label('', 'sub')
-        line.addLayout(horizontal(label('全部抽检记录', 'section'), None, self.probe_status))
+        line.addLayout(horizontal(label('全部抽检记录', 'section'), label('点选记录查看数字', 'sub'), None, self.probe_status))
         self.probe_records = self.record_table()
-        self.probe_records.setFixedHeight(142)
+        self.probe_records.setFixedHeight(116)
         line.addWidget(self.probe_records)
         line.addWidget(label(f'独立抽测  ·  {TARGET_LABEL}', 'section'))
-        line.addWidget(label(f'按当前对话最近记录的推理档位并发请求 {PROBE_COUNT} 次。仅被拒的组换语言补测一次，'
-                             '每批最多 6 次，均消耗额度，不发送聊天正文。',
+        line.addWidget(label(f'并发 {PROBE_COUNT} 组，仅被拒的组换语言补测一次。最多 6 次，均消耗额度，不发聊天正文。',
                              'note', True))
         self.run_btn = button(f'并发抽测 {PROBE_COUNT} 组 · 使用额度', lambda: self.run_probe(False), 'primary')
         self.stop_btn = button('停止', self.cancel)
@@ -617,22 +712,42 @@ class ModelPanel(QDialog):
         divider.setFixedHeight(1)
         divider.setObjectName('rule')
         line.addWidget(divider)
-        line.addLayout(horizontal(label('已有样本', 'section'), None, label('本机计分 · 不发请求', 'sub')))
+        self.sample_source = self.sample_thread = None
+        self.follow_samples = True
+        self.sample_title = label('最近一次抽检', 'section')
+        self.latest_btn = button('最近一次', lambda: self.sync_samples(force=True))
+        self.raw_btn = button('看原始数字', lambda: self.show_samples(
+            self.sample_source, follow=self.follow_samples, raw=not self.raw_view))
+        self.raw_btn.hide()
+        self.raw_btn.setToolTip('原始数字仅供核对。复测仍使用去除越界值并按题目长度截取后的计分数字。')
+        line.addLayout(horizontal(self.sample_title, None, self.raw_btn, self.latest_btn))
         self.inputs = []
+        self.copy_buttons, self.sample_labels = [], []
         row = QHBoxLayout()
-        for i in range(3):
+        for i in range(PROBE_COUNT):
+            column = QVBoxLayout()
+            column.setSpacing(4)
+            caption = label(f'样本 {i+1}', 'sub')
+            copy = button('复制', lambda checked=False, n=i: self.copy_slot(n), 'copySlot')
+            copy.setAccessibleName(f'复制第 {i+1} 组数字')
+            copy.setEnabled(False)
+            self.copy_buttons.append(copy)
+            self.sample_labels.append(caption)
+            column.addLayout(horizontal(caption, None, copy))
             edit = QPlainTextEdit()
             edit.setAccessibleName(f'数字样本 {i+1}')
-            edit.setPlaceholderText(f'样本 {i+1}\n粘贴数字')
-            edit.setFixedHeight(64)
+            edit.setPlaceholderText('粘贴数字')
+            edit.textChanged.connect(self.sample_edited)
+            edit.setFixedHeight(78)
             edit.setTabChangesFocus(True)
-            edit.setToolTip('粘贴一组 Dubias 挑战的原始数字回复，保留顺序。每组约 300 个 1 到 355 之间的整数。')
+            edit.setToolTip('复制整组数字，保留原顺序。编辑或粘贴仅用于本地计分，不修改已保存的样本。')
             self.inputs.append(edit)
-            row.addWidget(edit)
+            column.addWidget(edit)
+            row.addLayout(column, 1)
         line.addLayout(row)
         self.score_btn = button('本地计分', lambda: self.run_probe(True))
-        self.clear_btn = button('清空', self.clear_samples)
-        line.addLayout(horizontal(self.score_btn, self.clear_btn, None, label('三组才显示置信度', 'sub')))
+        self.clear_btn = button('清空输入', self.clear_samples)
+        line.addLayout(horizontal(self.score_btn, self.clear_btn, None, label('仅本机计分 · 不发请求', 'sub')))
         self.result_title = label('手动结果', 'section')
         self.result_msg = label('手动抽测和本地计分的结果显示在这里。', 'note', True)
         line.addWidget(self.result_title)
@@ -691,6 +806,7 @@ class ModelPanel(QDialog):
             QHeaderView::section {{background:{tile}; color:{muted}; font-size:11px; border:none; padding:5px 6px;}}
             QHeaderView {{background:{tile};}}
             QPushButton {{font-weight:550;}}
+            QPushButton#copySlot {{color:{accent}; padding:2px 8px; font-size:11px;}}
             QPushButton#tab {{color:{muted}; background:{surface}; padding:7px 10px;}}
             QPushButton#tab:checked {{background:{tile}; color:{accent}; border-color:{accent};}}
             QPushButton#toggle {{background:{surface}; color:{accent};}}
