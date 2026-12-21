@@ -122,6 +122,27 @@ class HUDInteractionTests(unittest.TestCase):
         refresh('plus', now-2)
         self.expand()
         self.assertLess(self.hit('clock-0').y(), self.hit('clock-1').y())
+        lines = []
+        class ClockPainter(QPainter):
+            def drawLine(self, *args):
+                if len(args) == 2 and isinstance(args[0], QPointF):
+                    lines.append(args)
+                super().drawLine(*args)
+
+        with patch('hud_qt.QPainter', ClockPainter):
+            w.grab()
+        regions = {key: rect for rect, key, _ in w._hit_regions}
+        for i, count in enumerate((5, 7)):
+            bar = regions[f'quota-{i}']
+            self.assertEqual(sum(bar.contains(a) and bar.contains(b) and a.x() == b.x()
+                                 for a, b in lines), count)
+            clock = regions[f'clock-{i}']
+            center = clock.center()
+            # Count only strokes crossing the ring, excluding the alarm bells.
+            radius2 = (clock.width()/2)**2
+            def distance2(point):
+                return QPointF.dotProduct(point-center, point-center)
+            self.assertEqual(sum(distance2(a) < radius2 < distance2(b) for a, b in lines), count)
         for action, expected in [('clock-0','5 小时额度'), ('quota-0','余 23%'),
                                  ('clock-1','7 天额度'), ('quota-1','余 88%')]:
             self.mouse(QEvent.MouseMove, self.hit(action))

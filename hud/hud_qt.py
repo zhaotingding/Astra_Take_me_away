@@ -2325,10 +2325,11 @@ class QtHUDWindow(QWidget, RuntimeEngine):
                     fade.setColorAt(1, QColor(qcolor))
                     p.setBrush(QBrush(fade))
                     p.drawRoundedRect(QRectF(left, track_y, fw, 5.5), 2.75, 2.75)
-                # 七道刻线均匀分布在额度轨道内部，不随剩余额度缩放。
-                for tick in range(1, 8):
-                    x = left + track_w * tick / 8
-                    color = '#101820' if rem and tick * 12.5 <= rem else theme['fg']
+                # 横条与同一行的闹钟刻度数一致，位置不随剩余额度缩放。
+                for tick in range(1, ticks + 1):
+                    fraction = tick / (ticks + 1)
+                    x = left + track_w * fraction
+                    color = '#101820' if rem and fraction * 100 <= rem else theme['fg']
                     p.setPen(QPen(_qcolor(color, 155), 1.1))
                     p.drawLine(QPointF(x, track_y+.4), QPointF(x, track_y+5.1))
                 self._hit_regions.append((QRectF(left, track_y-4, track_w, 14), f'quota-{i}',
