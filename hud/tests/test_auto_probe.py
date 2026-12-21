@@ -190,7 +190,7 @@ class AutoProbeTests(unittest.TestCase):
         self.detect.return_value.read.side_effect = RejectedSample()
         for _ in range(4):
             restored.tick()
-        self.detect.assert_called_once_with(effort='high', home=self.home, allow_global=False)
+        self.detect.assert_called_once_with(effort='high', home=self.home)
 
     def test_new_only_and_mixed_never_double_charge(self):
         self.auto.configure(True, False)
@@ -218,7 +218,7 @@ class AutoProbeTests(unittest.TestCase):
         self.auto.tick(manual_busy=True)
         self.detect.assert_not_called()
         self.auto.tick()
-        self.detect.assert_called_once_with(effort='high', home=self.home, allow_global=False)
+        self.detect.assert_called_once_with(effort='high', home=self.home)
         task = self.detect.return_value
         task.proc.poll.return_value = 0
         task.read.return_value = {'used': 3, 'ranked': [(TARGET, .96), ('other', .04)]}
@@ -247,7 +247,7 @@ class AutoProbeTests(unittest.TestCase):
         self.auto.consider([event])
         self.auto.tick()
         self.assertEqual(self.auto.lookup('a', '1').status, '启动失败')
-        self.detect.assert_called_once_with(effort='high', home=self.home, allow_global=False)
+        self.detect.assert_called_once_with(effort='high', home=self.home)
 
     def test_first_and_random_use_same_three_sample_batch_and_keep_effort(self):
         self.auto.configure(True, True, 100)
@@ -257,8 +257,8 @@ class AutoProbeTests(unittest.TestCase):
         self.auto.consider([Turn('a','1',time.time()+1,True,'high'), Turn('b','2',time.time()+1,False,'max')])
         for _ in range(4):
             self.auto.tick()
-        self.assertEqual([c.kwargs for c in self.detect.call_args_list], [dict(effort='high', home=self.home, allow_global=False),
-                                                                   dict(effort='max', home=self.home, allow_global=False)])
+        self.assertEqual([c.kwargs for c in self.detect.call_args_list],
+                         [dict(effort='high', home=self.home), dict(effort='max', home=self.home)])
         self.assertEqual(self.auto.lookup('a','1').status, '样本特征异常')
         self.assertEqual(self.auto.lookup('b','2').signal, 'uncertain')
         self.assertEqual(len(self.auto.history), 2)
@@ -272,7 +272,7 @@ class AutoProbeTests(unittest.TestCase):
             self.auto.consider([Turn('a',str(uuid4()),time.time()+1,True,'high')])
             for _ in range(5):
                 self.auto.tick()
-            self.detect.assert_called_once_with(effort='high', home=self.home, allow_global=False)
+            self.detect.assert_called_once_with(effort='high', home=self.home)
             self.assertEqual(self.auto.history[0].attempts, 1)
             self.assertEqual(self.auto.history[0].status, getattr(error, 'status', '检测异常'))
 
@@ -285,32 +285,19 @@ class AutoProbeTests(unittest.TestCase):
         self.assertEqual(self.auto.history[0].attempts, 0)
         self.detect.assert_called_once()
 
-    def test_auto_compat_starts_only_after_consent_and_ends_on_login_change(self):
-        from dubias_local import LinkUnavailable
-        self.detect.side_effect = LinkUnavailable('隔离失败','WinError 1314')
-        now = time.time()
-        self.auto.consider([Turn('a',str(i),now + 1,True,'high') for i in range(2)])
+    def test_auto_compat_is_recorded_without_replaying_the_turn(self):
+        task = self.detect.return_value
+        task.used_compat = True
+        task.proc.poll.return_value = 0
+        task.read.return_value = dict(used=2, ranked=[(TARGET, None)])
+        event = Turn('a','first',time.time()+1,True,'high')
+        self.auto.consider([event])
         self.auto.tick()
-        self.assertIn('1314', self.auto.link_issue)
-        self.assertEqual(self.auto.history[0].attempts, 0)
-        with patch('auto_probe.time.time',return_value=now+2):
-            self.auto.allow_auto_compat(True)
-        self.assertEqual(self.detect.call_count,1)
+        self.auto.consider([event])
         self.auto.tick()
-        self.assertFalse(self.detect.call_args.kwargs['allow_global'])
-        self.detect.side_effect = None
-        self.auto.consider([Turn('a','next',now+3,True,'high')])
-        self.auto.tick()
-        self.assertTrue(self.detect.call_args.kwargs['allow_global'])
-        self.detect.return_value.used_compat = True
-        self.auto.cancel()
-        self.assertIn('兼容模式', self.auto.history[0].detail)
-        restored = AutoProbe(self.home, self.home)
-        self.addCleanup(restored.close)
-        self.assertIsNone(restored.compat_since)
-        self.auto.reset_login()
-        self.assertIsNone(self.auto.compat_since)
-        self.assertFalse(self.auto.link_issue)
+        self.detect.assert_called_once_with(effort='high', home=self.home)
+        self.assertIn('AGENTS.md', self.auto.history[0].detail)
+        self.assertEqual(self.auto.history[0].attempts, 1)
 
     def test_three_sample_timeout_and_cancel(self):
         task = self.detect.return_value

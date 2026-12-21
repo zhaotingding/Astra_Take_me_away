@@ -14,7 +14,7 @@ conda run --no-capture-output -n codex-usage-astra python hud/widget.py --backen
 
 依赖脚本重建工作树内的 `dubias/node_modules`、应用[本地补丁](../dubias/lmfpd-codex.patch)并复制 Node。可以用 `-NodeExe` 指定路径，npm 缓存完整时可加 `-Offline`。单独执行 `npm ci` 会移除补丁。词表脚本把 o200k_base 准备到 `context-runtime/encoding`。以上步骤不改变安装版和全局 Codex 配置。
 
-验证抽检隔离时，分别在测试用 Codex 主目录和临时工作目录放置不同的 `AGENTS.md` 标记。用原生 CLI 和本机模拟服务对照请求，检查题目保留、两个标记均消失、隔离失败时不发请求。避免使用真实登录向测试服务发请求。只设置 `project_doc_max_bytes=0` 不会移除全局指令。
+验证抽检隔离时，分别在测试用 Codex 主目录和临时工作目录放置不同的 `AGENTS.md` 标记。用原生 CLI 和本机模拟服务对照请求，确认正常隔离时仅保留题目，符号链接受限时自动沿用原目录且仍排除项目标记，目录创建失败时不发请求。避免使用真实登录向测试服务发请求。只设置 `project_doc_max_bytes=0` 不会移除全局指令。
 
 v1.1.0 的 [源码入口](../hud/widget.py) 按需加载 [Tk](../hud/tk_hud.py)，[运行时](../hud/runtime.py) 与 [Qt 浮窗](../hud/hud_qt.py) 可独立加载。正式包仅含 Qt。修改渲染时实际操作折叠、缩放、费用明细、上下文与指纹页。演示模式不启动抽检，也不写抽检配置。验证自动抽检时用隔离目录和模拟请求，覆盖新装首轮与随机 20%、自动和手动每批并发 3 次、仅被拒的组换语言补测一次、停止后回收子进程、部分样本与低置信度黄灯、关闭后重启和换号停用。
 

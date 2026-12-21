@@ -152,21 +152,14 @@ def read_result(raw, code):
         raise ProbeError('报告异常', f'Dubias 未返回可识别的检测报告（退出码 {code}）。') from exc
 
 
-class LinkUnavailable(ProbeError):
-    """仅在明确的符号链接权限或文件系统限制下允许用户选择兼容模式。"""
-
-
-def _storage_error(step, exc, *, document=None):
+def _storage_error(step, exc):
     win = getattr(exc, 'winerror', None)
     code = f'WinError {win}' if win else f'errno {exc.errno}' if exc.errno else type(exc).__name__
-    if document and (win in (1, 5, 50, 1314) or
-                     (not win and (isinstance(exc, PermissionError) or exc.errno == errno.ENOTSUP))):
-        return LinkUnavailable('隔离失败', f'检测到全局 {document}，{step}受限（{code}）。隔离失败，未发起抽检。')
     hint = '磁盘空间不足' if win == 112 or exc.errno == errno.ENOSPC else '请检查目录权限和磁盘状态'
     return ProbeError('隔离失败', f'{step}失败（{code}），{hint}。未发起抽检。')
 
 
-def _probe_home(home, workspace, allow_global):
+def _probe_home(home, workspace):
     # --ignore-user-config 只跳过 config.toml。全局指令仍由 CODEX_HOME 单独发现。
     try:
         document = next((name for name in ('AGENTS.override.md', 'AGENTS.md')
@@ -188,17 +181,18 @@ def _probe_home(home, workspace, allow_global):
             step = '创建执行规则符号链接'
             (profile/'rules').symlink_to(home/'rules', target_is_directory=True)
     except OSError as exc:
-        problem = _storage_error(step, exc, document=document)
-        if allow_global and isinstance(problem, LinkUnavailable):
+        # 仅对链接权限不足或文件系统不支持自动使用原目录，不因磁盘故障切换。
+        win = getattr(exc, 'winerror', None)
+        if win in (1, 5, 50, 1314) or (not win and (isinstance(exc, PermissionError) or exc.errno == errno.ENOTSUP)):
             if (profile/'auth.json').is_symlink():
                 (profile/'auth.json').unlink()
             return home, True
-        raise problem from exc
+        raise _storage_error(step, exc) from exc
     return profile, False
 
 
 class Detection:
-    def __init__(self, samples=None, *, effort='', home=None, allow_global=False):
+    def __init__(self, samples=None, *, effort='', home=None):
         self.manual = samples is not None
         self.used_compat = False
         self.effort = probe_effort(effort)
@@ -237,7 +231,7 @@ class Detection:
                        'PROGRAMFILES', 'HOMEDRIVE', 'HOMEPATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'}
             env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
             if not self.manual:
-                profile, self.used_compat = _probe_home(home, Path(self.temp.name), allow_global)
+                profile, self.used_compat = _probe_home(home, Path(self.temp.name))
                 env['CODEX_HOME'] = str(profile)
                 env['ASTRA_REPLACE_REJECTED_SAMPLE'] = '1'
                 # 取消任务时，三个 CLI 的临时工作目录随批次一起回收。

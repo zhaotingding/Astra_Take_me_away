@@ -154,9 +154,9 @@ class DetectionTests(unittest.TestCase):
                     task.close()
             link.assert_not_called()
 
-    def test_isolation_failure_never_starts_a_paid_probe(self):
+    def test_profile_creation_failure_never_starts_a_paid_probe(self):
         with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
-                patch.object(Path, 'symlink_to', side_effect=PermissionError()), patch('dubias_local.subprocess.Popen') as spawn:
+                patch.object(Path, 'mkdir', side_effect=PermissionError()), patch('dubias_local.subprocess.Popen') as spawn:
             home = Path(folder)
             (home/'auth.json').touch()
             (home/'AGENTS.md').write_text('fixture')
@@ -165,7 +165,7 @@ class DetectionTests(unittest.TestCase):
             spawn.assert_not_called()
             self.assertEqual({p.name for p in home.iterdir()}, {'auth.json', 'AGENTS.md'})
 
-    def test_link_denied_requires_consent_and_keeps_rules_and_login_intact(self):
+    def test_link_denied_automatically_reuses_profile_without_extra_request(self):
         with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
                 patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn:
             home = Path(folder)
@@ -174,14 +174,10 @@ class DetectionTests(unittest.TestCase):
             (home/'rules').mkdir()
             denied = PermissionError()
             denied.winerror = 1314
-            for error in ([denied], [None, denied]):
+            for error in ([denied], [None, denied], [PermissionError()]):
                 spawn.reset_mock()
                 with patch.object(Path, 'symlink_to', side_effect=error):
-                    with self.assertRaisesRegex(ProbeError, 'AGENTS.md.*1314'):
-                        Detection(effort='high', home=home)
-                spawn.assert_not_called()
-                with patch.object(Path, 'symlink_to', side_effect=error):
-                    task = Detection(effort='high', home=home, allow_global=True)
+                    task = Detection(effort='high', home=home)
                 try:
                     self.assertTrue(task.used_compat)
                     self.assertEqual(Path(spawn.call_args.kwargs['env']['CODEX_HOME']), home)
@@ -192,7 +188,7 @@ class DetectionTests(unittest.TestCase):
             self.assertEqual((home/'AGENTS.md').read_text(), 'private instructions')
             self.assertEqual({f.name for f in home.iterdir()}, {'rules','auth.json','AGENTS.md'})
 
-    def test_disk_error_does_not_fall_back_even_with_consent(self):
+    def test_disk_error_does_not_fall_back(self):
         with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
                 patch('dubias_local.subprocess.Popen') as spawn:
             home = Path(folder)
@@ -202,7 +198,7 @@ class DetectionTests(unittest.TestCase):
             full.winerror = 112
             with patch.object(Path, 'symlink_to', side_effect=full):
                 with self.assertRaisesRegex(ProbeError, '112'):
-                    Detection(effort='high', home=home, allow_global=True)
+                    Detection(effort='high', home=home)
             spawn.assert_not_called()
 
     def test_no_silent_max_fallback(self):

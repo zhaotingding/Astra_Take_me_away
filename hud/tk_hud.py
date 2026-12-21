@@ -2,8 +2,10 @@
 import os
 import time
 import tkinter as tk
+import webbrowser
 from tkinter import ttk
 
+import release
 from composer import composer_inks
 from hud_model import (
     HUD_NAME,
@@ -153,6 +155,7 @@ class Widget(RuntimeEngine):
                 label=label, variable=self.view_var, value=ident, command=lambda m=ident: self.set_view_mode(m)
             )
         self.menu.add_cascade(label='视图模式', menu=self.view_menu)
+        self.menu.add_command(label='关于本插件', command=lambda: webbrowser.open(release.HOMEPAGE))
         self.skin_menu = tk.Menu(self.menu, tearoff=False)
         self.skin_var = tk.StringVar(value=self.skin)
         for ident, label in SKINS.items():

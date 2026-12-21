@@ -333,6 +333,10 @@ class DialogActions:
         size = menu.sizeHint()
         menu.popup(anchor - QPoint(size.width(), size.height()+4))
 
+    def _open_homepage(self):
+        if not QDesktopServices.openUrl(QUrl(release.HOMEPAGE)):
+            self._show_toast('无法打开浏览器，请从使用说明访问项目主页')
+
     def _show_context_menu(self, global_pos: QPoint):
         self._tooltip.hide()
         self._expand_timer.stop()
@@ -386,6 +390,7 @@ class DialogActions:
             view_sub.addAction(act)
 
         menu.addAction(f'版本与更新 · v{release.VERSION}', self.show_settings)
+        menu.addAction('关于本插件').triggered.connect(self._open_homepage)
         skin_sub = menu.addMenu('外观主题')
         sg = QActionGroup(skin_sub)
         for ident, label in SKINS.items():

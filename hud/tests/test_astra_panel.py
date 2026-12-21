@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -127,52 +127,37 @@ class PanelTests(unittest.TestCase):
         self.assertIn('High', panel.identity.text())
         with patch('astra_panel.Detection') as run:
             QTest.mouseClick(panel.run_btn, Qt.LeftButton)
-            run.assert_called_once_with(effort='high', home=self.win.meter.home, allow_global=False)
+            run.assert_called_once_with(effort='high', home=self.win.meter.home)
             self.assertIn('并发采集 3 组', panel.result_msg.text())
             panel.cancel()
         QTest.mouseClick(panel.live_tab, Qt.LeftButton)
         self.assertIn('High', panel.identity.text())
         self.assertNotIn('Max', panel.message.text())
 
-    def test_link_denied_manual_compat_is_explicit_single_use_and_separate_from_auto(self):
-        from dubias_local import LinkUnavailable
+    def test_manual_probe_adapts_to_link_denial_with_one_click(self):
+        from PySide6.QtWidgets import QCheckBox
         win = self.win
         auto = win.auto_probe
         auto.home.mkdir(exist_ok=True)
         (auto.home/'auth.json').touch()
+        (auto.home/'AGENTS.md').write_text('fixture')
         auto.reset_login()
         self.click_region('model-probe')
         panel = win._watch_dialog
         with patch('astra_panel.visible_watch', return_value=dict(probe_effort='high', turn='t')), \
-                patch('astra_panel.Detection') as run:
+                patch('dubias_local.native_codex', return_value='codex.exe'), patch('dubias_local.KillJob'), \
+                patch.object(Path, 'symlink_to', side_effect=PermissionError()), \
+                patch('dubias_local.subprocess.Popen') as spawn:
             panel.refresh()
-            self.assertFalse(panel.compat_card.isVisible())
-            run.side_effect = LinkUnavailable('隔离失败', '登录文件符号链接受限（WinError 1314）。')
             QTest.mouseClick(panel.run_btn, Qt.LeftButton)
-            self.assertIn('1314', panel.compat_error.text())
-            self.assertTrue(panel.manual_compat.isVisible())
-            self.assertFalse(panel.manual_compat.isChecked())
-            self.assertFalse(run.call_args.kwargs['allow_global'])
-            self.assertIsNone(panel.task)
-            QTest.mouseClick(panel.manual_compat, Qt.LeftButton, pos=QPoint(7, 8))
-            self.assertTrue(panel.manual_compat.isChecked())
-            self.assertIsNone(auto.compat_since)
-            self.assertEqual(run.call_count, 1)
-            run.side_effect = None
-            run.return_value.used_compat = True
-            QTest.mouseClick(panel.run_btn, Qt.LeftButton)
-            self.assertTrue(run.call_args.kwargs['allow_global'])
-            self.assertFalse(panel.manual_compat.isChecked())
+            self.assertEqual(spawn.call_count, 1)
+            self.assertTrue(panel.task.used_compat)
+            self.assertFalse(panel.findChildren(QCheckBox))
             panel.cancel()
-            self.assertIn('兼容模式', auto.history[0].detail)
+            self.assertIn('AGENTS.md', auto.history[0].detail)
             QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
-            self.assertTrue(panel.auto_compat.isVisible())
-            self.assertFalse(panel.auto_compat.isChecked())
-            QTest.mouseClick(panel.auto_compat, Qt.LeftButton, pos=QPoint(7, 8))
-            self.assertIsNotNone(auto.compat_since)
-            QTest.mouseClick(panel.probe_tab, Qt.LeftButton)
-            self.assertFalse(panel.manual_compat.isChecked())
-            self.assertEqual(run.call_count, 2)
+            self.assertFalse(panel.findChildren(QCheckBox))
+            self.assertEqual(spawn.call_count, 1)
 
     def test_manual_batch_cannot_overlap_running_auto_batch(self):
         from auto_probe import Probe, Turn
@@ -192,7 +177,7 @@ class PanelTests(unittest.TestCase):
             panel.refresh_effort()
             self.assertTrue(panel.run_btn.isEnabled())
             QTest.mouseClick(panel.run_btn, Qt.LeftButton)
-            run.assert_called_once_with(effort='high', home=self.win.meter.home, allow_global=False)
+            run.assert_called_once_with(effort='high', home=self.win.meter.home)
             panel.cancel()
 
     def test_first_launch_auto_tab_and_disable(self):

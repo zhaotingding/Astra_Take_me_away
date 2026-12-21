@@ -398,6 +398,32 @@ class HUDInteractionTests(unittest.TestCase):
                 self.assertIn('系统提示', w._tooltip._text)
                 self.assertIn('66.00%', w._tooltip._text)
 
+    def test_about_plugin_opens_repository_below_version_only_on_click(self):
+        from PySide6.QtCore import QUrl
+        w = self.w
+        for opens in (True, False):
+            actions = []
+            def choose_about():
+                menu = self.app.activePopupWidget()
+                try:
+                    actions.extend(a.text() for a in menu.actions())
+                    action = next((a for a in menu.actions() if a.text() == '关于本插件'), None)
+                    if action:
+                        QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
+                finally:
+                    menu.close()
+            with patch('qt_dialogs.QDesktopServices.openUrl', return_value=opens) as browser, \
+                    patch.object(w, '_show_toast') as toast:
+                QTimer.singleShot(0, choose_about)
+                w._show_context_menu(w.geometry().center())
+                version = next(i for i, label in enumerate(actions) if label.startswith('版本与更新'))
+                self.assertEqual(actions[version+1], '关于本插件')
+                browser.assert_called_once_with(QUrl('https://github.com/zhaotingding/Astra_Take_me_away'))
+                if opens:
+                    toast.assert_not_called()
+                else:
+                    toast.assert_called_once()
+
     def test_anttrail_previews_locally_and_only_opens_the_explicit_link(self):
         from PySide6.QtCore import QUrl
         from PySide6.QtWidgets import QMenu

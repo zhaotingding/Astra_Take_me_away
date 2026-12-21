@@ -3,7 +3,8 @@ VERSION = '1.1.3'
 REPOSITORY = 'zhaotingding/Astra_Take_me_away'
 PUBLIC_KEY = 'drTjAQFYyccQfJ+/nWT5k2dR1caclN3Ilgxb/Fn8zAQ='
 TEST = False
-BASE = f'https://github.com/{REPOSITORY}/releases'
+HOMEPAGE = f'https://github.com/{REPOSITORY}'
+BASE = f'{HOMEPAGE}/releases'
 APP_ID = 'Astra_Take_me_away' + ('-Test' if TEST else '')
 MANIFEST = 'astra-windows-x64.json'
 
