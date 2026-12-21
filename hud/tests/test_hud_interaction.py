@@ -125,6 +125,7 @@ class HUDInteractionTests(unittest.TestCase):
         w = self.w
         snap = w.hud_snapshot()
         snap['context_window'] = dict(used=550, limit=1000, free=450, percent=55, cached=450, fresh=90, output=10)
+        snap['context_mix'] = dict(counts=dict(system=100, tools=50, messages=400), overflow=False)
         snap['turn']['timing'] = dict(elapsed_ms=3200, tool_ms=2000, model_ms=1200, ttft_ms=300)
         snap['cost']['speed_mode'] = dict(tier='fast', included='2', payg='2')
         with patch.object(w, 'hud_snapshot', return_value=snap):
@@ -139,6 +140,10 @@ class HUDInteractionTests(unittest.TestCase):
                 self.assertEqual(w.logical_height > height, expanded)
                 rects = {key: rect for rect, key, _ in w._hit_regions}
                 self.assertLess(rects['context-window'].bottom(), rects['cost-turn'].top())
+                self.assertEqual('context-part-system' in rects, expanded)
+                if expanded:
+                    self.assertLess(rects['context-part-tools'].top(), rects['context-part-free'].top())
+                    self.assertTrue(rects['context-window'].contains(rects['context-part-free']))
 
     def test_amount_click_toggles_and_switches_scopes_and_survives_a_live_refresh(self):
         w = self.w

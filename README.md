@@ -2,7 +2,7 @@
 
 在原有 Windows Token 测速浮窗内保留「模型指纹」入口。逐轮核对、取样题、Dubias 抽测和手动计分共用同一个浮窗进程。界面操作见[使用说明](使用说明.md)。
 
-当前分支的 `0.20.0+astra.9` 将用量汇总放在美元费用明细中，主面板保留速度、轮次、上下文和额度。工作树和正在运行的安装副本分开。编辑、测试和切换 Git 分支不会改变当前浮窗。仓库没有自动接收作者更新的流程。
+当前分支的 `0.20.0+astra.10` 增强了状态灯和上下文构成显示。工作树和正在运行的安装副本分开。编辑、测试和切换 Git 分支不会改变当前浮窗。仓库没有自动接收作者更新的流程。
 
 ## 从哪里开始
 
@@ -10,6 +10,7 @@
 | --- | --- |
 | 测速、对话绑定和用量 | [widget.py](hud/widget.py)、[telemetry.py](hud/telemetry.py) |
 | 首 Token 延迟、工具计时和上下文 | [turn_stats.py](hud/turn_stats.py) |
+| 上下文分类与本地分词 | [context_mix.py](hud/context_mix.py) |
 | 浮窗入口和独立详情 | [hud_qt.py](hud/hud_qt.py)、[astra_panel.py](hud/astra_panel.py)、[open_fingerprint.pyw](hud/open_fingerprint.pyw) |
 | 档位核对和改路提示 | [astra_watch.py](hud/astra_watch.py) |
 | 新对话和每轮 10% 抽检 | [auto_probe.py](hud/auto_probe.py) |
@@ -25,7 +26,10 @@
 
 ```powershell
 ./tools/prepare-dubias.ps1
+conda run -n codex-usage-astra python tools/prepare-context.py
 ```
+
+第二条命令将公开的 o200k_base 词表准备到工作树下的 `context-runtime/encoding`。较早创建的开发环境需先用 `conda env update -n codex-usage-astra -f environment.yml` 补齐 tiktoken。正式浮窗使用与其解释器匹配的 tiktoken 0.14.0 wheel，独立放在安装副本的 `context-runtime/lib`，与词表一起部署。这些文件均不入库。运行时词表或依赖缺失时只显示原始快照，不能用累计 Token 替代分类数据。
 
 运行测试和演示前先确认准备脚本成功。补丁无法应用时，核对 [npm 锁文件](dubias/package-lock.json) 和 Dubias 启动参数。单独执行 `npm ci` 会移除已应用的补丁。不要直接改用户的全局 Codex 配置。
 

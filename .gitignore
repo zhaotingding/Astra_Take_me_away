@@ -4,6 +4,7 @@ __pycache__/
 *.py[cod]
 /dubias/node.exe
 /dubias/NODE-LICENSE.txt
+/context-runtime/
 /installer/dist/
 
 # 个人状态、对话日志和本机安装记录

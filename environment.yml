@@ -5,3 +5,4 @@ dependencies:
   - pip
   - pip:
       - PySide6-Essentials==6.12.1
+      - tiktoken==0.14.0

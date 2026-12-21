@@ -48,6 +48,7 @@ from dubias_local import TurnRanking
 from auto_probe import AutoProbe
 from hud_model import QUOTA_ROW_HEIGHT, SPEED_HEIGHT, TREND_HEIGHT, compact_tokens, format_duration_ms, quota_color
 from hud_model import CONTEXT_HEIGHT, CONTEXT_EXTRA, METRICS_HEIGHT, short_duration, speed_label
+from hud_model import CONTEXT_ROW, context_rows
 from hud_model import DETAIL_WIDTH, VIEW_MODES, cost_buttons, cost_detail_layout, cycle_view_mode, detail_layout, hud_dimensions
 from native_window import apply_acrylic, configure_hwnd, show_hwnd_noactivate
 from pixel import GLYPHS, digit_cells
@@ -685,6 +686,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             note_height=text_height(self._font(9.5), cost['note'], width-34, 14),
             breakdown_height=breakdown.height,
             context_open=self.context_open and bool(snap.get('context_window')),
+            context_rows=len(context_rows(snap)) if self.context_open else 0,
             has_context=bool(snap.get('context_window') or snap['turn']['timing']),
             metrics_height=METRICS_HEIGHT if snap['turn']['timing'] else 0,
         )
@@ -1213,7 +1215,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         self.setCursor(Qt.ArrowCursor)
 
     def _trigger_action(self, action):
-        if action == 'context-window':
+        if action == 'context-window' or action.startswith('context-part-'):
             self.context_open = not self.context_open
             self.draw()
         elif action in ('model-watch', 'model-probe'):
@@ -1781,7 +1783,10 @@ class QtHUDWindow(QWidget, RuntimeEngine):
     def _paint_context(self, p, box, snap, theme, fill, border):
         ctx = snap['context_window']
         expanded = self.context_open and bool(ctx)
-        card = box.adjusted(0, 0, 0, CONTEXT_EXTRA if expanded else 0)
+        rows = context_rows(snap)
+        mix = snap.get('context_mix')
+        extra = CONTEXT_EXTRA + len(rows)*CONTEXT_ROW if expanded else 0
+        card = box.adjusted(0, 0, 0, extra)
         self._draw_rounded_box(p, card, 9, fill, border, .8)
         p.save()
         x, y, width = box.x()+10, box.y(), box.width()-20
@@ -1800,7 +1805,21 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             amount = f"{compact_tokens(ctx['used'])} / {compact_tokens(ctx['limit'])}"
             p.drawText(QRectF(x+123, y+5, width-123, 17), Qt.AlignRight | Qt.AlignVCenter, amount)
             self._draw_rounded_box(p, QRectF(x, y+28, width, 6), 3, QColor(theme['dim']))
-            if pct > 0:
+            if rows and not mix['overflow']:
+                # 分段宽度严格使用完整窗口作分母，不放大很小的分类。
+                p.save()
+                mask = QPainterPath()
+                mask.addRoundedRect(QRectF(x, y+28, width*min(1,pct/100), 6), 3, 3)
+                p.setClipPath(mask, Qt.IntersectClip)
+                cursor = x
+                for key, _, tint, _, count in rows:
+                    if key == 'free':
+                        continue
+                    size = count * width / ctx['limit']
+                    p.fillRect(QRectF(cursor, y+28, size, 6), QColor(tint))
+                    cursor += size
+                p.restore()
+            elif pct > 0:
                 self._draw_rounded_box(p, QRectF(x, y+28, width*min(1,pct/100), 6), 3, QColor(color))
             p.setFont(self._font(10))
             p.setPen(QColor(theme['muted']))
@@ -1812,8 +1831,39 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             if expanded:
                 p.setPen(QPen(border, 1))
                 p.drawLine(QPointF(x, y+62), QPointF(x+width, y+62))
+                p.setFont(self._font(10, medium=True))
+                p.setPen(QColor(theme['muted']))
+                if rows:
+                    note = '分项估算超出快照 · 未叠加' if mix['overflow'] else '本地估算 · o200k_base'
+                    p.drawText(QRectF(x,y+65,width-120,17), Qt.AlignVCenter, note)
+                    p.drawText(QRectF(x+width-130,y+65,66,17), Qt.AlignVCenter | Qt.AlignRight, 'Token')
+                    p.drawText(QRectF(x+width-62,y+65,62,17), Qt.AlignVCenter | Qt.AlignRight, '占窗口')
+                else:
+                    p.drawText(QRectF(x,y+65,width,17), Qt.AlignVCenter, '分项不可用 · 缺少可识别内容或本地词表')
+                pos = y+84
+                for key, title, tint, tip, value in rows:
+                    region = QRectF(x-4, pos, width+8, CONTEXT_ROW)
+                    action = 'context-part-'+key
+                    self._hit_regions.append((region, action, f'{title} · {value:,} Token · {tip}'))
+                    if self._hover_target == action:
+                        self._draw_rounded_box(p, region, 4, _qcolor(theme['accent'], 24))
+                    self._draw_rounded_box(p, QRectF(x, pos+5, 8, 8), 2, QColor(tint))
+                    p.setFont(self._font(11))
+                    p.setPen(QColor(theme['fg']))
+                    p.drawText(QRectF(x+15, pos, 120, CONTEXT_ROW), Qt.AlignVCenter, title)
+                    p.setFont(self._font(11.5, mono=True))
+                    p.setPen(QColor(theme['muted']))
+                    p.drawText(QRectF(x+width-160, pos, 96, CONTEXT_ROW),
+                               Qt.AlignVCenter | Qt.AlignRight, compact_tokens(value))
+                    share = 100*value/ctx['limit']
+                    label = '<0.01%' if 0 < share < .01 else f'{share:.2f}%' if 0 < share < 1 else f'{share:.1f}%'
+                    p.setPen(QColor(theme['fg']))
+                    p.drawText(QRectF(x+width-62, pos, 62, CONTEXT_ROW), Qt.AlignVCenter | Qt.AlignRight, label)
+                    pos += CONTEXT_ROW
+                p.setPen(QPen(border, 1))
+                p.drawLine(QPointF(x, pos+3), QPointF(x+width, pos+3))
                 for i, (title, key) in enumerate((('缓存输入', 'cached'), ('新增输入', 'fresh'), ('本次输出', 'output'))):
-                    cell = QRectF(x+i*width/3, y+68, width/3, 16)
+                    cell = QRectF(x+i*width/3, pos+8, width/3, 16)
                     p.setFont(self._font(10))
                     p.setPen(QColor(theme['muted']))
                     p.drawText(cell, Qt.AlignCenter, title)
@@ -1830,31 +1880,42 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         # 只给有明确证据的状态点亮灯泡，缺失和等待保留灰色轮廓。
         good = state in ('aligned', 'persistent')
         bad = state in ('mismatch', 'reroute', 'conflict')
-        color = theme['live'] if good else theme['danger'] if bad else theme['muted']
+        color = ('#37ff9e' if theme['dark'] else '#00875b') if good else (
+            ('#ff445d' if theme['dark'] else '#d91d39') if bad else theme['muted'])
         p.save()
         p.translate(center)
         p.setPen(Qt.NoPen)
         if good or bad:
-            halo = QRadialGradient(0, -1.5, 10)
-            halo.setColorAt(0, _qcolor(color, 140))
+            halo = QRadialGradient(0, -2, 20)
+            halo.setColorAt(0, _qcolor(color, 244))
+            halo.setColorAt(.48, _qcolor(color, 108))
             halo.setColorAt(1, _qcolor(color, 0))
             p.setBrush(QBrush(halo))
-            p.drawEllipse(QPointF(0, -1.5), 10, 10)
-        p.setPen(QPen(QColor(color), 1.35, Qt.SolidLine, Qt.RoundCap))
+            p.drawEllipse(QPointF(0, -2), 20, 20)
+            p.setPen(QPen(QColor(color), 1.8, Qt.SolidLine, Qt.RoundCap))
+            for angle in (-100, -50, 0, 50, 100):
+                a = math.radians(angle)
+                direction = QPointF(math.sin(a), -math.cos(a))
+                start = QPointF(0, -3)
+                p.drawLine(start+direction*10.3, start+direction*13.3)
+        p.setPen(QPen(QColor(color), 1.7, Qt.SolidLine, Qt.RoundCap))
         p.setBrush(QColor(color) if good or bad else Qt.NoBrush)
-        bulb = QPainterPath(QPointF(-2.2, 3.1))
-        bulb.cubicTo(-2.2, 1.4, -4.3, 1, -4.3, -2.2)
-        bulb.cubicTo(-4.3, -8, 4.3, -8, 4.3, -2.2)
-        bulb.cubicTo(4.3, 1, 2.2, 1.4, 2.2, 3.1)
+        bulb = QPainterPath(QPointF(-3.7, 6))
+        bulb.cubicTo(-3.7, 3.5, -7, 2.3, -7, -3)
+        bulb.cubicTo(-7, -12.5, 7, -12.5, 7, -3)
+        bulb.cubicTo(7, 2.3, 3.7, 3.5, 3.7, 6)
         bulb.closeSubpath()
         p.drawPath(bulb)
-        p.drawLine(QPointF(-1.8, 5.4), QPointF(1.8, 5.4))
-        p.drawLine(QPointF(-.8, 7.2), QPointF(.8, 7.2))
+        p.drawLine(QPointF(-3, 9), QPointF(3, 9))
+        p.drawLine(QPointF(-1.7, 12), QPointF(1.7, 12))
         if good or bad:
-            p.setPen(QPen(_qcolor(theme['surface'], 170), 1, Qt.SolidLine, Qt.RoundCap))
-            p.drawLine(QPointF(-1.7, -1.9), QPointF(0, -.1))
-            p.drawLine(QPointF(1.7, -1.9), QPointF(0, -.1))
-            p.drawLine(QPointF(0, -.1), QPointF(0, 2.8))
+            p.setPen(QPen(QColor('#103c2a' if good else '#641125') if theme['dark'] else QColor('white'),
+                          1.4, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(-2.8, -2), QPointF(0, 1))
+            p.drawLine(QPointF(2.8, -2), QPointF(0, 1))
+            p.drawLine(QPointF(0, 1), QPointF(0, 5))
+            p.setPen(QPen(_qcolor('#ffffff', 210), 1.9, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(-3.8, -4.8), QPointF(-2.3, -6.4))
         p.restore()
 
     def _paint_reset_clock(self, p, box, percent, text, theme):
@@ -2022,16 +2083,25 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         bar = QRectF(pad, layout.header_bottom-53, w-2*pad, 45)
         hovered = self._hover_target == 'model-watch'
         self._hit_regions.append((bar, 'model-watch', '查看逐次记录、历史档位和独立数字指纹抽测'))
-        probe_box = QRectF(bar.right()-102, bar.top()+21, 102, 24)
+        p.setFont(self._font(12, bold=True))
+        label_w = max(76, math.ceil(QFontMetricsF(p.font()).horizontalAdvance(monitor['title'])) + 14)
+        lamp_x = bar.right() - label_w - 27
+        probe_box = QRectF(bar.right()-label_w-6, bar.top()+23, label_w, 21)
         self._hit_regions.append((probe_box, 'model-probe', '打开数字指纹面板，不会自动发起请求'))
-        self._draw_rounded_box(p, bar, 8, _qcolor(ink, 30 if hovered else 15), _qcolor(ink, 105 if hovered else 55))
-        p.setFont(self._font(11.5, medium=True))
+        lit = monitor['state'] in ('aligned', 'persistent', 'mismatch', 'conflict', 'reroute')
+        if lit:
+            ink = theme['live'] if monitor['state'] in ('aligned', 'persistent') else theme['danger']
+        self._draw_rounded_box(p, bar, 8, _qcolor(ink, 36 if hovered else 20), _qcolor(ink, 135 if lit else 55))
         p.setPen(QColor(theme['fg']))
         p.drawText(bar.adjusted(10, 3, -10, -23), Qt.AlignLeft | Qt.AlignVCenter, '模型指纹')
-        p.setPen(QColor(ink))
-        p.drawText(bar.adjusted(10, 3, -10, -23), Qt.AlignRight | Qt.AlignVCenter, monitor['title'])
-        lamp_x = bar.right() - 20 - QFontMetricsF(p.font()).horizontalAdvance(monitor['title'])
-        self._paint_match_lamp(p, QPointF(lamp_x, bar.top()+12), monitor['state'], theme)
+        badge = QRectF(probe_box.left(), bar.top()+4, label_w, 19)
+        if lit:
+            self._draw_rounded_box(p, badge, 5, QColor(ink))
+            p.setPen(QColor('#091b19') if theme['dark'] else QColor('white'))
+        else:
+            p.setPen(QColor(ink))
+        p.drawText(badge, Qt.AlignCenter, monitor['title'])
+        self._paint_match_lamp(p, QPointF(lamp_x, bar.center().y()+1), monitor['state'], theme)
         p.setFont(self._font(10.5))
         p.setPen(QColor(theme['muted']))
         ranked = self._turn_rank.current(self.thread, monitor)
@@ -2040,10 +2110,11 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         if auto.new or auto.random:
             item = auto.lookup(self.thread, monitor['turn'])
             info = '独立抽检 · ' + item.status if item else f"自动 · {auto.mode}  /  {monitor['count']} 条"
-        caption = QFontMetricsF(p.font()).elidedText(info, Qt.ElideRight, bar.width()-112)
-        p.drawText(bar.adjusted(10, 21, -100, -3), Qt.AlignLeft | Qt.AlignVCenter, caption)
+        caption_rect = QRectF(bar.left()+10, bar.top()+21, lamp_x-bar.left()-29, 21)
+        caption = QFontMetricsF(p.font()).elidedText(info, Qt.ElideRight, caption_rect.width())
+        p.drawText(caption_rect, Qt.AlignLeft | Qt.AlignVCenter, caption)
         p.setPen(QColor(theme['accent']))
-        p.drawText(bar.adjusted(10, 21, -10, -3), Qt.AlignRight | Qt.AlignVCenter, 'Dubias 抽测  ›')
+        p.drawText(probe_box, Qt.AlignCenter, 'Dubias 抽测  ›')
 
         # Divider 1
         y = layout.header_bottom

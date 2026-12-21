@@ -26,7 +26,33 @@ TREND_HEIGHT = 108
 QUOTA_ROW_HEIGHT = 47
 METRICS_HEIGHT = 46
 CONTEXT_HEIGHT = 65
-CONTEXT_EXTRA = 49
+CONTEXT_EXTRA = 72
+CONTEXT_ROW = 18
+
+# 已用量和剩余量取原始快照，只有分项按本地可见文本估计。
+CONTEXT_PARTS = (
+    ('messages', '对话消息', '#568eff', '用户与助手的文字消息'),
+    ('system', '系统提示', '#ff9746', '模型基础说明与开发者指令'),
+    ('tools', '系统工具', '#14bba8', '内置工具定义与参数说明，不包含调用和结果'),
+    ('skills', '技能', '#ac85ff', '日志标为技能的说明与目录'),
+    ('rules', '规则', '#a1b6d5', '项目规则与权限说明'),
+    ('plugins', '插件', '#e184ff', '插件命名空间与 MCP 工具声明'),
+    ('memory', '记忆', '#dabb60', '日志标记的记忆上下文'),
+    ('collaboration', '协作指令', '#ed769d', '协作与角色说明，不包含独立子智能体的上下文'),
+    ('runtime', '运行提示', '#8db88e', '时间提醒、运行环境和任务时限等'),
+    ('exchange', '工具交互', '#6486c4', '工具调用参数和返回的文本'),
+    ('other', '未归类', '#77808e', '快照总量减去估算分项，含媒体、封装开销和估算差异'),
+    ('free', '剩余空间', '#505862', '窗口上限减去当前已用量'),
+)
+
+
+def context_rows(snapshot):
+    ctx, mix = snapshot.get('context_window'), snapshot.get('context_mix')
+    if not ctx or not mix:
+        return []
+    counts = dict(mix['counts'], free=ctx['free'])
+    return [(key, title, tint, note, counts[key]) for key, title, tint, note in CONTEXT_PARTS
+            if counts.get(key) or key == 'free']
 
 
 def compact_tokens(value):
@@ -502,6 +528,7 @@ def build_hud_snapshot(
     return dict(
         cost=amounts,
         context_window=perf.get('context_window') if not loading else None,
+        context_mix=perf.get('context_mix') if not loading else None,
         compactions=perf.get('compactions', 0) if not loading else 0,
         header=dict(
             chat_title=truncate_text(chat_title, 22),
@@ -658,12 +685,13 @@ class DetailLayout:
 
 def detail_layout(quota_count, has_feedback, has_sparkline, *, model_height=14, title_height=18,
                   amount_height=18, note_height=14, breakdown_height=0, context_open=False, has_context=False,
-                  metrics_height=METRICS_HEIGHT):
+                  metrics_height=METRICS_HEIGHT, context_rows=0):
     title_top = 12 + max(22, model_height + 6) + 4
     header_bottom = title_top + title_height + 8
     # Heading, speed, metric tiles, optional history, and spacing to the divider.
     session_divider = header_bottom + 10 + 23 + SPEED_HEIGHT + metrics_height + (TREND_HEIGHT if has_sparkline else 0) + 11
-    context_height = CONTEXT_HEIGHT + 8 + (CONTEXT_EXTRA if context_open else 0) if has_context else 0
+    extra = CONTEXT_EXTRA + context_rows * CONTEXT_ROW if context_open else 0
+    context_height = CONTEXT_HEIGHT + 8 + extra if has_context else 0
     quota_heading = session_divider + context_height + 10
     cost_heading = quota_heading + 22 + (QUOTA_ROW_HEIGHT * quota_count if quota_count else 22)
     detail_top = cost_heading + 19 + amount_height + 2

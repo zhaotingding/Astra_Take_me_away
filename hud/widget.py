@@ -724,6 +724,7 @@ class RuntimeEngine:
             if isinstance(self.tail, SessionTelemetry):
                 self.performance['timing'] = turn_metrics(self.tail)
                 self.performance['context_window'] = self.tail.window_usage
+                self.performance['context_mix'] = self.tail.context_mix.snapshot
                 self.performance['compactions'] = len(self.tail.compactions)
                 self.sync_costs(self.tail)
                 # 与计价共享已经取得的日志锁。仅在记录或轮次变动时重新核对。

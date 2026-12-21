@@ -16,6 +16,7 @@ from catalog import foreign_rollout_name
 from astra_watch import QUESTION_PATTERN, capture_answer
 from costs import price_identity
 from turn_stats import TurnClock, context_snapshot
+from context_mix import ContextMix, count_item
 
 FIELDS=('input_tokens','cached_input_tokens','cache_write_input_tokens','output_tokens','reasoning_output_tokens','total_tokens')
 
@@ -107,6 +108,7 @@ class SessionTelemetry:
         self.request_checkpoint = None
         self.window_usage = self.window_at = None
         self.compactions = set()
+        self.context_mix = ContextMix()
         self.native_change_at = self.previous_native_change_at = self.native_change_usage = None
 
     def _turn(self,ident):
@@ -243,7 +245,7 @@ class SessionTelemetry:
                         self.offsets[key]=pos;break
                     head=line[:260]
                     if not any(t in head for t in (b'"session_meta"',b'"event_msg"',b'"turn_context"',b'"token_usage_record"',b'"response_item"',b'"compacted"')):continue
-                    if b'"response_item"' in head and not (b'"role": "user"' in line[:500] or b'"role":"user"' in line[:500]
+                    if b'"response_item"' in head and not (b'"message"' in head or b'"additional_tools"' in head
                             or b'"function_call' in head or b'"custom_tool_call' in head):continue
                     try:obj=json.loads(line)
                     except ValueError:
@@ -251,10 +253,6 @@ class SessionTelemetry:
                     if not isinstance(obj,dict) or not isinstance(obj.get('payload'),dict):
                         self.read_warning='日志格式异常 · 已跳过';continue
                     payload=obj.get('payload') or {};typ=obj.get('type')
-                    if typ == 'response_item' and payload.get('call_id'):
-                        # 只保留调用配对所需字段，不把大段工具输入输出存入待处理队列。
-                        obj['payload'] = {k: payload.get(k) for k in ('type', 'call_id', 'thread_id',
-                                          'turn_id', 'internal_chat_message_metadata_passthrough')}
                     if typ=='session_meta':
                         state['owner']=payload.get('id')
                         if payload.get('forked_from_id') or payload.get('forked_from_thread_id'):state['fork_at']=timestamp(obj.get('timestamp'))
@@ -262,6 +260,12 @@ class SessionTelemetry:
                     if state['owner'] and state['owner']!=self.session:continue
                     at=timestamp(obj.get('timestamp'))
                     if state['fork_at'] and at is not None and at<state['fork_at']:continue
+                    if typ == 'response_item':
+                        # 在后台增量读入时分词。队列只保留分项计数和已有功能需要的字段。
+                        obj['_counts'] = count_item(payload)
+                        if payload.get('role') != 'user':
+                            obj['payload'] = {k: payload.get(k) for k in ('type', 'id', 'call_id', 'thread_id',
+                                              'turn_id', 'internal_chat_message_metadata_passthrough')}
                     if typ=='turn_context':state['turn']=payload.get('turn_id') or state['turn']
                     if payload.get('type') in ('task_started','turn_started'):state['turn']=payload.get('turn_id') or state['turn']
                     pending.append((at or 0,obj.get('ordinal') or 0,obj,state['turn']))
@@ -279,10 +283,15 @@ class SessionTelemetry:
     def consume(self,obj,context_turn=None):
         p=obj.get('payload') or {};typ=obj.get('type');at=timestamp(obj.get('timestamp'))
         if p.get('thread_id') and p['thread_id']!=self.session:return
+        if typ == 'response_item':
+            key = (p.get('type'), p.get('id') or p.get('call_id') or (at, obj.get('ordinal')))
+            counts = obj['_counts'] if '_counts' in obj else count_item(p)
+            self.context_mix.observe(at, key, p.get('type'), counts)
         if typ == 'compacted':
             if at is not None:
                 self.compactions.add(at)
                 if self.window_at is None or at > self.window_at:
+                    self.context_mix.compact(at, p.get('replacement_history'))
                     self.window_usage, self.window_at = None, at
             return
         if typ == 'response_item' and p.get('type') in ('function_call', 'function_call_output',
@@ -383,6 +392,7 @@ class SessionTelemetry:
             info=p.get('info') or {};total=usage(info.get('total_token_usage'));last=usage(info.get('last_token_usage'))
             if info and at is not None and (self.window_at is None or at >= self.window_at):
                 self.window_usage, self.window_at = context_snapshot(info), at
+                self.context_mix.publish(self.window_usage)
             if total is None:return
             self._record_native_total(total, at or 0)
             # Older mirrors cannot advance a counter. Adjacent equal counters charge zero.
@@ -437,6 +447,7 @@ class SessionTelemetry:
         if model:
             self.price_models.add(model)
         values=usage(p.get('usage'))
+        self.context_mix.finish_request(at, values)
         if values is None:
             self.rejected_records += 1
             if rid:
