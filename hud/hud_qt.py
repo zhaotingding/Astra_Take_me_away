@@ -45,6 +45,7 @@ from composer import composer_inks
 from astra_watch import visible_watch
 from dubias_local import TurnRanking
 from auto_probe import AutoProbe
+from hud_model import QUOTA_ROW_HEIGHT, SPEED_HEIGHT, TREND_HEIGHT, compact_tokens, format_duration_ms, quota_color
 from hud_model import DETAIL_WIDTH, VIEW_MODES, cost_buttons, cost_detail_layout, cycle_view_mode, detail_layout, hud_dimensions
 from native_window import apply_acrylic, configure_hwnd, show_hwnd_noactivate
 from pixel import GLYPHS, digit_cells
@@ -1084,6 +1085,8 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             self._hover_tooltip = tip
             if action and action.startswith('resize-'):
                 self.setCursor(Qt.SizeFDiagCursor)
+            elif action and action.startswith('trend-'):
+                self.setCursor(Qt.CrossCursor)
             elif action:
                 self.setCursor(Qt.PointingHandCursor)
             elif not self.pin and not self.composer_strip:
@@ -1765,6 +1768,110 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             self._draw_feedback_banner(p, w, 112.0, snap, theme)
         self._draw_resize_grips(p, w, h, theme)
 
+    def _paint_reset_clock(self, p, box, percent, theme):
+        """从十二点顺时针显示至重置的剩余时间。"""
+        p.save()
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(_qcolor(theme['muted'], 68), 2.7))
+        p.drawEllipse(box)
+        p.setPen(QPen(QColor(theme['accent']), 2.7, Qt.SolidLine, Qt.RoundCap))
+        if percent is not None and percent > 0:
+            p.drawArc(box, 90 * 16, -round(percent * 3.6 * 16))
+        p.setPen(QPen(QColor(theme['muted']), 2.3, Qt.SolidLine, Qt.RoundCap))
+        for direction in (-1, 1):
+            x, y = box.center().x(), box.top()
+            p.drawLine(QPointF(x+direction*10, y-1), QPointF(x+direction*14, y+2))
+        text = '—' if percent is None else ('<1%' if 0 < percent < 1 else f'{percent:.0f}%')
+        p.setFont(self._font(10 if len(text) < 4 else 9, mono=True, bold=True))
+        p.setPen(QColor(theme['fg'] if percent is not None else theme['muted']))
+        p.drawText(box, Qt.AlignCenter, text)
+        p.restore()
+
+    def _paint_trend(self, p, box, samples, theme):
+        """展示已结束轮次的端到端速度，默认选中最新一轮。"""
+        p.save()
+        self._draw_rounded_box(p, box, 9, _qcolor(theme['tile'], theme['tile_alpha']),
+                               _qcolor(theme['border'], 30), 0.8)
+        left = box.left() + 11
+        right = box.right() - 11
+        top, bottom = box.top() + 29, box.bottom() - 29
+        step = (right - left) / (len(samples) - 1)
+        selected = len(samples) - 1
+        for i in range(len(samples)):
+            x = left + step*i
+            hit = QRectF(x-step/2, box.top(), step, box.height()).intersected(box)
+            action = f'trend-{i}'
+            self._hit_regions.append((hit, action, ''))
+            if self._hover_target == action:
+                selected = i
+        row = samples[selected]
+        count = len(samples)
+        stamp = time.strftime('%H:%M:%S', time.localtime(row['end'])) if row.get('end') else ''
+        heading = f"近 {count} 轮    #{row.get('number', selected+1)}   {stamp}"
+        p.setFont(self._font(10.5, medium=True))
+        p.setPen(QColor(theme['muted']))
+        header = box.adjusted(10, 4, -10, -box.height()+22)
+        p.drawText(header, Qt.AlignLeft | Qt.AlignVCenter, heading)
+        detail = (f"输出 {compact_tokens(row.get('output_tokens'))} · {format_duration_ms(row.get('duration_ms'))}"
+                  if row['valid'] else '记录不完整')
+        space = header.width() - QFontMetricsF(p.font()).horizontalAdvance(heading) - 8
+        p.drawText(header, Qt.AlignRight | Qt.AlignVCenter,
+                   QFontMetricsF(p.font()).elidedText(detail, Qt.ElideRight, max(1, space)))
+        cursor = left + selected*step
+        p.setPen(QPen(_qcolor(theme['muted'], 74), .9, Qt.DashLine))
+        p.drawLine(QPointF(left, (top+bottom)/2), QPointF(right, (top+bottom)/2))
+        p.drawLine(QPointF(cursor, top-3), QPointF(cursor, bottom+3))
+        pink = '#ff4b8c' if theme['dark'] else '#c72062'
+        peak = max((item['rate'] for item in samples if item['valid']), default=None)
+        # 按缺失点断开，每段内的平滑连接不超过相邻两个测量值。
+        runs = []
+        for idx, item in enumerate(samples):
+            if not item['valid']:
+                continue
+            if not idx or not samples[idx-1]['valid']:
+                runs.append([])
+            dot = QPointF(left + idx*step, bottom - (bottom-top)*item['rate']/(peak or 1))
+            runs[-1].append((idx, dot))
+        fade = QLinearGradient(0, top, 0, bottom)
+        fade.setColorAt(0, _qcolor(pink, 62))
+        fade.setColorAt(1, _qcolor(pink, 2))
+        for run in runs:
+            line = QPainterPath(run[0][1])
+            for (_, a), (_, b) in zip(run, run[1:]):
+                mid = (a.x()+b.x())/2
+                line.cubicTo(mid, a.y(), mid, b.y(), b.x(), b.y())
+            area = QPainterPath(line)
+            area.lineTo(run[-1][1].x(), bottom)
+            area.lineTo(run[0][1].x(), bottom)
+            area.closeSubpath()
+            p.fillPath(area, QBrush(fade))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(pink), 2))
+            p.drawPath(line)
+            for idx, dot in run:
+                if idx == selected:
+                    p.setPen(QPen(QColor(pink), 2))
+                    p.setBrush(QColor(theme['surface']))
+                    radius = 3.8
+                else:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(pink))
+                    radius = 1.8
+                p.drawEllipse(dot, radius, radius)
+        cy = box.bottom()-13
+        p.setPen(QPen(QColor(pink), 2.5, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(left, cy), QPointF(left+10, cy))
+        p.setFont(self._font(11))
+        p.setPen(QColor(theme['muted']))
+        p.drawText(QRectF(left+16, cy-9, 35, 18), Qt.AlignVCenter, '速度')
+        peak_text = f'峰值  {peak:.1f} tok/s' if peak is not None else '峰值  —'
+        p.drawText(QRectF(right-140, cy-9, 140, 18), Qt.AlignRight | Qt.AlignVCenter, peak_text)
+        p.setFont(self._font(13, medium=True, mono=True))
+        p.setPen(QColor(pink))
+        rate = row.get('rate')
+        p.drawText(QRectF(left+44, cy-9, 122, 18), Qt.AlignVCenter, f'{rate:.1f} tok/s' if rate is not None else '—')
+        p.restore()
+
     # --- State 3: Expanded Frosted-Glass Detail HUD ---
     def _paint_expanded(self, p: QPainter, w: float, h: float, snap: dict, theme: dict):
         self._draw_card_shell(p, w, h, 16.0, theme)
@@ -1842,42 +1949,33 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.setPen(QColor(dot_color))
         p.drawText(srect, Qt.AlignCenter, status_pill)
 
-        # Hero Speed KPI + Recent 2-Turn Avg
+        # 放大实时速度。长读数按剩余宽度缩小，避免挤占右侧均速。
         y += 23.0
         speed = snap['turn']['speed_value']
+        max_width = w - 2*pad - 117 - 45
         if theme.get('pixel_digits'):
-            step = min(4.8, (w - 178.0) / max(1, digit_cells(speed)))
-            end_x = self._draw_pixel_number(p, pad, y + 3.0, speed, step, theme['fg'])
-            sx = end_x + 4.0
+            step = min(6.4, max_width / max(1, digit_cells(speed)))
+            sx = self._draw_pixel_number(p, pad, y + 26 - 3.5*step, speed, step, theme['fg']) + 4
         else:
-            p.setFont(self._font(32, bold=True, mono=True))
-            fm = QFontMetricsF(p.font())
-            if speed.startswith('~'):
-                p.setPen(QColor(theme['muted']))
-                p.drawText(QRectF(pad, y - 2.0, 22.0, 38.0), Qt.AlignVCenter | Qt.AlignLeft, '~')
-                tw = fm.horizontalAdvance('~')
-                p.setPen(QColor(theme['fg']))
-                p.drawText(QRectF(pad + tw, y - 2.0, 148.0, 38.0), Qt.AlignVCenter | Qt.AlignLeft, speed[1:])
-                sx = pad + tw + fm.horizontalAdvance(speed[1:]) + 4.0
-            else:
-                p.setPen(QColor(theme['fg']))
-                p.drawText(QRectF(pad, y - 2.0, 160.0, 38.0), Qt.AlignVCenter | Qt.AlignLeft, speed)
-                sx = pad + fm.horizontalAdvance(speed) + 4.0
-
-        p.setFont(self._font(11.5, mono=True))
+            font = self._font(46, bold=True, mono=True)
+            width = QFontMetricsF(font).horizontalAdvance(speed)
+            if width > max_width:
+                font.setPixelSize(max(16, math.floor(46 * max_width / width)))
+            p.setFont(font)
+            fm = QFontMetricsF(font)
+            p.setPen(QColor(theme['fg']))
+            p.drawText(QRectF(pad, y-2, max_width+3, 55), Qt.AlignVCenter | Qt.AlignLeft, speed)
+            sx = pad + fm.horizontalAdvance(speed) + 4
+        p.setFont(self._font(13, mono=True))
         p.setPen(QColor(theme['muted']))
-        p.drawText(QRectF(sx, y + 14.0, 48.0, 20.0), Qt.AlignVCenter | Qt.AlignLeft, 'tok/s')
-
-        # Right side: Recent 2-turn weighted average
-        p.setFont(self._font(10))
-        p.setPen(QColor(theme['faint']))
-        p.drawText(QRectF(w - pad - 118.0, y + 1.0, 118.0, 14.0), Qt.AlignVCenter | Qt.AlignRight, '近 2 轮均速')
-        p.setFont(self._font(13, medium=True, mono=snap['turn']['recent_avg_numeric'] is not None))
+        p.drawText(QRectF(sx, y+24, 44, 20), Qt.AlignVCenter | Qt.AlignLeft, 'tok/s')
+        p.setFont(self._font(10.5))
+        p.drawText(QRectF(w-pad-115, y+5, 115, 16), Qt.AlignVCenter | Qt.AlignRight, '近 2 轮均速')
+        p.setFont(self._font(14, medium=True, mono=snap['turn']['recent_avg_numeric'] is not None))
         p.setPen(QColor(theme['fg']))
-        p.drawText(QRectF(w - pad - 128.0, y + 16.0, 128.0, 19.0), Qt.AlignVCenter | Qt.AlignRight, snap['turn']['recent_avg_value'])
+        p.drawText(QRectF(w-pad-115, y+24, 115, 21), Qt.AlignVCenter | Qt.AlignRight, snap['turn']['recent_avg_value'])
 
-        # Current-Turn Metric Tiles (strictly scoped to current turn!)
-        y += 43.0
+        y += SPEED_HEIGHT
         tile_gap = 8.0
         tile_w = (w - pad * 2 - tile_gap) / 2.0
         tile_h = 46.0
@@ -1919,35 +2017,9 @@ class QtHUDWindow(QWidget, RuntimeEngine):
 
         y += tile_h
 
-        # Optional Real Multi-Turn Speed Sparkline
         spark = snap['turn']['sparkline']
         if len(spark) >= 2:
-            y += 9.0
-            p.setFont(self._font(9.5))
-            p.setPen(QColor(theme['faint']))
-            p.drawText(QRectF(pad, y, 88.0, 18.0), Qt.AlignVCenter | Qt.AlignLeft, f'近 {len(spark)} 轮速率')
-            valid_rates = [pt['rate'] for pt in spark if pt['valid'] and pt['rate'] is not None]
-            max_rate = max(valid_rates) if valid_rates else 1.0
-            bar_w = 11.0
-            bar_gap = 4.0
-            total_bw = len(spark) * bar_w + (len(spark) - 1) * bar_gap
-            bx = w - pad - total_bw
-            p.save()
-            p.setPen(Qt.NoPen)
-            for idx, pt in enumerate(spark):
-                x0 = bx + idx * (bar_w + bar_gap)
-                if pt['valid'] and pt['rate'] is not None:
-                    ratio = math.sqrt(max(0.0, pt['rate']) / max(0.1, max_rate))
-                    frac = 0.22 + 0.78 * min(1.0, ratio)
-                    bh = 16.0 * frac
-                    col = _qcolor(theme['accent'], 235 if idx == len(spark) - 1 else 145)
-                    p.setBrush(col)
-                    p.drawRoundedRect(QRectF(x0, y + 17.0 - bh, bar_w, bh), 2.5, 2.5)
-                else:
-                    p.setBrush(_qcolor(theme['dim'], 190))
-                    p.drawRoundedRect(QRectF(x0, y + 14.0, bar_w, 3.0), 1.5, 1.5)
-            p.restore()
-            y += 19.0
+            self._paint_trend(p, QRectF(pad, y+9, w-2*pad, TREND_HEIGHT-9), spark, theme)
 
         # Divider 2
         y = layout.session_divider
@@ -1963,9 +2035,9 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.setFont(self._font(10.5, medium=True, mono=True))
         p.setPen(QColor(theme['ok'] if (cache_pct is not None and cache_pct >= 50) else theme['muted']))
         p.drawText(
-            QRectF(w - pad - 132.0, y, 132.0, 16.0),
+            QRectF(pad + 83, y, w-2*pad-83, 16.0),
             Qt.AlignVCenter | Qt.AlignRight,
-            f"缓存命中 {snap['session']['cache_hit_text']}",
+            f"缓存 {snap['session']['cached_text']} · 命中 {snap['session']['cache_hit_text']}",
         )
 
         # 3-Column Cumulative Strip
@@ -1991,22 +2063,6 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             p.setPen(QColor(theme['fg']))
             p.drawText(QRectF(cx0 + 10.0, strip.top() + 20.0, cw - 14.0, 18.0), Qt.AlignVCenter | Qt.AlignLeft, cval)
 
-        # Slim Cache Hit Bar underneath strip
-        y += 50.0
-        bar_w = w - pad * 2 - 86.0
-        p.save()
-        p.setPen(Qt.NoPen)
-        p.setBrush(_qcolor(theme['dim'], 190))
-        p.drawRoundedRect(QRectF(pad, y + 4.0, bar_w, 4.5), 2.25, 2.25)
-        if cache_pct is not None and cache_pct > 0:
-            fill_w = max(5.0, bar_w * min(100.0, cache_pct) / 100.0)
-            p.setBrush(_qcolor(theme['ok'], 220))
-            p.drawRoundedRect(QRectF(pad, y + 4.0, fill_w, 4.5), 2.25, 2.25)
-        p.restore()
-        p.setFont(self._font(9.5, mono=True))
-        p.setPen(QColor(theme['faint']))
-        p.drawText(QRectF(w - pad - 82.0, y - 1.0, 82.0, 14.0), Qt.AlignVCenter | Qt.AlignRight, f"缓存 {snap['session']['cached_text']}")
-
         # Divider 3
         y = layout.quota_heading - 10
         p.setPen(QPen(_qcolor(theme['border'], max(22, theme['border_alpha'])), 1.0))
@@ -2029,42 +2085,47 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             p.drawText(QRectF(pad, y, w - pad * 2, 18.0), Qt.AlignVCenter | Qt.AlignLeft, snap['quota_empty_text'])
             y += 22.0
         else:
-            for q in quotas:
-                qcolor = theme[
-                    {'critical': 'danger', 'warn': 'warn', 'ok': 'accent'}.get(q['alert_level'], 'muted')
-                ]
+            for i, q in enumerate(quotas):
+                box = QRectF(pad+2, y+4, 31, 31)
+                self._paint_reset_clock(p, box, q.get('time_left_percent'), theme)
+                self._hit_regions.append((box, f'clock-{i}', '圆环显示距重置的剩余时间比例，横条显示可用额度'))
+                left = pad + 46
+                qcolor = quota_color(q['remaining_percent'], theme['dark'])
                 p.setFont(self._font(11))
                 p.setPen(QColor(theme['fg']))
-                p.drawText(QRectF(pad, y, 92.0, 16.0), Qt.AlignVCenter | Qt.AlignLeft, q['label'])
+                p.drawText(QRectF(left, y+2, 76, 16), Qt.AlignVCenter | Qt.AlignLeft, q['label'])
 
                 if q['reset_text']:
                     p.setFont(self._font(9.5))
                     p.setPen(QColor(theme['faint']))
-                    p.drawText(QRectF(pad + 86.0, y, w - pad * 2 - 146.0, 16.0), Qt.AlignVCenter | Qt.AlignRight, q['reset_text'])
+                    p.drawText(QRectF(left+78, y+2, w-pad-left-138, 16), Qt.AlignVCenter | Qt.AlignRight, q['reset_text'])
 
                 p.setFont(self._font(11, medium=True, mono=True))
-                p.setPen(QColor(qcolor if q['alert_level'] in ('warn', 'critical') else theme['fg']))
-                p.drawText(QRectF(w - pad - 56.0, y, 56.0, 16.0), Qt.AlignVCenter | Qt.AlignRight, q['remaining_text'])
+                p.setPen(QColor(qcolor))
+                p.drawText(QRectF(w-pad-56, y+2, 56, 16), Qt.AlignVCenter | Qt.AlignRight, q['remaining_text'])
 
-                track_y = y + 20.0
-                track_w = w - pad * 2
+                track_y = y + 24
+                track_w = w - pad - left
                 p.save()
                 p.setPen(Qt.NoPen)
                 p.setBrush(_qcolor(theme['dim'], 195))
-                p.drawRoundedRect(QRectF(pad, track_y, track_w, 5.5), 2.75, 2.75)
+                p.drawRoundedRect(QRectF(left, track_y, track_w, 5.5), 2.75, 2.75)
                 rem = q['remaining_percent']
                 if rem is not None and rem > 0:
-                    fw = max(6.0, track_w * min(100.0, rem) / 100.0)
-                    p.setBrush(_qcolor(qcolor, 232))
-                    p.drawRoundedRect(QRectF(pad, track_y, fw, 5.5), 2.75, 2.75)
+                    fw = max(1.0, track_w * min(100.0, rem) / 100.0)
+                    fade = QLinearGradient(left, 0, left+fw, 0)
+                    fade.setColorAt(0, _qcolor(qcolor, 190))
+                    fade.setColorAt(1, QColor(qcolor))
+                    p.setBrush(QBrush(fade))
+                    p.drawRoundedRect(QRectF(left, track_y, fw, 5.5), 2.75, 2.75)
                 p.restore()
-                y += 36.0
+                y += QUOTA_ROW_HEIGHT
 
         cost = snap['cost']
         y = layout.cost_heading
         p.setFont(self._font(11, medium=True))
         p.setPen(QColor(theme['fg']))
-        p.drawText(QRectF(pad, y, w-2*pad, 17), Qt.AlignVCenter, '费用估算 · 人民币')
+        p.drawText(QRectF(pad, y, w-2*pad, 17), Qt.AlignVCenter, '费用估算 · 美元')
         for i, (scope, label) in enumerate(cost_buttons(cost, self.cost_scope)):
             col = (w-2*pad)/2
             action = 'cost-' + scope
@@ -2106,7 +2167,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
                 line_y += height
         p.setFont(self._font(9.5))
         p.setPen(QColor(theme['muted']))
-        basis = 'Codex 企业公开价 · ' + ('汇率 ' + cost['fx_date'] if cost['fx_date'] else '等待汇率')
+        basis = '按 Codex 企业公开价估算 · 非实际账单'
         p.drawText(QRectF(pad, layout.basis_top, w-2*pad, 14), Qt.AlignVCenter, basis)
         if cost['note']:
             note_rect = QRectF(pad, layout.note_top, w-2*pad, layout.feedback_top-6-layout.note_top)

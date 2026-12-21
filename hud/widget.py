@@ -17,6 +17,7 @@ from catalog import CatalogRefresh, read_catalog
 from composer import ComposerStrip, composer_inks, free_composer_slot
 from costs import estimate
 from hud_model import (
+    quota_color,
     VIEW_MODES,
     build_hud_snapshot,
     cost_buttons,
@@ -1011,7 +1012,7 @@ class RuntimeEngine:
             'view_mode': getattr(self, 'view_mode', 'auto'),
             'hover_opens_panel': self.hover_opens_panel,
             'panel_open': self.panel_open or self.view_mode == 'expanded',
-            'estimated_cost_cny': cost_status,
+            'estimated_cost_usd': cost_status,
             'composer_strip': (
                 {'x': self.composer_strip.x, 'y': self.composer_strip.y,
                  'size': self.composer_strip.size, 'show_total': self.composer_strip.logical_width == ComposerStrip.wide}
@@ -1635,7 +1636,7 @@ class Widget(RuntimeEngine):
             usage,
             quota,
             snap['quota_caption'],
-            tuple(snap['cost'].get(k) for k in ('turn', 'session', 'fx_date', 'note')),
+            tuple(snap['cost'].get(k) for k in ('turn', 'session', 'currency', 'note')),
             (self.cost_scope, self.cost_detail) if full else None,
             snap['header']['model'],
             snap['header']['chat_title'],
@@ -1763,9 +1764,7 @@ class Widget(RuntimeEngine):
         self.text(w - 28, 214 + dy, snap['quota_caption'] if quota else snap['quota_empty_text'], 11, ink['muted'], anchor='ne')
         for i, q in enumerate(snap['quotas']):
             y = 235 + dy + 24 * i
-            bar_color = ink.get(
-                {'critical': 'danger', 'warn': 'warn'}.get(q['alert_level'], 'accent'), ink['accent']
-            )
+            bar_color = quota_color(q['remaining_percent'], hud_theme(self.skin)['dark'])
             self.text(16, y, q['label'], 11, ink['muted'])
             self.canvas.create_rectangle(96, y + 7, 192, y + 11, fill=ink['dim'], outline='')
             rem = q['remaining_percent']
@@ -1775,7 +1774,7 @@ class Widget(RuntimeEngine):
 
         cost = snap['cost']
         y = 236 + dy + 24 * len(quota)
-        self.text(16, y, '费用估算 · 人民币', 11, ink['muted'])
+        self.text(16, y, '费用估算 · 美元', 11, ink['muted'])
         for i, (key, text) in enumerate(cost_buttons(cost, self.cost_scope)):
             x, col = 16+i*((w-32)//2), (w-32)//2
             action = 'cost-' + key
@@ -1784,7 +1783,7 @@ class Widget(RuntimeEngine):
                                          fill=ink['bg'], outline='', tags=tags)
             color = ink['accent'] if self.cost_scope == key or self.hover_button == action else ink['fg']
             self.text(x, y+17, text, 12, color, width=col-6, tags=tags)
-        basis = 'Codex 企业公开价 · ' + ('汇率 ' + cost['fx_date'] if cost['fx_date'] else '等待汇率')
+        basis = '按 Codex 企业公开价估算 · 非实际账单'
         basis_y = y+17+self.amount_height+2
         if self.cost_detail.height:
             line_y = basis_y + 3

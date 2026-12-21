@@ -1,6 +1,5 @@
-"""Public Codex USD reference rates, speed rules and the ECB USD/CNY cross rate."""
+"""Public Codex USD reference rates and speed rules."""
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
 from html.parser import HTMLParser
 from http.client import HTTPException
 import json
@@ -11,12 +10,10 @@ from tempfile import NamedTemporaryFile
 import threading
 import time
 from urllib.request import Request, urlopen
-from xml.etree import ElementTree
 
 
 RATE_URL = 'https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing'
 SPEED_URL = 'https://learn.chatgpt.com/docs/pricing.md'
-FX_URL = 'https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml'
 DAY = 86400
 NUMBER = r'(?:0|[1-9]\d{0,7})(?:\.\d{1,12})?'
 
@@ -60,20 +57,32 @@ class _Article(HTMLParser):
 def parse_prices(source):
     article = _Article()
     article.feed(source)
-    rows = article.tables.get('chatgpt work and codex models', [])
-    if not rows or [cell.casefold() for cell in rows[0]] != ['model', 'input', 'cached input', 'output']:
+    # 新费率表合并了 Chat 与 Codex，多一列适用产品，仍只接受明确的美元计价列。
+    combined = 'standard rates by model' in article.tables
+    section = 'standard rates by model' if combined else 'chatgpt work and codex models'
+    rows = article.tables.get(section, [])
+    header = ['model', 'input', 'cached input', 'output']
+    if combined:
+        header.insert(1, 'available in')
+    if not rows or [cell.casefold() for cell in rows[0]] != header:
         raise ValueError('Unrecognized Codex USD table')
     prose = ' '.join(re.sub('<[^>]+>', ' ', source).lower().split())
     if not re.search(r'per (?:1 million|1m) (?:input|tokens)', prose) or 'no long-context multiplier applies' not in prose:
         raise ValueError('Unrecognized Codex pricing units or context rules')
     models = {}
     for row in rows[1:]:
+        if combined:
+            if len(row) != 5 or not re.search(r'\bCodex\b|ChatGPT Enterprise', row[1]):
+                continue
+            row = [row[0], *row[2:]]
         if len(row) != 4 or not all(re.fullmatch(r'\$' + NUMBER, cell) for cell in row[1:]):
             continue
         name = re.sub(r'[\s*†‡]+$', '', row[0])
         names = [name]
         if name.startswith('Daybreak ') and '(' in name:
             names = re.findall(r'GPT-[\d.]+ (?:Sol|Cyber)', name)
+        elif combined:
+            names = name.split(' (')[0].split(' / ')
         for key in map(model_key, names):
             values = [cell[1:] for cell in row[1:]]
             if key in models and models[key] != values:
@@ -85,6 +94,9 @@ def parse_prices(source):
     fast = {}
     for row in article.tables.get('additional fees and multipliers', []):
         if len(row) == 2 and 'fast and ultrafast' in row[0].lower():
+            family_rate = re.search(r'Fast costs (' + NUMBER + r')[×x] the Standard USD token rate .*?and GPT-5\.6\.', row[1])
+            if family_rate:
+                fast.update({key: family_rate[1] for key in models if key.startswith('gpt-5.6-')})
             for family, value in re.findall(r'(GPT-[\d.]+):\s*(' + NUMBER + r')[×x] Standard rate in Fast mode', row[1], re.I):
                 fast.update({key: value for key in models if key.startswith(model_key(family) + '-')})
     return dict(models=models, fast=fast)
@@ -139,21 +151,11 @@ def parse_speeds(source):
     return tiers
 
 
-def parse_fx(source):
-    root = ElementTree.fromstring(source)
-    series = next(node for node in root.iter() if 'time' in node.attrib)
-    as_of = date.fromisoformat(series.attrib['time'])
-    rates = {node.get('currency'): node.get('rate') for node in series}
-    if not all(re.fullmatch(NUMBER, rates.get(k) or '') and Decimal(rates[k]) > 0 for k in ('CNY', 'USD')):
-        raise ValueError('Incomplete ECB fixing')
-    return dict(date=as_of.isoformat(), usd=rates['USD'], cny=rates['CNY'])
-
-
-SOURCES = {'prices': (RATE_URL, parse_prices), 'speeds': (SPEED_URL, parse_speeds), 'fx': (FX_URL, parse_fx)}
+SOURCES = {'prices': (RATE_URL, parse_prices), 'speeds': (SPEED_URL, parse_speeds)}
 
 
 def _fetch(url):
-    req = Request(url, headers={'User-Agent': 'Mozilla/5.0', 'Accept': 'text/html,text/markdown,application/xml,*/*'})
+    req = Request(url, headers={'User-Agent': 'Mozilla/5.0', 'Accept': 'text/html,text/markdown,*/*'})
     with urlopen(req, timeout=7) as response:
         raw = response.read(2_000_001)
     if len(raw) > 2_000_000:
@@ -177,11 +179,7 @@ def _valid_entry(key, entry):
         return all(isinstance(tiers, dict) and all(isinstance(rule, list) and len(rule) in (1, 3)
                    and number(rule[0]) and (len(rule) == 1 or (type(rule[1]) is int and number(rule[2])))
                    for rule in tiers.values()) for tiers in data.values())
-    try:
-        date.fromisoformat(data['date'])
-        return all(number(data.get(k)) and Decimal(data[k]) > 0 for k in ('usd', 'cny'))
-    except (TypeError, KeyError, ValueError):
-        return False
+    return False
 
 
 class PriceCatalog:
@@ -217,7 +215,7 @@ class PriceCatalog:
             age = now - data.get(key, {}).get('checked', 0)
             forced = key in self.pending
             retry = key in failed
-            ttl = 3600 if unknown and key != 'fx' else DAY
+            ttl = 3600 if unknown else DAY
             if (key not in data or forced or retry or age < 0 or age >= ttl) and now - self.last_attempt.get(key, float('-inf')) >= (300 if retry else 15):
                 due.append(key)
         if due:
@@ -236,7 +234,7 @@ class PriceCatalog:
                     entry = dict(checked=now, data=parser(self.fetch(url)))
                     if not _valid_entry(key, entry):
                         raise ValueError('Invalid price data')
-                except (OSError, HTTPException, ValueError, LookupError, StopIteration, ElementTree.ParseError):
+                except (OSError, HTTPException, ValueError, LookupError, StopIteration):
                     failed.add(key)
                     continue
                 data[key] = entry

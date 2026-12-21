@@ -1,4 +1,6 @@
-"""在隔离的窗口和数据目录验证指纹入口、重连、最小化和快捷方式。"""
+"""在隔离的窗口和数据目录验证指纹入口、重连、工具窗口和快捷方式。"""
+import ctypes
+from ctypes import wintypes
 from pathlib import Path
 import sys
 import tempfile
@@ -81,6 +83,14 @@ class PanelTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(len(list(requests.folder.glob('*.ack'))), 1)
         panel = self.win._watch_dialog
+        self.assertEqual(panel.windowType(), Qt.Tool)
+        if sys.platform == 'win32':
+            style = ctypes.WinDLL('user32').GetWindowLongPtrW
+            style.argtypes = [wintypes.HWND, ctypes.c_int]
+            style.restype = ctypes.c_ssize_t
+            flags = style(int(panel.winId()), -20)
+            self.assertTrue(flags & 0x80)  # WS_EX_TOOLWINDOW
+            self.assertFalse(flags & 0x40000)  # WS_EX_APPWINDOW
         panel.showMinimized()
         self.app.processEvents()
         self.win.show_centered_panel()
@@ -92,6 +102,24 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(self.win.thread, 'local')
         self.assertEqual(panel.stack.currentIndex(), 0)
         self.assertIsNone(panel.task)
+
+    def test_live_reference_tracks_high_after_visiting_max_probe(self):
+        t = SessionTelemetry(Path('unused'), 'local')
+        t.consume(dict(type='event_msg', payload=dict(type='task_started', turn_id='t')))
+        t.consume(dict(type='turn_context', payload=dict(model=TARGET, effort='high', turn_id='t')))
+        t.consume(dict(type='token_usage_record', payload=dict(model=TARGET, response_id='a',
+                       turn_id='t', usage=dict(input_tokens=10, output_tokens=2))))
+        self.win.accept_tail(t)
+        self.click_region('model-watch')
+        panel = self.win._watch_dialog
+        self.assertEqual(panel.title.text(), '记录吻合')
+        self.assertIn('High', panel.identity.text())
+        self.assertEqual(panel.table.topLevelItem(0).text(2), 'High*')
+        QTest.mouseClick(panel.probe_tab, Qt.LeftButton)
+        self.assertIn('Max', panel.identity.text())
+        QTest.mouseClick(panel.live_tab, Qt.LeftButton)
+        self.assertIn('High', panel.identity.text())
+        self.assertNotIn('Max', panel.message.text())
 
     def test_auto_tab_is_opt_in_and_independent_of_manual_probe(self):
         win = self.win

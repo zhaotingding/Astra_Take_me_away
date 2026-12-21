@@ -9,6 +9,7 @@ import math
 import time
 from dataclasses import dataclass
 from routing import needs_chat_selection
+from transparent import mix
 from round_history import effort_name, request_layout, round_layout, speed_name
 
 
@@ -20,6 +21,9 @@ VIEW_MODES = {
 }
 
 DETAIL_WIDTH = 348
+SPEED_HEIGHT = 59
+TREND_HEIGHT = 108
+QUOTA_ROW_HEIGHT = 47
 
 
 def compact_tokens(value):
@@ -62,6 +66,19 @@ def format_duration_ms(ms, provisional=False):
     hours, rem = divmod(total_sec, 3600)
     mins = rem // 60
     return f'{prefix}{hours}h {mins:02d}m'
+
+
+def reset_percent(ts, minutes, now):
+    """圆环只表示周期剩余时间，与可用额度无关。"""
+    if not ts or not minutes or isinstance(ts, bool) or isinstance(minutes, bool):
+        return None
+    try:
+        target, period = float(ts), float(minutes) * 60
+    except (ValueError, TypeError):
+        return None
+    if not math.isfinite(target) or not math.isfinite(period) or period <= 0:
+        return None
+    return max(0., min(100., (target - now) * 100 / period))
 
 
 def format_reset_countdown(ts, now=None):
@@ -135,6 +152,17 @@ def quota_alert_level(remaining_percent):
     return 'ok'
 
 
+def quota_color(remaining, dark=True):
+    """剩余量越少，颜色连续从绿过渡到橙、红。"""
+    red, orange, green = (('#ff5364', '#ffa333', '#30d897') if dark
+                          else ('#d82d43', '#d57108', '#079763'))
+    if remaining is None:
+        return '#8993a3'
+    if remaining <= 30:
+        return mix(orange, red, max(0, (remaining - 5) / 25))
+    return mix(green, orange, min(1, (remaining - 30) / 40))
+
+
 def recent_turn_history(tail, limit=8):
     """Extract verified completed-turn throughput history without fabricating gaps."""
     turns = getattr(tail, 'turns', None)
@@ -155,13 +183,14 @@ def recent_turn_history(tail, limit=8):
     )
     total_completed = len(completed)
     points = []
-    for ident, _ in completed[-limit:]:
+    for number, (ident, row) in enumerate(completed[-limit:], max(1, total_completed-limit+1)):
         perf = completed_fn(ident)
         rate = perf.get('tokens_per_second') if isinstance(perf, dict) else None
         valid = isinstance(rate, (int, float)) and not isinstance(rate, bool) and math.isfinite(rate) and rate >= 0
         points.append(
             dict(
                 turn_id=ident,
+                number=number, end=row.get('end'),
                 rate=float(rate) if valid else None,
                 output_tokens=perf.get('output_tokens', 0) if isinstance(perf, dict) else 0,
                 duration_ms=perf.get('duration_ms') if isinstance(perf, dict) else None,
@@ -379,6 +408,7 @@ def build_hud_snapshot(
                     remaining_percent=rem,
                     remaining_text=rem_text,
                     reset_text=format_reset_countdown(resets_at, now=now_wall),
+                    time_left_percent=reset_percent(resets_at, minutes, now_wall),
                     alert_level=alert,
                 )
             )
@@ -410,7 +440,7 @@ def build_hud_snapshot(
         pill_secondary = dict(text=status_label, tone=status_tone, action=None)
 
     return dict(
-        cost=cost if cost and not loading else dict(turn='—', session='—', fx_date=None, note=''),
+        cost=cost if cost and not loading else dict(turn='—', session='—', currency='USD', note=''),
         header=dict(
             chat_title=truncate_text(chat_title, 22),
             full_title=chat_title,
@@ -511,7 +541,7 @@ def cost_detail_layout(cost, scope, width, measure, browser=None):
     if not entries or all(entry['tokens'] is None for entry in entries):
         notes.append('等待用量记录')
     else:
-        cells.append(('计费项', 'Token 数', '人民币'))
+        cells.append(('计费项', 'Token 数', '美元'))
         for label, entry in zip(('普通输入', '缓存命中', '输出'), entries):
             cells.append((label, f"{entry['tokens']:,}", entry['amount']))
         for speed in detail['speeds']:
@@ -535,8 +565,8 @@ def cost_detail_layout(cost, scope, width, measure, browser=None):
             if effort['timed_turns']:
                 notes.append(f"同档完成 {effort['timed_turns']} 轮 · {format_duration_ms(effort['duration_ms'])}"
                              f" · {effort['tokens_per_second']:.1f} tok/s（含工具等待）")
-        if any('¥' in entry['amount'] for entry in entries):
-            notes.append('分项四舍五入到分，合计按原始精度计算。')
+        if any('$' in entry['amount'] for entry in entries):
+            notes.append('分项四舍五入到美分，合计按原始精度计算。')
     rows = tuple((row, max(16, *(measure(text, w-4) + 2 for text, w in zip(row, widths)))) for row in cells)
     measured = tuple((text, max(15, measure(text, width-4) + 3)) for text in notes)
     return CostDetail(widths, rows, measured, 8 + round_height + sum(h for _, h in rows) + sum(h for _, h in measured),
@@ -562,9 +592,9 @@ def detail_layout(quota_count, has_feedback, has_sparkline, *, model_height=14, 
     title_top = 12 + max(22, model_height + 6) + 4
     header_bottom = title_top + title_height + 8
     # Heading, speed, metric tiles, optional history, and spacing to the divider.
-    session_divider = header_bottom + 10 + 23 + 43 + 46 + (28 if has_sparkline else 0) + 11
-    quota_heading = session_divider + 10 + 20 + 50 + 20 + 10
-    cost_heading = quota_heading + 22 + (36 * quota_count if quota_count else 22)
+    session_divider = header_bottom + 10 + 23 + SPEED_HEIGHT + 46 + (TREND_HEIGHT if has_sparkline else 0) + 11
+    quota_heading = session_divider + 10 + 20 + 44 + 10 + 10
+    cost_heading = quota_heading + 22 + (QUOTA_ROW_HEIGHT * quota_count if quota_count else 22)
     detail_top = cost_heading + 19 + amount_height + 2
     basis_top = detail_top + breakdown_height
     note_top = basis_top + 14

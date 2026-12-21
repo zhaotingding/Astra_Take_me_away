@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from astra_watch import TARGET, clock_text, effort_text, new_question, visible_watch, watch_turn
+from astra_watch import clock_text, effort_text, new_question, visible_watch, watch_turn
 from dubias_local import Detection, pasted_samples
 
 
@@ -51,14 +51,14 @@ def page():
 
 class ModelPanel(QDialog):
     def __init__(self, host):
-        # 详情使用独立任务栏窗口，避免跟随原来的无任务栏浮窗一起消失。
-        super().__init__(None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowMinimizeButtonHint)
+        # 独立工具窗保留键盘和粘贴能力，不创建 Python 任务栏按钮。
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.keep_visible = False
         self.host = host
         self.task = None
         self.skin = None
         self.rendered = self.session = self.choices_key = None
-        self.setWindowTitle('模型指纹 · Astra Max')
+        self.setWindowTitle('模型指纹 · Codex 用量浮窗')
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setObjectName('modelPanel')
         frame = QVBoxLayout(self)
@@ -74,12 +74,9 @@ class ModelPanel(QDialog):
         self.close_btn.setAccessibleName('关闭模型指纹')
         self.close_btn.setToolTip('关闭  Esc')
         self.close_btn.setFixedSize(28, 28)
-        self.identity = label('对照目标   Astra 6.3  /  Max', 'sub')
-        minimize = button('−', self.showMinimized, 'close')
-        minimize.setAccessibleName('最小化模型指纹')
-        minimize.setToolTip('最小化到任务栏')
-        minimize.setFixedSize(28, 28)
-        body.addLayout(horizontal(label('模型指纹', 'title'), self.identity, None, minimize, self.close_btn))
+        self.identity = label('跟随本轮设置', 'sub')
+        self.close_btn.setToolTip('收起面板，点击浮窗或桌面快捷方式可重新打开')
+        body.addLayout(horizontal(label('模型指纹', 'title'), self.identity, None, self.close_btn))
         self.live_tab = button('逐轮核对', lambda: self.select(0), 'tab')
         self.probe_tab = button('Dubias 数字指纹', lambda: self.select(1), 'tab')
         self.auto_tab = button('自动抽检', lambda: self.select(2), 'tab')
@@ -168,6 +165,10 @@ class ModelPanel(QDialog):
         self.live_tab.setChecked(index == 0)
         self.probe_tab.setChecked(index == 1)
         self.auto_tab.setChecked(index == 2)
+        if index:
+            self.identity.setText('独立抽测  ·  Astra 6.3 Max')
+        else:
+            self.rendered = None
         self.refresh()
 
     def mousePressEvent(self, event):
@@ -265,6 +266,7 @@ class ModelPanel(QDialog):
         self.paint_reading(data)
 
     def paint_reading(self, data):
+        self.identity.setText('跟随本轮设置' if not data['turn'] else '按该轮核对  ·  ' + data['setting_effort'])
         self.title.setText(data['title'])
         self.title.setStyleSheet('color:' + self.palette_data[data['tone']])
         rank = self.host._turn_rank.current(self.host.thread, data)
@@ -290,9 +292,9 @@ class ModelPanel(QDialog):
             item.setTextAlignment(3, Qt.AlignRight | Qt.AlignVCenter)
             item.setToolTip(1, cells[1])
             item.setToolTip(2, '当时生效的设置' if suffix else '请求自身的档位记录' if entry['direct'] else '未记录')
-            if entry['model'] and entry['model'] != TARGET:
+            if entry['model_mismatch']:
                 item.setForeground(1, QColor(self.palette_data['warn']))
-            if entry['effort'] and entry['effort'] not in ('max', 'persistent'):
+            if entry['effort_mismatch']:
                 item.setForeground(2, QColor(self.palette_data['warn']))
             self.table.addTopLevelItem(item)
         self.table.verticalScrollBar().setValue(scroll)

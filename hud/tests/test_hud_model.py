@@ -20,6 +20,8 @@ from hud_model import (
     format_reset_countdown,
     hud_dimensions,
     quota_alert_level,
+    quota_color,
+    reset_percent,
     recent_turn_history,
 )
 from telemetry import SessionTelemetry
@@ -52,6 +54,27 @@ class HUDModelTests(unittest.TestCase):
         self.assertEqual(quota_alert_level(25), 'warn')
         self.assertEqual(quota_alert_level(14.9), 'critical')
         self.assertEqual(quota_alert_level(0), 'critical')
+
+    def test_quota_interpolates_from_full_to_empty(self):
+        self.assertEqual(quota_color(90), '#30d897')
+        self.assertEqual(quota_color(30), '#ffa333')
+        self.assertEqual(quota_color(3), '#ff5364')
+        for dark in (True, False):
+            steps = [quota_color(rem, dark) for rem in (70, 50, 30, 15, 5)]
+            self.assertEqual(len(set(steps)), 5)
+            self.assertNotIn(quota_color(None, dark), steps)
+
+    def test_reset_ring_is_independent_of_remaining_allowance(self):
+        now = 1_700_000_000
+        windows = [dict(window_minutes=7*1440, resets_at=now+3.5*86400, remaining_percent=88),
+                   dict(window_minutes=300, resets_at=now+3600, remaining_percent=4)]
+        quotas = build_hud_snapshot(windows=windows, now_wall=now)['quotas']
+        self.assertEqual([q['time_left_percent'] for q in quotas], [50, 20])
+        self.assertEqual([q['remaining_percent'] for q in quotas], [88, 4])
+        self.assertIsNone(reset_percent(None, 300, now))
+        self.assertIsNone(reset_percent(now+5, 0, now))
+        self.assertEqual(reset_percent(now-1, 300, now), 0)
+        self.assertEqual(reset_percent(now+310*60, 300, now), 100)
 
     def test_grouped_snapshot_separates_current_turn_from_session_totals(self):
         t = SessionTelemetry(Path('unused'), 's1')
@@ -99,6 +122,7 @@ class HUDModelTests(unittest.TestCase):
         self.assertEqual(snapshot['turn']['completed_turns'], 2)
         self.assertEqual(len(snapshot['turn']['sparkline']), 2)
         self.assertTrue(all(pt['valid'] for pt in snapshot['turn']['sparkline']))
+        self.assertTrue(all('cache_percent' not in p for p in snapshot['turn']['sparkline']))
 
         # Group 2: Session cumulative totals
         self.assertEqual(snapshot['session']['total_text'], '1.30M')
@@ -127,6 +151,20 @@ class HUDModelTests(unittest.TestCase):
         self.assertTrue(points[0]['valid'])
         self.assertFalse(points[1]['valid'])
         self.assertIsNone(points[1]['rate'])
+
+    def test_trend_keeps_eight_rounds_even_when_cache_is_absent(self):
+        t = SessionTelemetry(Path('unused'), 's1')
+        for i in range(10):
+            a = amount(i=100, o=20, c=0)
+            if i == 8:
+                del a['cached_input_tokens']
+            for event in (start(str(i), i*3), raw(f'r{i}', str(i), 's1', i*3+1, a),
+                          end(str(i), 2000, i*3+2)):
+                t.consume(event)
+        points, count = recent_turn_history(t)
+        self.assertEqual(count, 10)
+        self.assertEqual([pt['number'] for pt in points], list(range(3, 11)))
+        self.assertEqual([p['rate'] for p in points], [10.0] * 8)
 
     def test_feedback_banner_assigns_direct_click_actions(self):
         err = build_hud_snapshot(error='日志读取失败 · PermissionError', loading=True, now_mono=100)
@@ -189,7 +227,7 @@ class QtHUDSmokeTests(unittest.TestCase):
                 w.thread = 'chat'
                 snap = w.hud_snapshot()
                 note = '更新失败，沿用缓存 · 128 条待定价 · 用量记录不完整 · 未记速度按标准档' * 3
-                snap['cost'] = dict(turn='¥119.29', session='¥123,456,789.99（部分）', fx_date='2026-11-27', note=note)
+                snap['cost'] = dict(turn='$119.29', session='$123,456,789.99（部分）', currency='USD', note=note)
                 quota = dict(label='7 天额度', reset_text='', alert_level='ok', remaining_text='余 72%', remaining_percent=72)
                 for count in (0, 1, 2):
                     for spark in ([], [dict(valid=True, rate=42)]*3):

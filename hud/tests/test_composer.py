@@ -290,13 +290,13 @@ class ComposerWindowTests(unittest.TestCase):
                 self.assertIn('对话累计', painted())
                 w.hover = False
                 w.draw()
-                self.assertIn('费用估算 · 人民币', painted())
+                self.assertIn('费用估算 · 美元', painted())
                 w.button_actions['collapse']()
                 w.accept_frames(self.frame(440))
                 self.assertIn('累计 —', painted())
                 snap = w.hud_snapshot()
                 note = '更新失败，沿用缓存 · 128 条待定价 · 用量记录不完整 · 未记速度按标准档' * 3
-                snap['cost'] = dict(turn='¥37.28', session='¥123,456,789.99（部分）', fx_date='2026-11-27', note=note)
+                snap['cost'] = dict(turn='$37.28', session='$123,456,789.99（部分）', currency='USD', note=note)
                 with patch.object(w, 'hud_snapshot', return_value=snap):
                     w.set_panel_open(True)
                     for scale in (.75, 1, 1.5):

@@ -106,36 +106,31 @@ def price_sample(tokens, model, tier, at, catalog):
     return sum(amounts) if amounts is not None else None
 
 
-def _yuan(usd, fx, places=2):
+def _usd(usd, places=2):
     if usd is None:
         return '待定价'
-    if not fx:
-        return '待汇率'
-    cny = usd * Decimal(fx['cny']) / Decimal(fx['usd'])
     step = Decimal(1).scaleb(-places)
-    rounded = cny.quantize(step, rounding=ROUND_HALF_UP)
-    if cny and not rounded:
-        return f'<¥{step:f}'
+    rounded = usd.quantize(step, rounding=ROUND_HALF_UP)
+    if usd and not rounded:
+        return f'<${step:f}'
     amount = f'{rounded:,.{places}f}'
     if places > 2:
         whole, fraction = amount.split('.')
         amount = whole + '.' + fraction.rstrip('0').ljust(2, '0')
-    return '¥' + amount
+    return '$' + amount
 
 
-def _amount(usd, priced, missing, incomplete, fx, recorded):
+def _amount(usd, priced, missing, incomplete, recorded):
     if not recorded:
         return '—'
     if not priced:
         return '待定价' if missing else '待记录'
-    if not fx:
-        return '待汇率'
-    return _yuan(usd, fx) + ('（部分）' if incomplete or missing else '')
+    return _usd(usd) + ('（部分）' if incomplete or missing else '')
 
 
-def _request_detail(rid, at, model, tier, effort, multiplier, quote, fx):
+def _request_detail(rid, at, model, tier, effort, multiplier, quote):
     def amount(value):
-        return _yuan(value, fx, places=6) if quote else '待用量'
+        return _usd(value, places=6) if quote else '待用量'
     units = quote.units if quote else (None,) * 3
     amounts = quote.amounts if quote else None
     return dict(id=rid, at=at, model=model, tier=tier, effort=effort,
@@ -199,20 +194,20 @@ class _Scope:
                 group.priced += 1
                 group.reasoning_usd += reasoning * quote.output_rate
 
-    def display(self, fx):
+    def display(self):
         records = self.priced + self.missing
         def amount(usd):
-            return _amount(usd, self.priced, self.missing, self.partial, fx, records or self.partial)
+            return _amount(usd, self.priced, self.missing, self.partial, records or self.partial)
         total = amount(sum(self.amounts))
         categories = [dict(tokens=n if records else None, amount=amount(value))
                       for n, value in zip(self.units, self.amounts)]
         speeds = [dict(tier=tier, multiplier=str(mult) if mult is not None else None, records=g.records,
-                       surcharge=_amount(g.premium, g.priced, g.records-g.priced, False, fx, True))
+                       surcharge=_amount(g.premium, g.priced, g.records-g.priced, False, True))
                   for (tier, mult), g in sorted(self.speeds.items(), key=lambda entry: (entry[0][0], entry[0][1] or 0))]
         efforts = [dict(effort=name, records=g.records, output_tokens=g.output,
                         reasoning_tokens=g.reasoning if g.measured else None, measured=g.measured,
                         reasoning_cost=_amount(g.reasoning_usd, g.priced, g.measured-g.priced,
-                                               g.measured < g.records, fx, g.measured),
+                                               g.measured < g.records, g.measured),
                         timed_turns=g.timed_turns, duration_ms=g.duration_ms or None,
                         tokens_per_second=g.timed_output*1000/g.duration_ms if g.duration_ms else None)
                    for name, g in sorted(self.efforts.items())]
@@ -221,9 +216,8 @@ class _Scope:
 
 def estimate(tail, state, *, request_turn=None):
     catalog, failed = state
-    fx = catalog.get('fx', {}).get('data')
     session = _Scope()
-    turn_text, turn_detail = _Scope().display(fx)
+    turn_text, turn_detail = _Scope().display()
     rounds = []
     assumed = False
     accounted = [0, 0, 0]
@@ -252,7 +246,7 @@ def estimate(tail, state, *, request_turn=None):
             tokens = count_tokens(values)
             quote = _quote(tokens, model, tier, at, catalog)
             if requests is not None and rid is not None:
-                requests.append(_request_detail(rid, at, model, tier, effort, quote.multiplier, quote, fx))
+                requests.append(_request_detail(rid, at, model, tier, effort, quote.multiplier, quote))
             speeds.add((tier, str(quote.multiplier) if quote.multiplier is not None else None))
             if at is not None and (first_usage is None or at < first_usage):
                 first_usage = at
@@ -265,7 +259,7 @@ def estimate(tail, state, *, request_turn=None):
         if requests is not None:
             for rid, (at, model, tier, effort) in unmeasured.items():
                 model, tier, effort = _sample_identity(model, tier, effort, at, contexts, settings)
-                requests.append(_request_detail(rid, at, model, tier, effort, _speed_multiplier(model, tier, at, catalog), None, fx))
+                requests.append(_request_detail(rid, at, model, tier, effort, _speed_multiplier(model, tier, at, catalog), None))
             requests.sort(key=lambda item: item['at'] if item['at'] is not None else float('inf'))
             for index, item in enumerate(requests, 1):
                 item['number'] = index
@@ -286,7 +280,7 @@ def estimate(tail, state, *, request_turn=None):
                     group.timed_turns += 1
                     group.duration_ms += perf['duration_ms']
                     group.timed_output += perf['output_tokens']
-        amount, detail = turn.display(fx)
+        amount, detail = turn.display()
         if ident == tail.turn:
             turn_text, turn_detail = amount, detail
         questions = row['questions']
@@ -320,7 +314,7 @@ def estimate(tail, state, *, request_turn=None):
         session.partial |= tuple(accounted) != count_tokens(tail.totals)
     if tail and tail.request_checkpoint:
         session.partial |= not covers_tokens(accounted, count_tokens(tail.request_checkpoint.total))
-    session_text, session_detail = session.display(fx)
+    session_text, session_detail = session.display()
     ordered_rounds = []
     number = 0
     for _, entry in sorted(rounds, key=itemgetter(0)):
@@ -342,7 +336,7 @@ def estimate(tail, state, *, request_turn=None):
         detail.append('用量记录不完整')
     if assumed:
         detail.append('未记速度按标准档')
-    return dict(turn=turn_text, turn_id=tail.turn if tail else None, session=session_text, fx_date=fx['date'] if fx else None,
+    return dict(turn=turn_text, turn_id=tail.turn if tail else None, session=session_text, currency='USD',
                 note=' · '.join(detail), models=sorted(models), unpriced=session.missing,
                 incomplete=bool(session.partial), assumed_standard=bool(assumed),
                 breakdown=dict(turn=turn_detail, session=session_detail), round_count=number, rounds=ordered_rounds)

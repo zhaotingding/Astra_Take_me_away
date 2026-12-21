@@ -79,7 +79,7 @@ def watch_turn(tail, ident):
     events = list(row['price_requests'].items()) + list(row['unmeasured_requests'].items())
     events.sort(key=lambda event: event[1][0] or 0)
     samples, expected, settings_efforts = [], [], []
-    mismatch = effort_diff = False
+    mismatch = effort_diff = missing_setting = False
     for rid, meta in events:
         at, model, _, direct = meta[:4]
         planned, _, effort = _sample_identity('', '', '', at, contexts, settings)
@@ -87,10 +87,15 @@ def watch_turn(tail, ident):
             expected.append(planned)
         if effort:
             settings_efforts.append(effort)
-        mismatch |= bool(model and planned and model != planned)
-        effort_diff |= bool(direct and effort and direct != effort)
+        # 逐条对照当时的设置，独立抽测的固定目标不参与对话判定。
+        wrong_model = bool(model and planned and model != planned)
+        wrong_effort = bool(direct and effort and direct != effort)
+        mismatch |= wrong_model
+        effort_diff |= wrong_effort
+        missing_setting |= not (planned and effort)
         tokens = tail.requests.get((ident, rid))
         samples.append(dict(at=at, model=model, effort=direct or effort, direct=bool(direct),
+                            model_mismatch=wrong_model, effort_mismatch=wrong_effort,
                             reasoning=tokens['reasoning_output_tokens'] if tokens and meta[-1] is True else None))
 
     # 保留先前请求的异常，即使同一轮最后一次请求已回到目标模型。
@@ -128,20 +133,17 @@ def watch_turn(tail, ident):
     if mismatch or effort_diff:
         return result('mismatch', 'danger', '记录与设置不同', '至少一条用量记录与当时设置不同。需要结合当时的选择和客户端提示判断。')
     if len(set(models)) > 1 or len(set(expected)) > 1:
-        return result('mixed', 'warn', '本轮出现多种模型', '本轮模型有变化。手动切换也可能改变记录。')
-    if any(model != TARGET for model in expected + models):
-        return result('other', 'warn', '模型与目标不同', '记录中的模型与对照目标不同。请检查当时选择的模型。')
+        return result('mixed', 'accent', '本轮出现多种模型', '本轮模型有变化。手动切换也可能改变记录。')
     if len(all_efforts) > 1:
-        return result('changed', 'warn', '本轮档位有变化', '同一轮记录到不同推理档位。明细按请求发生时间显示。')
+        return result('changed', 'accent', '本轮档位有变化', '同一轮记录到不同推理档位。明细按请求发生时间显示。')
     if len(fps) > 1:
         return result('fingerprint', 'warn', '服务指纹有变化', '不同指纹表示服务配置可能有变化，无法单独据此判断底层模型。')
     if not count:
         return result('empty', 'muted', '等待请求记录' if tail.active and ident == tail.turn else '无逐请求记录',
                       '只有设置或汇总信息，无法对照各次请求。')
-    if incomplete or len(models) != count or len(efforts) != count or not expected:
+    if incomplete or missing_setting or len(models) != count or len(efforts) != count:
         return result('partial', 'warn', '记录不完整', '部分模型、档位或请求数据缺失，仅展示能核对的记录。')
     if all_efforts == {'persistent'}:
-        return result('persistent', 'accent', '持续模式', '本轮记录为 Persistent（持续工作），与 Max 分列。无法据此判断算力高低。')
-    if all_efforts != {EFFORT}:
-        return result('effort', 'warn', '档位与 Max 不同', '本轮档位与对照目标 Max 不同。手动选择也会产生这个结果。')
-    return result('aligned', 'live', '记录吻合', '已记录的模型和档位符合 Astra 6.3 Max。服务端实际计算量仍不可见。')
+        return result('persistent', 'accent', '持续模式', '本轮设置为 Persistent（持续工作），未见明确冲突。')
+    note = '部分档位按当时设置标注。' if not all(s['direct'] for s in samples) else ''
+    return result('aligned', 'live', '记录吻合', f'用量记录与本轮设置未见冲突。{note}')

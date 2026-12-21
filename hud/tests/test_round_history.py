@@ -53,13 +53,13 @@ class TurnLedgerTests(unittest.TestCase):
                     reasoning_effort='low', service_tier='standard'))
         cost = estimate(self.tail, state())
         first, second = cost['rounds']
-        self.assertEqual((first['amount'], second['amount'], cost['session']), ('¥57.40','¥172.20','¥229.60'))
+        self.assertEqual((first['amount'], second['amount'], cost['session']), ('$8.20','$24.60','$32.80'))
         self.assertEqual(first['speeds'], [('standard','1')])
         self.assertEqual(second['speeds'], [('fast','2'), ('standard','1')])
         self.assertEqual(second['efforts'], ['high','low'])
-        self.assertEqual(second['premiums'], [dict(tier='fast', multiplier='2', records=1, surcharge='¥57.40')])
+        self.assertEqual(second['premiums'], [dict(tier='fast', multiplier='2', records=1, surcharge='$8.20')])
         self.assertEqual(second['categories'], cost['breakdown']['turn']['categories'])
-        self.assertEqual([c['amount'] for c in second['categories']], ['¥84.00','¥4.20','¥84.00'])
+        self.assertEqual([c['amount'] for c in second['categories']], ['$12.00','$0.60','$12.00'])
         self.assertEqual([a['tokens']+b['tokens'] for a,b in zip(first['categories'],second['categories'])],
                          [c['tokens'] for c in cost['breakdown']['session']['categories']])
 
@@ -102,10 +102,10 @@ class TurnLedgerTests(unittest.TestCase):
         first, second = a['requests']
         self.assertEqual([(r['number'], r['id'], r['model'], r['effort'], r['tier'], r['multiplier']) for r in a['requests']],
                          [(1, 'first', 'gpt-a', 'max', 'standard', '1'), (2, 'second', 'gpt-b', 'low', 'fast', '2')])
-        self.assertEqual(first['categories'], [dict(tokens=1, amount='¥0.000056'), dict(tokens=100, amount='¥0.00028'),
-                                                dict(tokens=1, amount='¥0.00028')])
+        self.assertEqual(first['categories'], [dict(tokens=1, amount='$0.000008'), dict(tokens=100, amount='$0.00004'),
+                                                dict(tokens=1, amount='$0.00004')])
         self.assertEqual((first['amount'], second['amount'], second['surcharge'], a['amount']),
-                         ('¥0.000616', '¥28.70', '¥14.35', '¥28.70'))
+                         ('$0.000088', '$4.10', '$2.05', '$4.10'))
         self.assertEqual([x['tokens']+y['tokens'] for x, y in zip(first['categories'], second['categories'])],
                          [x['tokens'] for x in a['categories']])
         unpriced = estimate(self.tail, state(), request_turn='b')['rounds'][1]['requests'][0]
@@ -113,7 +113,7 @@ class TurnLedgerTests(unittest.TestCase):
         catalog, failed = state()
         del catalog['fx']
         no_fx = estimate(self.tail, (catalog, failed), request_turn='a')['rounds'][0]['requests'][0]
-        self.assertEqual(no_fx['categories'][0], dict(tokens=1, amount='待汇率'))
+        self.assertEqual(no_fx['categories'][0], dict(tokens=1, amount='$0.000008'))
 
     def test_snapshot_only_waiting_unknown_usage_and_recovery_are_distinct(self):
         self.record('event_msg', 0, dict(type='task_started', turn_id='a'))
@@ -132,7 +132,7 @@ class TurnLedgerTests(unittest.TestCase):
         self.assertEqual((pending['effort'], pending['multiplier'], pending['amount']), ('max', '2', '待用量'))
         self.assertEqual(pending['categories'][0], dict(tokens=None, amount='待用量'))
         self.record('token_usage_record', 4, dict(**item, usage=usage()))
-        self.assertEqual((row()['request_count'], row()['request_coverage'], row()['amount']), (1, 'recorded', '¥114.80'))
+        self.assertEqual((row()['request_count'], row()['request_coverage'], row()['amount']), (1, 'recorded', '$16.40'))
         self.assertEqual(row()['requests'][0]['amount'], row()['amount'])
 
     def test_unidentified_and_zero_token_records_preserve_what_the_log_proves(self):
@@ -141,17 +141,17 @@ class TurnLedgerTests(unittest.TestCase):
         row = estimate(self.tail, state(), request_turn='a')['rounds'][0]
         self.assertEqual((row['request_count'], row['request_coverage']), (1, 'partial'))
         item = row['requests'][0]
-        self.assertEqual((item['amount'], item['tier'], item['multiplier']), ('¥0.00', '', '1'))
+        self.assertEqual((item['amount'], item['tier'], item['multiplier']), ('$0.00', '', '1'))
         self.assertEqual([c['tokens'] for c in item['categories']], [0, 0, 0])
 
 
 class RoundNavigationTests(unittest.TestCase):
     def test_request_paging_keeps_the_historical_or_current_turn_and_anchor(self):
-        cats = [dict(tokens=12, amount='¥0.001') for _ in range(3)]
-        rows = [dict(id='turn', number=1, question='问题', amount='¥0.02', efforts=['max'], speeds=[('fast','2')],
+        cats = [dict(tokens=12, amount='$0.001') for _ in range(3)]
+        rows = [dict(id='turn', number=1, question='问题', amount='$0.02', efforts=['max'], speeds=[('fast','2')],
                      categories=cats, request_count=5, request_coverage='recorded')]
         items = [dict(id=str(n), number=n, at=None, model='gpt-a', tier='fast', effort='max', multiplier='2',
-                      categories=cats, surcharge='¥0.0015', amount='¥0.003') for n in range(1, 7)]
+                      categories=cats, surcharge='$0.0015', amount='$0.003') for n in range(1, 7)]
         cost = dict(rounds=rows, turn_id='turn', breakdown=dict(turn=dict(categories=cats, speeds=[], efforts=[])))
         for scope in ('session', 'turn'):
             with self.subTest(scope=scope):
@@ -184,11 +184,11 @@ class RoundNavigationTests(unittest.TestCase):
                 self.assertEqual(numbers(), ['第 4 次', '第 3 次'])
                 nav('requests-back')
                 self.assertIsNone(browser.request_turn)
-                self.assertEqual(sheet().rows[1][0], ('普通输入', '12', '¥0.001'))
+                self.assertEqual(sheet().rows[1][0], ('普通输入', '12', '$0.001'))
 
     def test_history_anchor_and_full_question_survive_refresh_and_paging(self):
-        category = [dict(tokens=100,amount='¥1.00') for _ in range(3)]
-        rows = [dict(id=str(i), number=i, amount='¥3.00', question='问' * 360+str(i),
+        category = [dict(tokens=100,amount='$1.00') for _ in range(3)]
+        rows = [dict(id=str(i), number=i, amount='$3.00', question='问' * 360+str(i),
                      speeds=[('standard','1')], efforts=['max'], categories=category) for i in range(1,9)]
         browser = RoundBrowser()
         cost = dict(rounds=rows)
@@ -204,7 +204,7 @@ class RoundNavigationTests(unittest.TestCase):
         for _ in range(3):
             sheet = layout()
             pieces.append(next(c.text for c in sheet.round_cells if c.text.startswith('问')))
-            self.assertEqual(sheet.rows[1][0],('普通输入','100','¥1.00'))
+            self.assertEqual(sheet.rows[1][0],('普通输入','100','$1.00'))
             self.assertLessEqual(len(pieces[-1]), QUESTION_PAGE)
             browser.navigate('text-next',rows)
         self.assertEqual(''.join(pieces), rows[3]['question'])

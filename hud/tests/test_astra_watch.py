@@ -58,6 +58,16 @@ class ModelWatchTests(unittest.TestCase):
         self.assertEqual(self.state()['state'], 'mismatch')
         self.assertTrue(self.state()['requests'][-1]['direct'])
 
+    def test_selected_high_is_the_reference_for_this_turn(self):
+        self.push(1, model=TARGET, effort='high')
+        self.record(2)
+        self.record(3, reasoning_effort='high')
+        self.assertEqual(self.state()['state'], 'aligned')
+        self.assertEqual(self.state()['setting_effort'], 'High')
+        self.record(4, reasoning_effort='max')
+        self.assertEqual(self.state()['state'], 'mismatch')
+        self.assertTrue(self.state()['requests'][-1]['effort_mismatch'])
+
     def test_setting_changes_use_time_at_each_request(self):
         self.push(1, model=TARGET, effort='max')
         self.record(2)

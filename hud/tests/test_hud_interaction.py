@@ -87,13 +87,27 @@ class HUDInteractionTests(unittest.TestCase):
             w.draw()
             self.assertEqual(w.geometry(), geometry)
 
+    def test_hover_tracks_completed_rounds_and_clears_at_other_controls(self):
+        w = self.w
+        snap = w.hud_snapshot()
+        snap['turn']['sparkline'] = [
+            dict(valid=True, rate=38, number=1, duration_ms=1000, output_tokens=38),
+            dict(valid=False, rate=None, number=2),
+            dict(valid=True, rate=0, number=3, duration_ms=1000, output_tokens=0)]
+        with patch.object(w, 'hud_snapshot', return_value=snap):
+            self.expand()
+            for action in ('trend-0', 'trend-1', 'trend-2', 'model-watch'):
+                self.mouse(QEvent.MouseMove, self.hit(action))
+                self.assertEqual(w._hover_target, action)
+                self.assertFalse(w.grab().isNull())
+
     def test_amount_click_toggles_and_switches_scopes_and_survives_a_live_refresh(self):
         w = self.w
         w.set_hover_opens_panel(False)
         snap = w.hud_snapshot()
         def detail(count):
-            return dict(categories=[dict(tokens=count, amount='¥2.00') for _ in range(3)], speeds=[], efforts=[])
-        snap['cost'] = dict(turn='¥6.00', session='¥12.00', note='', fx_date='2026-11-27',
+            return dict(categories=[dict(tokens=count, amount='$2.00') for _ in range(3)], speeds=[], efforts=[])
+        snap['cost'] = dict(turn='$6.00', session='$12.00', note='', currency='USD',
                             breakdown=dict(turn=detail(100), session=detail(200)))
         def click(action):
             point = self.hit(action)
@@ -113,7 +127,7 @@ class HUDInteractionTests(unittest.TestCase):
             w.draw()
             w.repaint()
             table = w._cost_detail(snap['cost'], w.logical_width)
-            self.assertEqual(table.rows[2][0], ('缓存命中', '123,456,789', '¥2.00'))
+            self.assertEqual(table.rows[2][0], ('缓存命中', '123,456,789', '$2.00'))
             layout = w._detail_layout(snap, w.logical_width)
             self.assertEqual(layout.basis_top - layout.detail_top, table.height)
             self.assertLess(layout.basis_top, w.logical_height)
@@ -128,11 +142,11 @@ class HUDInteractionTests(unittest.TestCase):
         w.set_hover_opens_panel(False)
         w.loading = False
         snap = w.hud_snapshot()
-        cats = [dict(tokens=17, amount='¥1.23') for _ in range(3)]
+        cats = [dict(tokens=17, amount='$1.23') for _ in range(3)]
         detail = dict(categories=cats, speeds=[], efforts=[])
-        rows = [dict(id=f'turn-{n}',number=n,amount='¥3.69',question=f'用户问题 {n}',categories=cats,
+        rows = [dict(id=f'turn-{n}',number=n,amount='$3.69',question=f'用户问题 {n}',categories=cats,
                      speeds=[('fast','2')],efforts=['max']) for n in range(1,6)]
-        w.cost = snap['cost'] = dict(turn='¥3.69',session='¥18.45',fx_date='2026-11-27',note='',
+        w.cost = snap['cost'] = dict(turn='$3.69',session='$18.45',currency='USD',note='',
                                      breakdown=dict(turn=detail,session=detail),rounds=rows)
         def click(key):
             where = self.hit(key)
@@ -150,7 +164,7 @@ class HUDInteractionTests(unittest.TestCase):
             sheet = w._cost_detail(w.cost,w.logical_width)
             self.assertEqual(w.round_browser.selected, 'turn-1')
             self.assertIn('用户问题 1', [c.text for c in sheet.round_cells])
-            self.assertEqual([row[0][2] for row in sheet.rows[1:]], ['¥1.23']*3)
+            self.assertEqual([row[0][2] for row in sheet.rows[1:]], ['$1.23']*3)
             click('cost-round-list')
             click('cost-round-newer')
             click('cost-round-summary')
@@ -205,7 +219,7 @@ class HUDInteractionTests(unittest.TestCase):
         w.sync_performance()
         w.draw()
         self.assertIn('gpt-a · 思考 Max · 快速档 ×2', labels())
-        self.assertNotIn('rounds', w.build_status_payload()['estimated_cost_cny'])
+        self.assertNotIn('rounds', w.build_status_payload()['estimated_cost_usd'])
         record('event_msg', 3, type='task_started', turn_id='two')
         w.q.put(('polled', (w.epoch, tail)))
         w.pump_queue()

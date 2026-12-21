@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from costs import estimate, price_sample
-from pricing import FX_URL, RATE_URL, SPEED_URL, PriceCatalog, parse_fx, parse_prices, parse_speeds
+from pricing import RATE_URL, SPEED_URL, PriceCatalog, parse_prices, parse_speeds
 from telemetry import SessionTelemetry
 
 
@@ -35,13 +35,12 @@ Eligible overages cost 3x the Standard rate through February 28, 2027. Both cost
 ## Token rates
 There is no separate cache-write charge.
 """
-FX = '<Envelope><Cube><Cube time="2026-11-27"><Cube currency="USD" rate="1.25"/><Cube currency="CNY" rate="8.75"/></Cube></Cube></Envelope>'
 ROW_B = '<tr><td>GPT B</td><td>$2</td><td>$0.1</td><td>$10</td></tr>'
 
 
 def state():
     return ({'prices': {'data': parse_prices(card(ROW_B))}, 'speeds': {'data': parse_speeds(SPEEDS)},
-             'fx': {'data': parse_fx(FX)}}, frozenset())
+             'fx': {'data': {'usd':'1.25', 'cny':'8.75', 'date':'2026-11-27'}}}, frozenset())
 
 
 def usage(inp=1_000_000, cache=500_000, out=100_000):
@@ -73,9 +72,10 @@ class EstimationTests(unittest.TestCase):
         self.request('b', 'second', 5)
         self.request('b', 'third', 6, model='gpt-a', service_tier='priority')
         result = estimate(self.tail, state())
-        # GPT A = 0.5*8 + 0.5*0.4 + 0.1*40 = USD 8.20. USD/CNY = 7.
-        self.assertEqual(result['turn'], '¥129.15')
-        self.assertEqual(result['session'], '¥186.55')
+        self.assertEqual(result['currency'], 'USD')
+        # GPT A = 0.5*8 + 0.5*0.4 + 0.1*40 = USD 8.20. Legacy FX data must not affect USD pricing.
+        self.assertEqual(result['turn'], '$18.45')
+        self.assertEqual(result['session'], '$26.65')
         self.assertEqual(result['models'], ['gpt-a', 'gpt-b'])
         self.assertIn('未记速度按标准档', result['note'])
 
@@ -84,13 +84,13 @@ class EstimationTests(unittest.TestCase):
         self.context('a', 'gpt-b', 4)
         self.request('a', 'second', 5)
         self.request('a', 'late_mirror', 3)
-        self.assertEqual(estimate(self.tail, state())['turn'], '¥129.15')
+        self.assertEqual(estimate(self.tail, state())['turn'], '$18.45')
 
     def test_native_and_request_counters_never_charge_the_same_tokens_twice(self):
         self.record('event_msg', dict(type='token_count', info={'total_token_usage': self.first, 'last_token_usage': self.first}), 2)
         self.request('a', 'first', 3, thread_token_usage=self.first)
         self.request('a', 'second', 4, thread_token_usage=usage(2_000_000, 1_000_000, 200_000))
-        self.assertEqual(estimate(self.tail, state())['session'], '¥114.80')
+        self.assertEqual(estimate(self.tail, state())['session'], '$16.40')
 
     def test_legacy_deltas_price_each_model_and_surface_a_truncated_start(self):
         self.record('event_msg', dict(type='token_count', info={'total_token_usage': self.first, 'last_token_usage': self.first}), 2)
@@ -99,7 +99,7 @@ class EstimationTests(unittest.TestCase):
         self.record('event_msg', dict(type='token_count', info={'total_token_usage': usage(2_000_000, 1_000_000, 200_000),
                                                                 'last_token_usage': self.first}), 5)
         result = estimate(self.tail, state())
-        self.assertEqual((result['turn'], result['session']), ('¥14.35', '¥71.75'))
+        self.assertEqual((result['turn'], result['session']), ('$2.05', '$10.25'))
         self.request('b', 'only-recorded-request', 6, thread_token_usage=usage(3_000_000, 1_500_000, 300_000))
         self.assertIn('部分', estimate(self.tail, state())['session'])
 
@@ -113,27 +113,27 @@ class EstimationTests(unittest.TestCase):
         legacy(3, self.first, self.first)
         self.request('a', 'compaction', 4, thread_token_usage=twice, turn_token_usage=twice)
         legacy(5, self.first, usage(0, 0, 0))
-        self.assertEqual(estimate(self.tail, state())['session'], '¥114.80')
+        self.assertEqual(estimate(self.tail, state())['session'], '$16.40')
         self.request('a', 'r3', 6, thread_token_usage=three, turn_token_usage=three)
         legacy(7, twice, self.first)
         legacy(8, twice, self.first)
-        self.assertEqual(estimate(self.tail, state())['session'], '¥172.20')
+        self.assertEqual(estimate(self.tail, state())['session'], '$24.60')
         self.assertEqual(self.tail.snapshot_source, 'token_usage_record.thread_token_usage')
         self.assertEqual(self.tail.totals['input_tokens'], three['input_tokens'])
         # An unmatched advance even on the smaller baseline is independent evidence.
         legacy(9, usage(2_500_000, 1_250_000, 250_000), usage(500_000, 250_000, 50_000))
-        self.assertEqual(estimate(self.tail, state())['session'], '¥172.20（部分）')
+        self.assertEqual(estimate(self.tail, state())['session'], '$24.60（部分）')
         # A late itemized record fills the gap, including when replayed twice.
         total = usage(3_500_000, 1_750_000, 350_000)
         self.first = usage(500_000, 250_000, 50_000)
         for _ in range(2):
             self.request('a', 'late', 9, thread_token_usage=total, turn_token_usage=total)
-        self.assertEqual(estimate(self.tail, state())['session'], '¥200.90')
+        self.assertEqual(estimate(self.tail, state())['session'], '$28.70')
 
     def test_missing_request_is_not_hidden_by_a_smaller_later_snapshot(self):
         self.request('a', 'r2', 2, thread_token_usage=usage(2_000_000, 1_000_000, 200_000))
         self.record('event_msg', dict(type='token_count', info=dict(total_token_usage=self.first, last_token_usage=self.first)), 3)
-        self.assertEqual(estimate(self.tail, state())['session'], '¥57.40（部分）')
+        self.assertEqual(estimate(self.tail, state())['session'], '$8.20（部分）')
 
     def test_applied_thread_speed_is_scoped_by_time_model_and_thread(self):
         def settings(second, model, speed, thread='chat'):
@@ -147,16 +147,16 @@ class EstimationTests(unittest.TestCase):
         settings(7, 'gpt-a', 'default', 'other-thread')
         self.request('b', 'fast', 8)
         result = estimate(self.tail, state())
-        self.assertEqual((result['turn'], result['session']), ('¥114.80', '¥172.20'))
+        self.assertEqual((result['turn'], result['session']), ('$16.40', '$24.60'))
         self.assertTrue(result['assumed_standard'])  # The earlier request predates the setting.
         settings(1, 'gpt-a', 'default')  # An older setting discovered in a late mirror.
         self.assertFalse(estimate(self.tail, state())['assumed_standard'])
         self.request('b', 'override', 9, service_tier='standard')
         self.request('b', 'other-model', 10, model='gpt-b')
-        self.assertEqual(estimate(self.tail, state())['turn'], '¥186.55')
+        self.assertEqual(estimate(self.tail, state())['turn'], '$26.65')
         settings(11, 'gpt-a', 'default')
         self.request('b', 'standard', 12)
-        self.assertEqual(estimate(self.tail, state())['session'], '¥301.35')
+        self.assertEqual(estimate(self.tail, state())['session'], '$43.05')
         self.assertTrue(estimate(self.tail, state())['assumed_standard'])  # No speed for GPT B.
 
     def test_unpriced_no_logs_no_fx_and_observed_zero_are_distinct(self):
@@ -164,17 +164,17 @@ class EstimationTests(unittest.TestCase):
         self.request('a', 'unknown', 2, model='unpublished-model')
         self.assertEqual(estimate(self.tail, state())['turn'], '待定价')
         self.request('a', 'known', 3)
-        self.assertEqual(estimate(self.tail, state())['turn'], '¥57.40（部分）')
+        self.assertEqual(estimate(self.tail, state())['turn'], '$8.20（部分）')
         card_only, _ = state()
         card_only.pop('fx')
-        self.assertEqual(estimate(self.tail, (card_only, set()))['turn'], '待汇率')
+        self.assertEqual(estimate(self.tail, (card_only, set()))['turn'], '$8.20（部分）')
         self.record('event_msg', dict(type='task_started', turn_id='b'), 4)
         self.first = usage(0, 0, 0)
         self.request('b', 'zero', 5, model='gpt-a')
-        self.assertEqual(estimate(self.tail, state())['turn'], '¥0.00')
+        self.assertEqual(estimate(self.tail, state())['turn'], '$0.00')
         self.first = usage(1, 0, 0)
         self.request('b', 'tiny', 6, model='gpt-a')
-        self.assertEqual(estimate(self.tail, state())['turn'], '<¥0.01')
+        self.assertEqual(estimate(self.tail, state())['turn'], '<$0.01')
 
     def test_earlier_turn_without_model_never_inherits_later_model(self):
         self.tail = SessionTelemetry('unused', 'chat')
@@ -190,16 +190,16 @@ class EstimationTests(unittest.TestCase):
         for _ in range(2):
             self.request('b', 'fast', 5)
         cost = estimate(self.tail, state())
-        self.assertEqual((cost['turn'], cost['session']), ('¥114.80', '¥172.20'))
+        self.assertEqual((cost['turn'], cost['session']), ('$16.40', '$24.60'))
         turn, session = cost['breakdown']['turn'], cost['breakdown']['session']
         self.assertEqual([(v['tokens'], v['amount']) for v in turn['categories']],
-                         [(500_000,'¥56.00'), (500_000,'¥2.80'), (100_000,'¥56.00')])
+                         [(500_000,'$8.00'), (500_000,'$0.40'), (100_000,'$8.00')])
         self.assertEqual([(v['tokens'], v['amount']) for v in session['categories']],
-                         [(1_000_000,'¥84.00'), (1_000_000,'¥4.20'), (200_000,'¥84.00')])
-        self.assertEqual(session['speeds'], [dict(tier='fast', multiplier='2', records=1, surcharge='¥57.40')])
+                         [(1_000_000,'$12.00'), (1_000_000,'$0.60'), (200_000,'$12.00')])
+        self.assertEqual(session['speeds'], [dict(tier='fast', multiplier='2', records=1, surcharge='$8.20')])
         self.assertEqual(turn['speeds'], session['speeds'])
         self.assertEqual([(g['effort'], g['reasoning_tokens'], g['reasoning_cost']) for g in session['efforts']],
-                         [('high', 50_000, '¥28.00'), ('max', 50_000, '¥14.00')])
+                         [('high', 50_000, '$4.00'), ('max', 50_000, '$2.00')])
 
     def test_effort_only_change_preserves_speed_and_mixed_turn_does_not_attribute_duration(self):
         self.record('event_msg', dict(type='thread_settings_applied', thread_settings=dict(model='gpt-a',service_tier='priority')), 2)
@@ -209,7 +209,7 @@ class EstimationTests(unittest.TestCase):
         self.request('a', 'low', 6, reasoning={'effort':'low'})
         self.record('event_msg', dict(type='task_complete', turn_id='a', duration_ms=7000), 7)
         cost = estimate(self.tail, state())
-        self.assertEqual(cost['session'], '¥344.40')
+        self.assertEqual(cost['session'], '$49.20')
         detail = cost['breakdown']['session']
         self.assertEqual(detail['speeds'][0]['records'], 3)
         self.assertEqual({g['effort'] for g in detail['efforts']}, {'max','high','low'})
@@ -236,7 +236,7 @@ class EstimationTests(unittest.TestCase):
         self.request('a', 'unknown', 2)
         self.assertEqual((group()['reasoning_tokens'], group()['measured'], group()['records']), (100, 2, 2))
         self.assertEqual(self.tail.rejected_records, 0)
-        self.assertEqual(estimate(self.tail, state())['turn'], '¥114.80')
+        self.assertEqual(estimate(self.tail, state())['turn'], '$16.40')
 
     def test_breakdown_keeps_tokens_with_missing_prices_fx_and_mixed_ultrafast_multipliers(self):
         def request(year, rid):
@@ -248,14 +248,14 @@ class EstimationTests(unittest.TestCase):
         cost = estimate(self.tail, state())
         detail = cost['breakdown']['session']
         discounts = [(g['multiplier'],g['surcharge']) for g in detail['speeds'] if g['tier']=='ultrafast']
-        self.assertEqual(discounts, [('3','¥114.80'), ('6','¥287.00')])
-        self.assertEqual(detail['categories'][0], dict(tokens=1_500_000, amount='¥252.00（部分）'))
+        self.assertEqual(discounts, [('3','$16.40'), ('6','$41.00')])
+        self.assertEqual(detail['categories'][0], dict(tokens=1_500_000, amount='$36.00（部分）'))
         self.assertTrue(cost['unpriced'])
         nofx, _ = state()
         del nofx['fx']
         detail = estimate(self.tail, (nofx,set()))['breakdown']['session']
-        self.assertEqual(detail['categories'][0]['amount'], '待汇率')
-        self.assertEqual([g['surcharge'] for g in detail['speeds'] if g['tier']=='ultrafast'], ['待汇率','待汇率'])
+        self.assertEqual(detail['categories'][0]['amount'], '$36.00（部分）')
+        self.assertEqual([g['surcharge'] for g in detail['speeds'] if g['tier']=='ultrafast'], ['$16.40','$41.00'])
 
     def test_legacy_cumulative_reasoning_uses_only_observed_deltas(self):
         first = usage(100, 50, 10)
@@ -272,6 +272,24 @@ class EstimationTests(unittest.TestCase):
 
 
 class PublicRateTests(unittest.TestCase):
+    def test_combined_usd_table_uses_product_column_and_normalizes_aliases(self):
+        table = ('<h2>Standard rates by model</h2>USD per 1 million tokens. No long-context multiplier applies.'
+                 '<table><tr><th>Model</th><th>Available in</th><th>Input</th><th>Cached input</th><th>Output</th></tr>'
+                 '<tr><td>GPT-6.3 Astra</td><td>Work, Codex</td><td>$8</td><td>$0.40</td><td>$40</td></tr>'
+                 '<tr><td>GPT-6.2 Sol / GPT-6.2 Sol Work</td><td>Codex</td><td>$2</td><td>$0.1</td><td>$10</td></tr>'
+                 '<tr><td>GPT-5.6 Sol</td><td>Codex</td><td>$5</td><td>$0.5</td><td>$30</td></tr>'
+                 '<tr><td>GPT-6.3 Astra</td><td>Chat only</td><td>$9</td><td>$9</td><td>$9</td></tr></table>'
+                 '<h2>Additional fees and multipliers</h2><table><tr><td>Fast and Ultrafast</td>'
+                 '<td>Fast costs 2× the Standard USD token rate for Astra and GPT-5.6.</td></tr></table>')
+        data = parse_prices(table)
+        self.assertEqual(data['models']['gpt-6.3-astra'], ['8', '0.40', '40'])
+        self.assertEqual(data['models']['gpt-6.2-sol'], data['models']['gpt-6.2-sol-work'])
+        self.assertEqual(data['fast']['gpt-5.6-sol'], '2')
+        with self.assertRaises(ValueError):
+            parse_prices(table.replace('Available in', 'Notes'))
+        with self.assertRaises(ValueError):
+            parse_prices(table.replace('per 1 million tokens', 'per thousand tokens'))
+
     def test_uses_codex_section_and_rejects_new_unrecognized_units(self):
         self.assertEqual(parse_prices(card(ROW_B))['models']['gpt-a'], ['8','0.40','40'])
         with self.assertRaises(ValueError):
@@ -290,7 +308,7 @@ class PublicRateTests(unittest.TestCase):
 
     def test_async_refresh_model_change_repricing_and_independent_offline_cache(self):
         with tempfile.TemporaryDirectory() as folder:
-            docs = {RATE_URL: card(), SPEED_URL: SPEEDS, FX_URL: FX}
+            docs = {RATE_URL: card(), SPEED_URL: SPEEDS}
             calls = []
             def fetch(url):
                 calls.append(url)
@@ -314,12 +332,12 @@ class PublicRateTests(unittest.TestCase):
                 del docs[RATE_URL]
                 catalog.refresh({'gpt-a','gpt-b'}, 'gpt-a', 200000)
                 self.assertIn('prices', catalog.state[1])
-                self.assertNotIn('fx', catalog.state[1])
+                self.assertNotIn('speeds', catalog.state[1])
                 self.assertEqual(catalog.state[0]['prices']['checked'], 100200)
-                self.assertEqual(catalog.state[0]['fx']['checked'], 200000)
+                self.assertEqual(catalog.state[0]['speeds']['checked'], 200000)
                 calls.clear()
                 catalog.refresh({'gpt-a'}, 'gpt-a', 200100)
                 self.assertEqual(calls, [])
                 loaded = PriceCatalog(folder)
                 self.assertEqual(loaded.state[0], catalog.state[0])
-                self.assertEqual(loaded.state[0]['fx']['data']['date'], '2026-11-27')
+                self.assertNotIn('fx', loaded.state[0])

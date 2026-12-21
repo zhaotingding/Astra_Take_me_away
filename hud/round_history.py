@@ -233,11 +233,11 @@ def request_layout(entry, browser, width, measure, top=0):
         rows.line(label, item['amount'], tone='fg', right_tone='accent')
         rows.line(' · '.join((item['model'] or '模型未记录', '思考 '+effort_name(item['effort']),
                               _speed(item['tier'], item['multiplier']))), tone='muted')
-        table(('计费项', 'Token 数', '人民币'), 'muted')
+        table(('计费项', 'Token 数', '美元'), 'muted')
         for name, value in zip(('普通输入', '缓存命中', '输出'), item['categories']):
             tokens = value['tokens']
             table((name, f'{tokens:,}' if tokens is not None else '待用量', value['amount']), 'fg')
-        if item['surcharge'] and item['surcharge'].startswith(('¥', '<¥')):
+        if item['surcharge'] and item['surcharge'].startswith(('$', '<$')):
             rows.line('已含速度档加价', item['surcharge'], tone='muted')
     if start or end < len(requests):
         rows.y += 4
