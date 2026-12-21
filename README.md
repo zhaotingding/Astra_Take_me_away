@@ -2,13 +2,13 @@
 
 [简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-**Windows x64** · Codex Desktop · v1.1.2
+**Windows x64** · Codex Desktop · v1.1.3
 
 ## 简体中文
 
 在 Codex 对话旁查看生成速度、上下文占用和剩余额度。展开浮窗，可以追踪一轮对话的时间花在哪里、哪些内容占用了上下文，以及用量日志里的模型是否与当时的设置一致。
 
-**v1.1.2** 自动和手动抽检均并发采集 3 组数字，独立请求隔离个人和项目的 `AGENTS.md` 指令。历史记录显示有效组数、第一候选的库内置信度和判定。样本不全、缺少校准概率或候选接近时亮黄灯，避免把不确定的排名当成模型切换。
+**v1.1.3** 在「Dubias 数字指纹」查看最近一次抽检的三组数字，逐组复制或点击「本地计分」复算。两页历史都能点选批次，最近 30 批的数字只保存在本机。失败组保留原位置，旧版没有保存的样本不会自动补测。
 
 | 想了解什么 | 在浮窗里看哪里 |
 | --- | --- |
@@ -33,7 +33,7 @@
 
 Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it beside a conversation to see where time went, what fills the context window, and whether local usage records match the model settings for each turn.
 
-**v1.1.2** Automatic and manual probes collect three samples concurrently. Independent requests exclude global and project `AGENTS.md` instructions. History shows the valid sample count, confidence within the reference bank and the verdict. A yellow light flags incomplete samples, missing calibration or inconclusive rankings.
+**v1.1.3** View the latest three samples in Dubias 数字指纹. Copy each sequence or use 本地计分 to rescore it offline. Select a batch in either history table to inspect its samples. Up to 30 batches are kept locally. Failed samples keep their original positions and missing historical samples are never regenerated automatically.
 
 | Question | Where to look in the Chinese interface |
 | --- | --- |
