@@ -19,16 +19,13 @@
 
 以下命令在仓库根目录的 PowerShell 运行。需要 Git、Conda 和 Windows 版 Node.js。已验证的开发组合为 Python 3.11.17、PySide6 Essentials 6.12.1、Node.js 24.11.1 和 npm 11.6.2。首次创建 Python 环境用 `conda env create -f environment.yml`，已有 `codex-usage-astra` 环境可直接复用。
 
-准备 Dubias 时，仅在全新的开发工作树执行以下命令。使用普通 Node 安装时，把第一行改为包含 `node.exe` 的实际目录。命令不会切换系统默认 Node 版本。`npm ci` 会重建开发目录的依赖。
+在开发工作树运行[依赖准备脚本](tools/prepare-dubias.ps1)。它优先使用 nvm 已安装的 Node.js 24.11.1，也可通过 `-NodeExe` 指定附带 npm 的 Node.js 22 以上版本。脚本只重建当前工作树的 `dubias/node_modules`、应用本地补丁并复制开发用的 Node。已有完整 npm 缓存时可以加 `-Offline`。脚本不会切换全局 Node 版本、调用模型或更新已安装的浮窗。
 
 ```powershell
-$nodeDir = Join-Path $env:NVM_HOME 'v24.11.1'
-Copy-Item -LiteralPath "$nodeDir/node.exe" -Destination 'dubias/node.exe'
-& "$nodeDir/node.exe" "$nodeDir/node_modules/npm/bin/npm-cli.js" ci --prefix dubias --ignore-scripts --no-audit --no-fund
-git apply --directory=dubias/node_modules/lmfpd dubias/lmfpd-codex.patch
+./tools/prepare-dubias.ps1
 ```
 
-确认每步成功。补丁无法应用时，核对 [npm 锁文件](dubias/package-lock.json) 和 Dubias 启动参数。不要直接改用户的全局 Codex 配置。
+运行测试和演示前先确认准备脚本成功。补丁无法应用时，核对 [npm 锁文件](dubias/package-lock.json) 和 Dubias 启动参数。单独执行 `npm ci` 会移除已应用的补丁。不要直接改用户的全局 Codex 配置。
 
 ```powershell
 conda run --no-capture-output -n codex-usage-astra python -m unittest discover -s hud/tests -q
