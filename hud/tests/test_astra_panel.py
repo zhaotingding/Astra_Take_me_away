@@ -56,10 +56,18 @@ class PanelTests(unittest.TestCase):
                        turn_id='t', usage=dict(input_tokens=10, output_tokens=2))))
         self.win.accept_tail(t)
         self.click_region('model-watch')
+        tip = next(tip for _, key, tip in self.win._hit_regions if key == 'model-watch')
+        self.assertIn(TARGET, tip)
+        self.assertIn('Max', tip)
+        self.assertIn('取自当时设置', tip)
         panel = self.win._watch_dialog
         self.assertTrue(panel.isVisible())
         self.assertEqual(panel.table.topLevelItemCount(), 1)
         self.win.loading = True
+        self.win.draw()
+        self.win.repaint()
+        tip = next(tip for _, key, tip in self.win._hit_regions if key == 'model-watch')
+        self.assertNotIn(TARGET, tip)
         panel.refresh()
         self.assertEqual(panel.table.topLevelItemCount(), 0)
         self.win.loading = False

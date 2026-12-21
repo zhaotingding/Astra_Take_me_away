@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from composer import composer_inks
-from astra_watch import visible_watch
+from astra_watch import fingerprint_card, visible_watch
 from dubias_local import TurnRanking
 from auto_probe import AutoProbe
 from hud_model import QUOTA_ROW_HEIGHT, SPEED_HEIGHT, TREND_HEIGHT, compact_tokens, format_duration_ms, quota_color
@@ -2114,7 +2114,8 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         ink = theme[monitor['tone']]
         bar = QRectF(pad, layout.header_bottom-53, w-2*pad, 45)
         hovered = self._hover_target == 'model-watch'
-        self._hit_regions.append((bar, 'model-watch', '查看逐次记录、历史档位和独立数字指纹抽测'))
+        model, strength, note, tip = fingerprint_card(monitor)
+        self._hit_regions.append((bar, 'model-watch', tip))
         p.setFont(self._font(12, bold=True))
         label_w = max(76, math.ceil(QFontMetricsF(p.font()).horizontalAdvance(monitor['title'])) + 14)
         lamp_x = bar.right() - label_w - 27
@@ -2124,8 +2125,25 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         if lit:
             ink = theme['live'] if monitor['state'] in ('aligned', 'persistent') else theme['danger']
         self._draw_rounded_box(p, bar, 8, _qcolor(ink, 36 if hovered else 20), _qcolor(ink, 135 if lit else 55))
+        # 先留出档位空间，长模型名从中间省略，悬停可核对完整 ID。
+        left = bar.left() + 10
+        available = lamp_x - left - 19
+        p.setFont(self._font(10.5, medium=True))
+        strength_w = min(available * .46, QFontMetricsF(p.font()).horizontalAdvance(strength) + 12) if strength else 0
+        p.setFont(self._font(13, bold=True))
+        fm = QFontMetricsF(p.font())
+        name = fm.elidedText(model, Qt.ElideMiddle, available-strength_w-7)
+        name_box = QRectF(left, bar.top()+3, fm.horizontalAdvance(name)+1, 19)
         p.setPen(QColor(theme['fg']))
-        p.drawText(bar.adjusted(10, 3, -10, -23), Qt.AlignLeft | Qt.AlignVCenter, '模型指纹')
+        p.drawText(name_box, Qt.AlignLeft | Qt.AlignVCenter, name)
+        if strength:
+            tag = QRectF(name_box.right()+6, bar.top()+4, strength_w, 17)
+            accent = theme['danger'] if monitor['tone'] == 'danger' else theme['accent']
+            self._draw_rounded_box(p, tag, 5, _qcolor(accent, 35))
+            p.setFont(self._font(10.5, medium=True))
+            p.setPen(QColor(accent))
+            p.drawText(tag, Qt.AlignCenter, QFontMetricsF(p.font()).elidedText(strength, Qt.ElideRight, strength_w-4))
+        p.setFont(self._font(12, bold=True))
         badge = QRectF(probe_box.left(), bar.top()+4, label_w, 19)
         if lit:
             self._draw_rounded_box(p, badge, 5, QColor(ink))
@@ -2137,11 +2155,12 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.setFont(self._font(10.5))
         p.setPen(QColor(theme['muted']))
         ranked = self._turn_rank.current(self.thread, monitor)
-        info = '单样本 · ' + ranked.split('、')[0] if ranked else monitor['caption']
+        info = '单样本 · ' + ranked.split('、')[0] if ranked else f"模型指纹 · {monitor['count']} 条记录"
         auto = self.auto_probe
         if auto.new or auto.random:
             item = auto.lookup(self.thread, monitor['turn'])
-            info = '独立抽检 · ' + item.display_status if item else f"自动 · {auto.mode}  /  {monitor['count']} 条"
+            info = '独立抽检 · ' + item.display_status if item else f"模型指纹 · {auto.mode}  /  {monitor['count']} 条"
+        info = note or info
         caption_rect = QRectF(bar.left()+10, bar.top()+21, lamp_x-bar.left()-29, 21)
         caption = QFontMetricsF(p.font()).elidedText(info, Qt.ElideRight, caption_rect.width())
         p.drawText(caption_rect, Qt.AlignLeft | Qt.AlignVCenter, caption)

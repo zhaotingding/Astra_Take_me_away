@@ -5,7 +5,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from astra_watch import QUESTION, TARGET, watch_turn
+from astra_watch import QUESTION, TARGET, fingerprint_card, watch_turn
 from telemetry import SessionTelemetry
 
 
@@ -25,6 +25,40 @@ class ModelWatchTests(unittest.TestCase):
 
     def state(self):
         return watch_turn(self.tail, self.tail.turn)
+
+    def test_card_distinguishes_settings_from_direct_effort(self):
+        self.assertEqual(fingerprint_card(self.state())[0], '模型指纹')
+        self.push(1, model=TARGET, effort='high')
+        model, level, note, tip = fingerprint_card(self.state())
+        self.assertEqual((model, level), ('GPT-6.3 Astra', '推理 高*'))
+        self.assertIn('仅本轮设置', note)
+        self.record(2)
+        self.assertIn('取自当时设置', fingerprint_card(self.state())[3])
+        self.record(3, reasoning_effort='high')
+        model, level, note, tip = fingerprint_card(self.state())
+        self.assertEqual((model, level, note), ('GPT-6.3 Astra', '推理 高', ''))
+        self.assertIn(TARGET, tip)
+        self.assertIn('High', tip)
+
+    def test_card_keeps_anomaly_paired_with_its_original_settings(self):
+        self.push(1, model=TARGET, effort='high')
+        self.record(2, model='gpt-6.2-astra', reasoning_effort='medium')
+        self.push(3, model=TARGET, effort='max')
+        self.record(4, reasoning_effort='max')
+        model, level, note, tip = fingerprint_card(self.state())
+        self.assertEqual((model, level), ('GPT-6.2 Astra', '推理 中'))
+        self.assertEqual(note, '当时设置 · GPT-6.3 Astra · 高')
+        self.assertIn('异常请求', tip)
+        self.assertNotIn('Max', tip)
+
+    def test_card_shows_latest_pair_after_intentional_change(self):
+        self.push(1, model=TARGET, effort='high')
+        self.record(2)
+        self.push(3, model='gpt-6.2-sol', effort='max')
+        self.record(4, model='gpt-6.2-sol', reasoning_effort='max')
+        model, level, note, tip = fingerprint_card(self.state())
+        self.assertEqual((model, level), ('GPT-6.2 Sol', '推理 Max'))
+        self.assertIn('最近请求', note)
 
     def test_no_assumption_from_default_and_no_carry_between_turns(self):
         self.push(1, model=TARGET, effort='max')
@@ -82,9 +116,11 @@ class ModelWatchTests(unittest.TestCase):
         self.push(1, model=TARGET, effort='max')
         self.record(2, model=None)
         self.assertEqual(self.state()['state'], 'partial')
+        self.assertEqual(fingerprint_card(self.state())[0], '模型未记录')
         self.record(2, model=TARGET)
         self.record(2, model='other')
         self.assertEqual(self.state()['state'], 'conflict')
+        self.assertEqual(fingerprint_card(self.state())[1], '待核对')
 
     def test_fingerprint_must_come_from_usage_record(self):
         self.push(1, model=TARGET, effort='max')

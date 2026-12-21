@@ -48,6 +48,54 @@ def effort_text(value):
         value, value.title() if value else '未记录')
 
 
+def _model_text(model):
+    match = re.fullmatch(r'gpt-([0-9.]+)-([a-z]+)', model or '')
+    return f'GPT-{match[1]} {match[2].capitalize()}' if match else model or '模型未记录'
+
+
+def _short_effort(value):
+    return {'low': '低', 'medium': '中', 'high': '高', 'xhigh': '超高',
+            'extra_high': '超高', 'persistent': '持续模式'}.get(value, effort_text(value))
+
+
+def fingerprint_card(watch):
+    """从同一请求取模型与档位，独立抽检结果不能替换这两个字段。"""
+    if watch['state'] == 'conflict':
+        return '模型指纹', '待核对', '同一请求记录冲突，点击查看', watch['message']
+    requests = watch['requests']
+    if not requests and not watch.get('current_model') and not watch.get('current_effort'):
+        return '模型指纹', '', '等待读取本轮模型与推理强度', watch['message']
+
+    # 先前异常不因后来恢复而隐藏。上行呈现异常记录，下行对照当时的设置。
+    mismatch = next((r for r in reversed(requests) if r['model_mismatch'] or r['effort_mismatch']), None)
+    row = mismatch or (requests[-1] if requests else None)
+    model = row['model'] if row else watch['current_model']
+    effort = row['effort'] if row else watch['current_effort']
+    inferred = effort and not (row and row['direct'])
+    badge = ('' if effort == 'persistent' else '推理 ') + _short_effort(effort)
+    if inferred:
+        badge += '*'
+    source = '最近请求' if row else '本轮设置'
+    note = ''
+    if mismatch:
+        source = '异常请求'
+        note = f"当时设置 · {_model_text(row['planned_model'])} · {_short_effort(row['planned_effort'])}"
+    elif watch['routes']:
+        note = '改路 · ' + watch['routes'][-1]
+    elif not row:
+        note = '仅本轮设置 · 尚无用量记录'
+    elif watch['state'] in ('mixed', 'changed'):
+        note = f"最近请求 · 本轮共 {watch['count']} 条"
+    elif not model or not effort:
+        note = '最近请求信息不全 · 点击核对'
+    tip = f"{source} · {model or '模型未记录'} · 推理强度 {effort_text(effort)}"
+    if inferred:
+        tip += '（* 取自当时设置）'
+    if note and row:
+        tip += '  /  ' + note
+    return _model_text(model), badge, note, tip + ' · 点击查看逐次记录'
+
+
 def clock_text(at, with_day=False):
     return datetime.fromtimestamp(at).strftime('%m/%d %H:%M' if with_day else '%H:%M:%S') if at else '—'
 
@@ -101,6 +149,7 @@ def watch_turn(tail, ident):
         missing_setting |= not (planned and effort)
         tokens = tail.requests.get((ident, rid))
         samples.append(dict(at=at, model=model, effort=direct or effort, direct=bool(direct), tier=tier or planned_tier,
+                            planned_model=planned, planned_effort=effort,
                             model_mismatch=wrong_model, effort_mismatch=wrong_effort,
                             reasoning=tokens['reasoning_output_tokens'] if tokens and meta[-1] is True else None))
 
@@ -124,6 +173,7 @@ def watch_turn(tail, ident):
                       or tail.read_warning or row['failed'])
     model_label, effort_label = _join(models), _join(map(effort_text, efforts + settings_efforts))
     summary = dict(turn=ident, start=row['start'], settings=_join(expected), probe_effort=probe_effort(last_effort),
+                   current_model=last, current_effort=last_effort,
                    number_sample=row.get('number_sample'), setting_effort=_join(map(effort_text, settings_efforts)),
                    effort=effort_label, models=model_label, routes=routes, fingerprints=fps,
                    count=count, requests=samples)
