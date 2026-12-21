@@ -324,6 +324,87 @@ class PanelTests(unittest.TestCase):
         panel.refresh()
         self.assertFalse(any(box.toPlainText() for box in panel.inputs))
 
+    def test_install_probe_once_after_login_and_effort_then_normal_restart(self):
+        from PySide6.QtCore import QSettings
+        from PySide6.QtGui import QPainter
+        from auto_probe import Turn
+        import time
+        win = self.win
+        marker = str(win.meter.home.parent/'install.ini')
+        settings = QSettings(marker, QSettings.IniFormat)
+        settings.setValue('PendingProbe', 'install')
+        win.arm_install_probe(settings)
+        watch = dict(turn='current', probe_effort='high')
+        win._check_install_probe(watch, False)
+        self.assertEqual(win.install_reason, '安装抽检')
+        win.meter.home.mkdir(parents=True, exist_ok=True)
+        (win.meter.home/'auth.json').touch()
+        auto = win.auto_probe
+        auto.reset_login()
+        win._check_install_probe({}, False)
+        win._check_install_probe(watch, True)
+        self.assertTrue(settings.contains('PendingProbe'))
+        self.assertFalse(auto.queue)
+        drawn = []
+        class Capture(QPainter):
+            def drawText(self, *args):
+                drawn.extend(x for x in args if isinstance(x, str))
+                return super().drawText(*args)
+        with patch('auto_probe.Detection') as detect, patch('hud_qt.QPainter', Capture):
+            task = detect.return_value
+            task.proc.poll.return_value = 0
+            task.used_compat = False
+            task.read.return_value = dict(used=3, ranked=[(TARGET, .995), ('other', .005)])
+            win._check_install_probe(watch, False)
+            self.assertFalse(QSettings(marker, QSettings.IniFormat).contains('PendingProbe'))
+            auto.consider([Turn('local','current',time.time()+1,True,'high')])
+            auto.tick()
+            win.grab()
+            self.assertIn('安装抽检中', drawn)
+            auto.tick()
+            win.grab()
+            self.assertIn('一致 · 相当可信', drawn)
+            self.assertEqual(auto.latest('local').reason, '安装抽检')
+            win.arm_install_probe(QSettings(marker, QSettings.IniFormat))
+            win._check_install_probe(watch, False)
+            auto.tick()
+            detect.assert_called_once_with(home=auto.home, effort='high')
+            # 同版本重装产生新标记，即使当前对话未改变也应再测。
+            settings.setValue('PendingProbe', 'update')
+            win.arm_install_probe(settings)
+            auto.seen.clear()  # 安装器重启后的新进程
+            task.read.return_value = dict(used=3, ranked=[('other', .79), (TARGET, .21)])
+            win._check_install_probe(watch, False)
+            auto.tick()
+            auto.tick()
+            win.grab()
+            self.assertIn('不一致 · 较为可信', drawn)
+            self.assertEqual(detect.call_count, 2)
+            self.click_region('model-probe')
+            row = win._watch_dialog.probe_records.topLevelItem(0)
+            self.assertEqual((row.text(2), row.text(7)), ('更新抽检', '不一致 · 较为可信'))
+
+    def test_disabled_probes_discard_install_event(self):
+        from PySide6.QtCore import QSettings
+        win = self.win
+        win.meter.home.mkdir(parents=True, exist_ok=True)
+        (win.meter.home/'auth.json').touch()
+        win.auto_probe.reset_login()
+        settings = QSettings(str(win.meter.home.parent/'install.ini'), QSettings.IniFormat)
+        for before in (True, False):
+            win.auto_probe.configure(not before, not before)
+            settings.setValue('PendingProbe', 'update')
+            win.arm_install_probe(settings)
+            if not before:
+                self.click_region('model-watch')
+                panel = win._watch_dialog
+                QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
+                QTest.mouseClick(panel.all_off, Qt.LeftButton)
+            self.assertFalse(settings.contains('PendingProbe'))
+            win.auto_probe.configure(True, True)
+            win._check_install_probe(dict(turn='t', probe_effort='high'), False)
+            self.assertFalse(win.auto_probe.queue)
+
     def test_version_opens_settings(self):
         self.click_region('version')
         dialog = self.win.settings_dialog

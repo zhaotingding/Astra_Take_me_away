@@ -21,7 +21,7 @@ from PySide6.QtGui import (
 
 from composer import composer_inks
 from astra_watch import fingerprint_card
-from auto_probe import probe_time
+from auto_probe import INSTALL_REASONS, PROBE_COUNT, probe_time
 from hud_model import QUOTA_ROW_HEIGHT, compact_tokens, format_duration_ms, quota_color
 from hud_model import short_duration, speed_label
 from hud_model import CONTEXT_ROW, TOP_COLORS, context_rows, context_segments, context_tooltip
@@ -779,18 +779,21 @@ class HUDPainting:
     def _paint_fingerprint(self, p, w, snap, theme, layout, pad):
         monitor = snap['watch']
         latest = self._latest_probe()
-        signal = latest.signal if latest else 'idle'
+        running = self.auto_probe.running
+        testing = running and running.source.thread == self.thread and running.reason in INSTALL_REASONS.values()
+        signal = latest.signal if latest and not testing else 'idle'
         ink = self._lamp_color(signal, theme)
-        title = {'match': '指纹一致', 'mismatch': '指纹不一致', 'retry': '可重试',
-                 'uncertain': '指纹存疑'}.get(signal, '暂无结果')
+        title = latest.verdict if signal != 'idle' else latest.status if latest else '暂无结果'
+        if testing:
+            title = running.reason + '中'
         bar = QRectF(pad, layout.fingerprint.top, w-2*pad, layout.fingerprint.height)
         hovered = self._hover_target == 'model-watch'
         model, strength, _, tip = fingerprint_card(monitor)
         if model == '模型指纹':
             model = '等待模型记录' if not strength else '模型待核对'
         self._hit_regions.append((bar, 'model-watch', tip))
-        p.setFont(self._font(13, bold=True))
-        label_w = max(76, math.ceil(QFontMetricsF(p.font()).horizontalAdvance(title)) + 14)
+        badge_font = self._fit_font(title, 102, 13, bold=True)
+        label_w = max(76, math.ceil(QFontMetricsF(badge_font).horizontalAdvance(title)) + 10)
         lamp_x = bar.right() - label_w - 27
         probe_box = QRectF(bar.right()-label_w-6, bar.top()+23, label_w, 21)
         self._hit_regions.append((probe_box, 'model-probe', '打开数字指纹面板，不会自动发起请求'))
@@ -802,7 +805,7 @@ class HUDPainting:
         available = lamp_x - left - 19
         p.setFont(self._font(12, medium=True))
         strength_w = min(available * .46, QFontMetricsF(p.font()).horizontalAdvance(strength) + 12) if strength else 0
-        p.setFont(self._font(14, bold=True))
+        p.setFont(self._fit_font(model, available-strength_w-8, 14, bold=True))
         fm = QFontMetricsF(p.font())
         name = fm.elidedText(model, Qt.ElideMiddle, available-strength_w-7)
         name_box = QRectF(left, bar.top()+3, fm.horizontalAdvance(name)+1, 19)
@@ -815,7 +818,7 @@ class HUDPainting:
             p.setFont(self._font(12, medium=True))
             p.setPen(QColor(accent))
             p.drawText(tag, Qt.AlignCenter, QFontMetricsF(p.font()).elidedText(strength, Qt.ElideRight, strength_w-4))
-        p.setFont(self._font(13, bold=True))
+        p.setFont(badge_font)
         badge = QRectF(probe_box.left(), bar.top()+4, label_w, 19)
         if lit:
             self._draw_rounded_box(p, badge, 5, QColor(ink))
@@ -825,7 +828,9 @@ class HUDPainting:
         p.drawText(badge, Qt.AlignCenter, title)
         self._paint_match_lamp(p, QPointF(lamp_x, bar.center().y()+1), signal, theme)
         signal_tip = '当前对话暂无新版三组抽检结果。旧版记录只在历史中显示。'
-        if latest:
+        if testing:
+            signal_tip = f'{running.reason}中 · 并发 {PROBE_COUNT} 组，可在自动抽检页停止本次。'
+        elif latest:
             signal_tip = f'{latest.reason} · 目标 {latest.target} · {latest.status}\n{latest.explanation}'
         self._hit_regions.append((QRectF(lamp_x-15, bar.y()+2, bar.right()-lamp_x+13, 21),
                                   'model-probe', signal_tip))
@@ -835,6 +840,12 @@ class HUDPainting:
         p.setFont(self._font(12, medium=True))
         p.setPen(QColor(theme['muted']))
         info = '最近抽检 ' + probe_time(latest.finished_at) if latest else '暂无三组抽检结果'
+        if testing:
+            info = f'正在采集 {PROBE_COUNT} 组'
+        elif self.install_reason:
+            info = self.install_reason + '待就绪'
+        elif latest and latest.reason in INSTALL_REASONS.values():
+            info = latest.reason + ' ' + probe_time(latest.finished_at)
         caption_rect = QRectF(left+56, bar.top()+23, available-56, 19)
         p.setFont(self._fit_font(info, caption_rect.width(), 12, medium=True))
         p.drawText(caption_rect, Qt.AlignLeft | Qt.AlignVCenter, info)

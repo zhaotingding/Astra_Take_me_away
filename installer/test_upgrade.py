@@ -84,6 +84,7 @@ def main():
     wait('instance.json', lambda state: state['version'] == OLD and state['pid'] == process.pid)
     state = wait('state.json', lambda s: '签名无效' in s['status'])
     assert state['encoder'] and state['dubias'] and state['visible']
+    assert state['pending_probe'] == '安装抽检'
     assert state['qt_only'] and state['offline_rates']
     click('theme')
     wait('state.json', lambda s: s['theme'] == 'forest')
@@ -108,6 +109,7 @@ def main():
         assert winreg.QueryValueEx(key, 'DisplayVersion')[0] == NEW
     state = wait('state.json', lambda s: '已是最新' in s['status'] and not s['visible'])
     assert state['qt_only'] and state['encoder'] and state['dubias'] and state['offline_rates']
+    assert state['pending_probe'] == '更新抽检'
     assert Channel.downloads == 3
     server.shutdown()
     print('PASS. Installed test profile retained for manual wizard checks.', flush=True)

@@ -249,6 +249,22 @@ class AutoProbeTests(unittest.TestCase):
         self.assertEqual(self.auto.lookup('a', '1').status, '启动失败')
         self.detect.assert_called_once_with(effort='high', home=self.home)
 
+    def test_install_batch_shares_queued_and_running_turn_then_stops(self):
+        auto = self.auto
+        auto.configure(True, False)
+        auto.consider([Turn('a','id',time.time()+1,True,'high')])
+        auto.queue_install('更新抽检', 'a', 'id', 'high')
+        self.assertEqual([p.reason for p in auto.queue], ['更新抽检'])
+        auto.tick()
+        auto.queue_install('更新抽检', 'a', 'id', 'high')
+        self.assertFalse(auto.queue)
+        auto.configure(False, True)
+        self.assertEqual(auto.running.reason, '更新抽检')
+        auto.configure(False, False)
+        self.assertIsNone(auto.running)
+        self.assertEqual(auto.history[0].status, '已停止')
+        self.detect.assert_called_once()
+
     def test_first_and_random_use_same_three_sample_batch_and_keep_effort(self):
         self.auto.configure(True, True, 100)
         task = self.detect.return_value

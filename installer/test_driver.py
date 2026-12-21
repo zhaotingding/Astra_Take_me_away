@@ -22,7 +22,7 @@ def observe(hud, root):
                 button = getattr(dialog, action)
                 if button.isVisible() and button.isEnabled():
                     QTest.mouseClick(button, Qt.LeftButton)
-        state = dict(status=dialog.status.text(), available=hud.update_available, theme=hud.skin,
+        state = dict(pending_probe=hud.install_reason, status=dialog.status.text(), available=hud.update_available, theme=hud.skin,
                      working=dialog.working, installer=dialog.install.isVisible(), encoder=encoder,
                      dubias=NODE.is_file() and CLI.is_file(), visible=dialog.isVisible(),
                      qt_only='tkinter' not in sys.modules, offline_rates=bool(hud.price_catalog.state[0]))

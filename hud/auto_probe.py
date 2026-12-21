@@ -24,6 +24,7 @@ HIGH_CONFIDENCE = .95
 MIN_LEAD = .50
 GRADE_RULE = (f'需 {PROBE_COUNT} 组有效。领先 ≥ {MIN_LEAD*100:g} 个百分点为较为可信，'
               f'首选置信度 > {HIGH_CONFIDENCE:.0%} 为相当可信。')
+INSTALL_REASONS = {'install': '安装抽检', 'update': '更新抽检'}
 RETRYABLE = {'样本特征异常', '样本不足', '超时', '额度或限流', '无有效排名', '报告异常', '检测异常'}
 
 
@@ -336,7 +337,8 @@ class AutoProbe:
     def latest(self, thread):
         """仅新版批次参与当前对话的灯色、完成时间与首行置顶。"""
         if thread:
-            return max((p for p in self.history if not p.legacy and p.source.thread == thread and p.attempts
+            return max((p for p in self.history if not p.legacy and p.source.thread == thread
+                        and (p.attempts or p.reason in INSTALL_REASONS.values())
                         and p.finished_at and p.status != '已停止'), key=lambda p: p.finished_at, default=None)
 
     @property
@@ -371,11 +373,27 @@ class AutoProbe:
             self.future = None
 
         def enabled(item):
+            if item.reason in INSTALL_REASONS.values():
+                return new or random
             return new if item.reason == '新对话' else random
 
         self.queue = deque(item for item in self.queue if enabled(item))
         if self.running and not enabled(self.running):
             self.cancel()
+
+    def queue_install(self, reason, thread, turn, effort):
+        # 与同一轮命中的自动抽检共用一批，不复用启动前的旧结果。
+        key = (thread, turn)
+        if key in self.seen:
+            for item in (self.running, *self.queue):
+                if item and (item.source.thread, item.source.turn) == key:
+                    item.reason = reason
+                    return
+            if any((p.source.thread, p.source.turn) == key and p.finished_at >= self.source.since
+                   and p.attempts for p in self.history):
+                return
+        self.seen.add(key)
+        self.queue.appendleft(Probe(Turn(thread, turn, time.time(), False, effort), reason))
 
     def consider(self, turns):
         for t in turns:

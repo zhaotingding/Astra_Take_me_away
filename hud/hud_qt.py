@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 
 from astra_watch import visible_watch
 from dubias_local import PROBE_COUNT, TurnRanking
-from auto_probe import AutoProbe
+from auto_probe import AutoProbe, INSTALL_REASONS
 from hud_model import (
     DETAIL_WIDTH, METRICS_HEIGHT, VIEW_MODES, context_rows, cost_buttons, cost_detail_layout,
     cycle_view_mode, detail_layout, hud_dimensions,
@@ -112,6 +112,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self.update_available = None
         self.context_open = False
         self._turn_rank = TurnRanking()
+        self._install_settings = None
+        self.install_reason = ''
         self.auto_probe = AutoProbe(self.meter.home, self.meter.data, demo=self._demo_mode)
         self._acrylic_key = None
         self._toast_text = ''
@@ -289,10 +291,44 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             interval = 10000 if idle else regular
             if timer.interval() != interval:
                 timer.setInterval(interval)
-        self._turn_rank.poll(self.thread, visible_watch(self))
+        watch = visible_watch(self)
+        self._turn_rank.poll(self.thread, watch)
         if not self.closed and not self._demo_mode:
             manual = self._watch_dialog and self._watch_dialog.task
-            self.auto_probe.tick(manual_busy=bool(manual and not manual.manual))
+            busy = bool(manual and not manual.manual)
+            self._check_install_probe(watch, busy)
+            self.auto_probe.tick(manual_busy=busy)
+
+    def arm_install_probe(self, settings):
+        # 仅独立安装版在获得单实例锁后读取安装器写入的标记。
+        settings.setFallbacksEnabled(False)
+        reason = INSTALL_REASONS.get(settings.value('PendingProbe'))
+        if reason and not self._demo_mode:
+            self._install_settings = settings
+            self.install_reason = reason
+            self._check_install_probe({}, False)
+
+    def _check_install_probe(self, watch, busy):
+        settings = self._install_settings
+        if settings is None:
+            return
+        auto = self.auto_probe
+        if not auto.login and not auto.path.exists():
+            return
+        enabled = auto.new or auto.random
+        effort = watch.get('probe_effort')
+        if enabled and (busy or not self.thread or not watch.get('turn') or not effort):
+            return
+        # 先持久化消费标记，再排队。关闭、失败或重启都不会重复发出付费请求。
+        reason = self.install_reason
+        self._install_settings = None
+        self.install_reason = ''
+        settings.remove('PendingProbe')
+        settings.sync()
+        if settings.status() != settings.Status.NoError:
+            self._show_toast('安装标记清除失败，未发起抽检。', seconds=5)
+        elif enabled:
+            auto.queue_install(reason, self.thread, watch['turn'], effort)
 
     def _quota_notice(self, message):
         self._show_toast(message, seconds=3)

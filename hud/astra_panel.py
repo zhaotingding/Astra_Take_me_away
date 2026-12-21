@@ -615,6 +615,8 @@ class ModelPanel(QDialog):
 
     def set_auto(self, new, random):
         self.host.auto_probe.configure(new, random, self.rate.value())
+        if not (new or random):
+            self.host._check_install_probe({}, False)
         self.refresh_auto()
         self.host.draw()
 
@@ -646,6 +648,8 @@ class ModelPanel(QDialog):
             hint = f'包括新对话首轮，每轮独立抽签一次，命中概率为 {auto.percent}%。'
         elif auto.new and not auto.random:
             hint = '只抽新对话首轮。重开旧对话、切换窗口不会触发。'
+        if enabled:
+            hint += ' 安装或更新后，读到档位时额外抽检一批，同轮合并。'
         self.auto_hint.setText('演示模式不启动自动抽检。' if self.host._demo_mode else auto.history_error or auto.error or hint)
         self.stop_auto.setEnabled(bool(auto.running))
         self.refresh_records()

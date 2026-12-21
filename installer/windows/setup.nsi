@@ -31,7 +31,7 @@ Var Replacing
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE Validate
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_TEXT "安装完成。没有保存过抽检设置时，登录 Codex 后默认抽检每个新对话的首轮，后续每轮有 20% 概率抽检。每批并发请求 3 次，被拒的组换语言补测一次，最多 6 次，均消耗额度。可在「模型指纹 → 自动抽检」中关闭。已有设置会保留。"
+!define MUI_FINISHPAGE_TEXT "安装完成。自动抽检开启时，每次安装或更新后，读到对话档位即抽检一批。新装默认抽检新对话首轮，后续每轮概率 20%。每批并发请求 3 次，被拒的组换语言补测一次，最多 6 次，均消耗额度。可在「模型指纹 → 自动抽检」中关闭。已有设置会保留。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\app\AstraHUD.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "打开应用并进行基础设置"
 !insertmacro MUI_PAGE_FINISH
@@ -147,6 +147,12 @@ Section
   CreateShortcut "$SMPROGRAMS\${ID}.lnk" "$INSTDIR\app\AstraHUD.exe"
   CreateShortcut "$DESKTOP\${ID}.lnk" "$INSTDIR\app\AstraHUD.exe"
   IfErrors failed
+  ; One pending batch per completed installation, including a same-version reinstall.
+  ${If} $Old == ""
+    WriteRegStr HKCU "${REG}" "PendingProbe" "install"
+  ${Else}
+    WriteRegStr HKCU "${REG}" "PendingProbe" "update"
+  ${EndIf}
   ${If} $Updating == 1
     Exec '"$INSTDIR\app\AstraHUD.exe" --background'
     IfErrors failed

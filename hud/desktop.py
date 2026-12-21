@@ -8,7 +8,7 @@ import sys
 import time
 import traceback
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -97,6 +97,9 @@ def main():
     if not hud.mutex:
         return 0
     hud.resident = True
+    if getattr(sys, 'frozen', False):
+        key = rf'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\{release.APP_ID}'
+        hud.arm_install_probe(QSettings(key, QSettings.Registry32Format))
     hud.settings_dialog = Settings(hud)
 
     def shutdown():
