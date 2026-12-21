@@ -134,8 +134,11 @@ class HUDInteractionTests(unittest.TestCase):
         regions = {key: rect for rect, key, _ in w._hit_regions}
         for i, count in enumerate((5, 7)):
             bar = regions[f'quota-{i}']
-            self.assertEqual(sum(bar.contains(a) and bar.contains(b) and a.x() == b.x()
-                                 for a, b in lines), count)
+            cuts = sorted(a.x() for a, b in lines if bar.contains(a) and bar.contains(b) and a.x() == b.x())
+            edges = [bar.left(), *cuts, bar.right()]
+            self.assertEqual(len(edges) - 1, count)
+            for left, right in zip(edges, edges[1:]):
+                self.assertAlmostEqual(right - left, bar.width() / count)
             clock = regions[f'clock-{i}']
             center = clock.center()
             # Count only strokes crossing the ring, excluding the alarm bells.

@@ -2292,8 +2292,8 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         else:
             for i, q in enumerate(quotas):
                 box = QRectF(pad+3, y+3, 38, 38)
-                ticks = 5 if q.get('window_minutes') == 300 else 7
-                self._paint_reset_clock(p, box, q.get('time_left_percent'), q.get('clock_text', '—'), theme, ticks)
+                segments = 5 if q.get('window_minutes') == 300 else 7
+                self._paint_reset_clock(p, box, q.get('time_left_percent'), q.get('clock_text', '—'), theme, segments)
                 unit = {300: '1 小时', 10080: '1 天'}.get(q.get('window_minutes'), '周期的 1/7')
                 self._hit_regions.append((box, f'clock-{i}', f"距{q['label']}重置的剩余时间 · 圆环每格为{unit}"))
                 left = pad + 51
@@ -2325,15 +2325,15 @@ class QtHUDWindow(QWidget, RuntimeEngine):
                     fade.setColorAt(1, QColor(qcolor))
                     p.setBrush(QBrush(fade))
                     p.drawRoundedRect(QRectF(left, track_y, fw, 5.5), 2.75, 2.75)
-                # 横条与同一行的闹钟刻度数一致，位置不随剩余额度缩放。
-                for tick in range(1, ticks + 1):
-                    fraction = tick / (ticks + 1)
+                # 横条两端就是边界，N 等分只需要 N−1 道内线。
+                for tick in range(1, segments):
+                    fraction = tick / segments
                     x = left + track_w * fraction
                     color = '#101820' if rem and fraction * 100 <= rem else theme['fg']
                     p.setPen(QPen(_qcolor(color, 155), 1.1))
                     p.drawLine(QPointF(x, track_y+.4), QPointF(x, track_y+5.1))
                 self._hit_regions.append((QRectF(left, track_y-4, track_w, 14), f'quota-{i}',
-                                          '剩余额度 · ' + q['remaining_text'] + '，左侧闹钟显示距重置时间'))
+                                          f"剩余额度 · {q['remaining_text']} · 每格为总额度的 1/{segments}"))
                 p.restore()
                 y += QUOTA_ROW_HEIGHT
 
