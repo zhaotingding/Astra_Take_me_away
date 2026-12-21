@@ -214,6 +214,24 @@ class _Scope:
         return total, dict(categories=categories, speeds=speeds, efforts=efforts)
 
 
+def speed_status(selections, catalog, plan):
+    """套餐消耗和额外额度价格分别计算，绝不乘进实测 token 数。"""
+    if not selections:
+        return None
+    options = set()
+    for model, tier, multiplier in selections:
+        included = catalog.get('speeds', {}).get('data', {}).get(model, {}).get(tier + '_included')
+        if tier == 'standard':
+            included = ['1']
+        elif plan not in ('plus', 'pro'):
+            included = None
+        options.add((tier, included[0] if included else None, multiplier if tier else None))
+    if len(options) != 1:
+        return dict(tier='mixed', included=None, payg=None)
+    tier, included, payg = options.pop()
+    return dict(tier=tier, included=included, payg=payg)
+
+
 def estimate(tail, state, *, request_turn=None):
     catalog, failed = state
     session = _Scope()
@@ -222,6 +240,7 @@ def estimate(tail, state, *, request_turn=None):
     assumed = False
     accounted = [0, 0, 0]
     models = set()
+    current_speeds = set()
     settings = _effective_history(tail.price_settings) if tail else []
     for ident, row in (tail.turns.items() if tail else ()):
         turn = _Scope()
@@ -248,6 +267,8 @@ def estimate(tail, state, *, request_turn=None):
             if requests is not None and rid is not None:
                 requests.append(_request_detail(rid, at, model, tier, effort, quote.multiplier, quote))
             speeds.add((tier, str(quote.multiplier) if quote.multiplier is not None else None))
+            if ident == tail.turn:
+                current_speeds.add((model, tier, str(quote.multiplier) if quote.multiplier is not None else None))
             if at is not None and (first_usage is None or at < first_usage):
                 first_usage = at
             for scope in scopes:
@@ -293,6 +314,8 @@ def estimate(tail, state, *, request_turn=None):
             as_of = max((t for t in event_times if t is not None and t != float('inf')), default=0)
             model, tier, effort = _sample_identity('', '', '', as_of, contexts, settings)
             multiplier = _speed_multiplier(model, tier, as_of, catalog) if tier else None
+            if ident == tail.turn:
+                current_speeds.add((model, tier, str(multiplier) if multiplier is not None else None))
             speeds.add((tier, str(multiplier) if multiplier is not None else None))
             turn_efforts.add(effort)
         count = len(canonical) + len(unmeasured)
@@ -336,7 +359,9 @@ def estimate(tail, state, *, request_turn=None):
         detail.append('用量记录不完整')
     if assumed:
         detail.append('未记速度按标准档')
+    plan = (tail.rate_limits or {}).get('plan_type') if tail else None
     return dict(turn=turn_text, turn_id=tail.turn if tail else None, session=session_text, currency='USD',
+                speed_mode=speed_status(current_speeds, catalog, plan),
                 note=' · '.join(detail), models=sorted(models), unpriced=session.missing,
                 incomplete=bool(session.partial), assumed_standard=bool(assumed),
                 breakdown=dict(turn=turn_detail, session=session_detail), round_count=number, rounds=ordered_rounds)

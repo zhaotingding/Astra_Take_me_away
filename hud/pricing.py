@@ -121,15 +121,16 @@ def parse_speeds(source):
                           + NUMBER + r')x starting (\w+ \d+, \d{4}) \(Pacific time\)', section)
     tiers = {}
     current = None
-    payg = None
+    payg = included = None
     for line in section.splitlines():
         line = line.strip()
         if line in ('Fast', 'Ultrafast'):
-            current, payg = line.lower(), None
+            current, payg, included = line.lower(), None, None
         elif current and line.startswith('|'):
             cells = [cell.strip() for cell in line.strip('|').split('|')]
             if cells[0] == 'Model':
                 payg = cells.index('Credits / PAYG') if 'Credits / PAYG' in cells else None
+                included = cells.index('Included usage') if 'Included usage' in cells else None
                 continue
             if payg is None or len(cells) <= payg:
                 continue
@@ -145,7 +146,10 @@ def parse_speeds(source):
             else:
                 continue
             for name in re.split(r'<br\s*/?>', cells[0], flags=re.I):
-                tiers.setdefault(model_key(name), {})[current] = rule
+                model = tiers.setdefault(model_key(name), {})
+                model[current] = rule
+                if included is not None and included < len(cells) and re.fullmatch(NUMBER + 'x', cells[included]):
+                    model[current + '_included'] = [cells[included][:-1]]
     if not tiers:
         raise ValueError('Empty speed table')
     return tiers

@@ -101,6 +101,25 @@ class HUDInteractionTests(unittest.TestCase):
                 self.assertEqual(w._hover_target, action)
                 self.assertFalse(w.grab().isNull())
 
+    def test_context_opens_inline_without_overlapping_costs(self):
+        w = self.w
+        snap = w.hud_snapshot()
+        snap['context_window'] = dict(used=550, limit=1000, free=450, percent=55, cached=450, fresh=90, output=10)
+        snap['turn']['timing'] = dict(elapsed_ms=3200, tool_ms=2000, model_ms=1200, ttft_ms=300)
+        snap['cost']['speed_mode'] = dict(tier='fast', included='2', payg='2')
+        with patch.object(w, 'hud_snapshot', return_value=snap):
+            self.expand()
+            height = w.logical_height
+            for expanded in (True, False):
+                pos = self.hit('context-window')
+                self.mouse(QEvent.MouseButtonPress, pos)
+                self.mouse(QEvent.MouseButtonRelease, pos)
+                w.repaint()
+                self.assertEqual(w.context_open, expanded)
+                self.assertEqual(w.logical_height > height, expanded)
+                rects = {key: rect for rect, key, _ in w._hit_regions}
+                self.assertLess(rects['context-window'].bottom(), rects['cost-turn'].top())
+
     def test_amount_click_toggles_and_switches_scopes_and_survives_a_live_refresh(self):
         w = self.w
         w.set_hover_opens_panel(False)

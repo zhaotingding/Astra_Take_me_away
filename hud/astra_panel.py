@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 
 from astra_watch import clock_text, effort_text, new_question, visible_watch, watch_turn
 from dubias_local import Detection, pasted_samples
+from round_history import speed_name
 
 
 def label(text='', name='note', wrap=False):
@@ -135,10 +136,10 @@ class ModelPanel(QDialog):
         self.table.setRootIsDecorated(False)
         self.table.setUniformRowHeights(True)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.table.setHeaderLabels(['时间', '用量模型', '档位', '推理 token'])
+        self.table.setHeaderLabels(['时间', '用量模型', '档位', '速度档', '推理 token'])
         self.table.header().setStretchLastSection(False)
         self.table.header().setSectionResizeMode(1, QHeaderView.Stretch)
-        for i, width in ((0, 78), (2, 95), (3, 83)):
+        for i, width in ((0, 71), (2, 87), (3, 65), (4, 82)):
             self.table.header().setSectionResizeMode(i, QHeaderView.Fixed)
             self.table.setColumnWidth(i, width)
         self.table.setMinimumHeight(140)
@@ -287,9 +288,10 @@ class ModelPanel(QDialog):
             suffix = '*' if entry['effort'] and not entry['direct'] else ''
             value = entry['reasoning']
             cells = [clock_text(entry['at']), entry['model'] or '未记录',
-                     effort_text(entry['effort']) + suffix, f'{value:,}' if value is not None else '—']
+                     effort_text(entry['effort']) + suffix, speed_name(entry['tier']) or '—',
+                     f'{value:,}' if value is not None else '—']
             item = QTreeWidgetItem(cells)
-            item.setTextAlignment(3, Qt.AlignRight | Qt.AlignVCenter)
+            item.setTextAlignment(4, Qt.AlignRight | Qt.AlignVCenter)
             item.setToolTip(1, cells[1])
             item.setToolTip(2, '当时生效的设置' if suffix else '请求自身的档位记录' if entry['direct'] else '未记录')
             if entry['model_mismatch']:

@@ -15,6 +15,7 @@ from heapq import nlargest
 from catalog import foreign_rollout_name
 from astra_watch import QUESTION_PATTERN, capture_answer
 from costs import price_identity
+from turn_stats import TurnClock, context_snapshot
 
 FIELDS=('input_tokens','cached_input_tokens','cache_write_input_tokens','output_tokens','reasoning_output_tokens','total_tokens')
 
@@ -104,6 +105,8 @@ class SessionTelemetry:
         self.model_at = None
         self.price_settings = []
         self.request_checkpoint = None
+        self.window_usage = self.window_at = None
+        self.compactions = set()
         self.native_change_at = self.previous_native_change_at = self.native_change_usage = None
 
     def _turn(self,ident):
@@ -115,7 +118,7 @@ class SessionTelemetry:
                                          'price_contexts':[], 'price_requests':{}, 'price_fallback':[], 'questions':{},
                                          'unmeasured_requests':{}, 'anonymous_requests':False,
                                          'watch_contexts':[], 'model_routes':[], 'fingerprints':set(),
-                                         'identity_conflict':False})
+                                         'identity_conflict':False, 'clock':TurnClock()})
 
     def _remember_question(self, p, content, at, context_turn):
         meta = p.get('internal_chat_message_metadata_passthrough')
@@ -239,14 +242,19 @@ class SessionTelemetry:
                     if not line or not line.endswith(b'\n'):
                         self.offsets[key]=pos;break
                     head=line[:260]
-                    if not any(t in head for t in (b'"session_meta"',b'"event_msg"',b'"turn_context"',b'"token_usage_record"',b'"response_item"')):continue
-                    if b'"response_item"' in head and not (b'"role": "user"' in line[:500] or b'"role":"user"' in line[:500]):continue
+                    if not any(t in head for t in (b'"session_meta"',b'"event_msg"',b'"turn_context"',b'"token_usage_record"',b'"response_item"',b'"compacted"')):continue
+                    if b'"response_item"' in head and not (b'"role": "user"' in line[:500] or b'"role":"user"' in line[:500]
+                            or b'"function_call' in head or b'"custom_tool_call' in head):continue
                     try:obj=json.loads(line)
                     except ValueError:
                         self.read_warning='日志含损坏记录 · 已跳过';continue
                     if not isinstance(obj,dict) or not isinstance(obj.get('payload'),dict):
                         self.read_warning='日志格式异常 · 已跳过';continue
                     payload=obj.get('payload') or {};typ=obj.get('type')
+                    if typ == 'response_item' and payload.get('call_id'):
+                        # 只保留调用配对所需字段，不把大段工具输入输出存入待处理队列。
+                        obj['payload'] = {k: payload.get(k) for k in ('type', 'call_id', 'thread_id',
+                                          'turn_id', 'internal_chat_message_metadata_passthrough')}
                     if typ=='session_meta':
                         state['owner']=payload.get('id')
                         if payload.get('forked_from_id') or payload.get('forked_from_thread_id'):state['fork_at']=timestamp(obj.get('timestamp'))
@@ -271,6 +279,19 @@ class SessionTelemetry:
     def consume(self,obj,context_turn=None):
         p=obj.get('payload') or {};typ=obj.get('type');at=timestamp(obj.get('timestamp'))
         if p.get('thread_id') and p['thread_id']!=self.session:return
+        if typ == 'compacted':
+            if at is not None:
+                self.compactions.add(at)
+                if self.window_at is None or at > self.window_at:
+                    self.window_usage, self.window_at = None, at
+            return
+        if typ == 'response_item' and p.get('type') in ('function_call', 'function_call_output',
+                                                        'custom_tool_call', 'custom_tool_call_output'):
+            meta = p.get('internal_chat_message_metadata_passthrough') or {}
+            turn = p.get('turn_id') or meta.get('turn_id') or context_turn or self.turn
+            if turn:
+                self._turn(turn)['clock'].call(p['type'], p.get('call_id'), at, meta.get('create_time'))
+            return
         if typ=='response_item' and p.get('role')=='user':
             content = p.get('content') or []
             self._remember_question(p, content, at, context_turn)
@@ -303,6 +324,8 @@ class SessionTelemetry:
                 return
             if kind == 'item_completed':
                 item = p.get('item') or {}
+                if ident != 'unknown':
+                    self._turn(ident)['clock'].item(p)
                 if item.get('type') in ('UserMessage', 'userMessage', 'user_message'):
                     self._remember_question(p, item.get('content') or [], at, context_turn)
                 elif item.get('type') == 'AgentMessage' and item.get('phase') == 'final_answer':
@@ -344,6 +367,9 @@ class SessionTelemetry:
                     capture_answer(row, p.get('last_agent_message'))
                 if at is not None:row['end']=max(row['end'],at) if row['end'] is not None else at
                 duration=p.get('duration_ms')
+                latency = p.get('time_to_first_token_ms')
+                if type(latency) is int and latency >= 0:
+                    row['clock'].ttft = latency
                 if isinstance(duration,int) and not isinstance(duration,bool) and duration>0:
                     if row['duration_ms'] is not None and row['duration_ms']!=duration:row['completion_conflict']=True
                     row['duration_ms']=duration
@@ -355,6 +381,8 @@ class SessionTelemetry:
             if isinstance(p.get('rate_limits'),dict) and at is not None and (self.rate_limits_at is None or at>=self.rate_limits_at):
                 self.rate_limits=p['rate_limits'];self.rate_limits_at=at
             info=p.get('info') or {};total=usage(info.get('total_token_usage'));last=usage(info.get('last_token_usage'))
+            if info and at is not None and (self.window_at is None or at >= self.window_at):
+                self.window_usage, self.window_at = context_snapshot(info), at
             if total is None:return
             self._record_native_total(total, at or 0)
             # Older mirrors cannot advance a counter. Adjacent equal counters charge zero.

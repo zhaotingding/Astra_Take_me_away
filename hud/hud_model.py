@@ -24,6 +24,9 @@ DETAIL_WIDTH = 348
 SPEED_HEIGHT = 59
 TREND_HEIGHT = 108
 QUOTA_ROW_HEIGHT = 47
+METRICS_HEIGHT = 89
+CONTEXT_HEIGHT = 65
+CONTEXT_EXTRA = 49
 
 
 def compact_tokens(value):
@@ -79,6 +82,56 @@ def reset_percent(ts, minutes, now):
     if not math.isfinite(target) or not math.isfinite(period) or period <= 0:
         return None
     return max(0., min(100., (target - now) * 100 / period))
+
+
+def reset_clock_text(ts, now):
+    if not ts or isinstance(ts, bool):
+        return '—'
+    try:
+        seconds = max(0, int(float(ts) - now))
+    except (ValueError, TypeError, OverflowError):
+        return '—'
+    if seconds >= 86400:
+        return f'{seconds//86400}d{seconds%86400//3600}h'
+    if seconds >= 3600:
+        return f'{seconds//3600}h{seconds%3600//60}m'
+    if seconds >= 60:
+        return f'{seconds//60}m{seconds%60}s'
+    return f'{seconds}s'
+
+
+def short_duration(ms):
+    if ms is None:
+        return '—'
+    if ms < 1000:
+        return f'{round(ms)}ms'
+    if ms < 60000:
+        return f'{ms/1000:.1f}s'
+    seconds = int(ms // 1000)
+    if seconds < 3600:
+        return f'{seconds//60}m{seconds%60:02d}s'
+    return f'{seconds//3600}h{seconds%3600//60:02d}m'
+
+
+def speed_label(mode):
+    if not mode or not mode.get('tier'):
+        return '速度档未知', '没有速度档记录，不能从实际吞吐推断是否加速。'
+    tier = mode['tier']
+    if tier == 'mixed':
+        return '混合速度档', '本轮有多种档位或倍率，点击本轮费用查看逐请求记录。'
+    name = {'standard': '标准', 'fast': '快速', 'ultrafast': '超快速'}.get(tier, tier)
+    included, payg = mode['included'], mode['payg']
+    if included and payg and included != payg:
+        text = f'{name} · 套餐×{included} / 额度×{payg}'
+    elif included:
+        text = f'{name} · 用量 ×{included}'
+    elif payg:
+        text = f'{name} · 额度 ×{payg}'
+    else:
+        text = f'{name} · 倍率未知'
+    inc = '×'+included if included else '待核对'
+    paid = '×'+payg if payg else '待核对'
+    return text, f'相对标准档，套餐用量 {inc}，额外额度 {paid}。原始 Token 数不乘倍率。'
 
 
 def format_reset_countdown(ts, now=None):
@@ -408,6 +461,7 @@ def build_hud_snapshot(
                     remaining_percent=rem,
                     remaining_text=rem_text,
                     reset_text=format_reset_countdown(resets_at, now=now_wall),
+                    clock_text=reset_clock_text(resets_at, now_wall),
                     time_left_percent=reset_percent(resets_at, minutes, now_wall),
                     alert_level=alert,
                 )
@@ -441,6 +495,8 @@ def build_hud_snapshot(
 
     return dict(
         cost=cost if cost and not loading else dict(turn='—', session='—', currency='USD', note=''),
+        context_window=perf.get('context_window') if not loading else None,
+        compactions=perf.get('compactions', 0) if not loading else 0,
         header=dict(
             chat_title=truncate_text(chat_title, 22),
             full_title=chat_title,
@@ -463,6 +519,7 @@ def build_hud_snapshot(
             recent_avg_numeric=None if loading else (recent or {}).get('tokens_per_second'),
             duration_ms=duration_ms,
             duration_text=duration_text,
+            timing=perf.get('timing', {}) if not loading else {},
             output_tokens=turn_output,
             output_text=compact_tokens(turn_output),
             reasoning_tokens=turn_reasoning,
@@ -588,12 +645,14 @@ class DetailLayout:
 
 
 def detail_layout(quota_count, has_feedback, has_sparkline, *, model_height=14, title_height=18,
-                  amount_height=18, note_height=14, breakdown_height=0):
+                  amount_height=18, note_height=14, breakdown_height=0, context_open=False, has_context=False,
+                  metrics_height=METRICS_HEIGHT):
     title_top = 12 + max(22, model_height + 6) + 4
     header_bottom = title_top + title_height + 8
     # Heading, speed, metric tiles, optional history, and spacing to the divider.
-    session_divider = header_bottom + 10 + 23 + SPEED_HEIGHT + 46 + (TREND_HEIGHT if has_sparkline else 0) + 11
-    quota_heading = session_divider + 10 + 20 + 44 + 10 + 10
+    session_divider = header_bottom + 10 + 23 + SPEED_HEIGHT + metrics_height + (TREND_HEIGHT if has_sparkline else 0) + 11
+    context_height = CONTEXT_HEIGHT + 8 + (CONTEXT_EXTRA if context_open else 0) if has_context else 0
+    quota_heading = session_divider + 10 + 20 + 44 + 10 + context_height + 10
     cost_heading = quota_heading + 22 + (QUOTA_ROW_HEIGHT * quota_count if quota_count else 22)
     detail_top = cost_heading + 19 + amount_height + 2
     basis_top = detail_top + breakdown_height

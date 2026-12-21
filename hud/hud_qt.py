@@ -46,6 +46,7 @@ from astra_watch import visible_watch
 from dubias_local import TurnRanking
 from auto_probe import AutoProbe
 from hud_model import QUOTA_ROW_HEIGHT, SPEED_HEIGHT, TREND_HEIGHT, compact_tokens, format_duration_ms, quota_color
+from hud_model import CONTEXT_HEIGHT, CONTEXT_EXTRA, METRICS_HEIGHT, short_duration, speed_label
 from hud_model import DETAIL_WIDTH, VIEW_MODES, cost_buttons, cost_detail_layout, cycle_view_mode, detail_layout, hud_dimensions
 from native_window import apply_acrylic, configure_hwnd, show_hwnd_noactivate
 from pixel import GLYPHS, digit_cells
@@ -340,6 +341,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         self._hover_tooltip: str = ''
         self._tooltip = _TooltipBubble()
         self._watch_dialog = None
+        self.context_open = False
         self._turn_rank = TurnRanking()
         self.auto_probe = AutoProbe(self.meter.home, self.meter.data)
         self._acrylic_key = None
@@ -681,6 +683,9 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             amount_height=max(text_height(self._font(11, medium=True), value, col_width-8, 22) for _, value in amounts),
             note_height=text_height(self._font(9.5), cost['note'], width-34, 14),
             breakdown_height=breakdown.height,
+            context_open=self.context_open and bool(snap.get('context_window')),
+            has_context=bool(snap.get('context_window') or snap['turn']['timing']),
+            metrics_height=METRICS_HEIGHT if snap['turn']['timing'] else 46,
         )
 
     def _target_geometry(self, state, snap):
@@ -1207,7 +1212,10 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         self.setCursor(Qt.ArrowCursor)
 
     def _trigger_action(self, action):
-        if action in ('model-watch', 'model-probe'):
+        if action == 'context-window':
+            self.context_open = not self.context_open
+            self.draw()
+        elif action in ('model-watch', 'model-probe'):
             self.show_model_watch(probe=action == 'model-probe')
         elif action == 'theme':
             self.cycle_skin()
@@ -1242,6 +1250,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             self._morph_to_state('pill')
 
     def reset_account(self):
+        self.context_open = False
         self.auto_probe.reset_login()
         self._turn_rank.close()
         self._turn_rank.results.clear()
@@ -1768,7 +1777,55 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             self._draw_feedback_banner(p, w, 112.0, snap, theme)
         self._draw_resize_grips(p, w, h, theme)
 
-    def _paint_reset_clock(self, p, box, percent, theme):
+    def _paint_context(self, p, box, snap, theme, fill, border):
+        ctx = snap['context_window']
+        expanded = self.context_open and bool(ctx)
+        card = box.adjusted(0, 0, 0, CONTEXT_EXTRA if expanded else 0)
+        self._draw_rounded_box(p, card, 9, fill, border, .8)
+        p.save()
+        x, y, width = box.x()+10, box.y(), box.width()-20
+        p.setFont(self._font(11, medium=True))
+        p.setPen(QColor(theme['fg']))
+        p.drawText(QRectF(x, y+5, 94, 17), Qt.AlignVCenter, '上下文窗口')
+        if ctx:
+            self._hit_regions.append((card, 'context-window', '点击查看最近一次上下文的构成，按日志的实际窗口上限计算'))
+            pct = ctx['percent']
+            color = theme['danger'] if pct >= 95 else theme['warn'] if pct >= 80 else theme['accent']
+            p.setPen(QColor(color))
+            p.setFont(self._font(12, bold=True, mono=True))
+            p.drawText(QRectF(x+68, y+5, 62, 17), Qt.AlignVCenter, f'{pct:.1f}%')
+            p.setFont(self._font(11, medium=True, mono=True))
+            p.setPen(QColor(theme['fg']))
+            amount = f"{compact_tokens(ctx['used'])} / {compact_tokens(ctx['limit'])}"
+            p.drawText(QRectF(x+123, y+5, width-123, 17), Qt.AlignRight | Qt.AlignVCenter, amount)
+            self._draw_rounded_box(p, QRectF(x, y+28, width, 6), 3, QColor(theme['dim']))
+            if pct > 0:
+                self._draw_rounded_box(p, QRectF(x, y+28, width*min(1,pct/100), 6), 3, QColor(color))
+            p.setFont(self._font(10))
+            p.setPen(QColor(theme['muted']))
+            text = f"剩余 {compact_tokens(ctx['free'])}  ·  压缩记录 {snap['compactions']} 次"
+            p.drawText(QRectF(x, y+40, width-76, 18), Qt.AlignVCenter, text)
+            p.setPen(QColor(theme['accent']))
+            p.drawText(QRectF(x+width-72, y+40, 72, 18), Qt.AlignRight | Qt.AlignVCenter,
+                       '收起  ▴' if expanded else '查看构成  ▾')
+            if expanded:
+                p.setPen(QPen(border, 1))
+                p.drawLine(QPointF(x, y+62), QPointF(x+width, y+62))
+                for i, (title, key) in enumerate((('缓存输入', 'cached'), ('新增输入', 'fresh'), ('本次输出', 'output'))):
+                    cell = QRectF(x+i*width/3, y+68, width/3, 16)
+                    p.setFont(self._font(10))
+                    p.setPen(QColor(theme['muted']))
+                    p.drawText(cell, Qt.AlignCenter, title)
+                    p.setFont(self._font(12, medium=True, mono=True))
+                    p.setPen(QColor(theme['fg']))
+                    p.drawText(cell.translated(0, 17), Qt.AlignCenter, compact_tokens(ctx.get(key)))
+        else:
+            p.setFont(self._font(10.5))
+            p.setPen(QColor(theme['muted']))
+            p.drawText(QRectF(x, y+30, width, 19), Qt.AlignVCenter, '等待最新上下文用量及窗口上限')
+        p.restore()
+
+    def _paint_reset_clock(self, p, box, percent, text, theme):
         """从十二点顺时针显示至重置的剩余时间。"""
         p.save()
         p.setBrush(Qt.NoBrush)
@@ -1781,8 +1838,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         for direction in (-1, 1):
             x, y = box.center().x(), box.top()
             p.drawLine(QPointF(x+direction*10, y-1), QPointF(x+direction*14, y+2))
-        text = '—' if percent is None else ('<1%' if 0 < percent < 1 else f'{percent:.0f}%')
-        p.setFont(self._font(10 if len(text) < 4 else 9, mono=True, bold=True))
+        p.setFont(self._font(10 if len(text) <= 5 else 9, mono=True, bold=True))
         p.setPen(QColor(theme['fg'] if percent is not None else theme['muted']))
         p.drawText(box, Qt.AlignCenter, text)
         p.restore()
@@ -1792,7 +1848,10 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.save()
         self._draw_rounded_box(p, box, 9, _qcolor(theme['tile'], theme['tile_alpha']),
                                _qcolor(theme['border'], 30), 0.8)
-        left = box.left() + 11
+        peak = max((item['rate'] for item in samples if item['valid']), default=None)
+        mid_label = f'{peak/2:.1f}' if peak else '—'
+        p.setFont(self._font(10, mono=True))
+        left = box.left() + 19 + QFontMetricsF(p.font()).horizontalAdvance(mid_label)
         right = box.right() - 11
         top, bottom = box.top() + 29, box.bottom() - 29
         step = (right - left) / (len(samples) - 1)
@@ -1818,11 +1877,17 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.drawText(header, Qt.AlignRight | Qt.AlignVCenter,
                    QFontMetricsF(p.font()).elidedText(detail, Qt.ElideRight, max(1, space)))
         cursor = left + selected*step
+        p.setFont(self._font(10, mono=True))
+        p.setPen(QColor(theme['muted']))
+        p.drawText(QRectF(box.left()+6, (top+bottom)/2-9, left-box.left()-14, 18),
+                   Qt.AlignRight | Qt.AlignVCenter, mid_label)
+        p.setFont(self._font(8.5, mono=True))
+        p.drawText(QRectF(box.left()+4, (top+bottom)/2+2, left-box.left()-11, 14),
+                   Qt.AlignRight | Qt.AlignVCenter, 'tok/s')
         p.setPen(QPen(_qcolor(theme['muted'], 74), .9, Qt.DashLine))
         p.drawLine(QPointF(left, (top+bottom)/2), QPointF(right, (top+bottom)/2))
         p.drawLine(QPointF(cursor, top-3), QPointF(cursor, bottom+3))
         pink = '#ff4b8c' if theme['dark'] else '#c72062'
-        peak = max((item['rate'] for item in samples if item['valid']), default=None)
         # 按缺失点断开，每段内的平滑连接不超过相邻两个测量值。
         runs = []
         for idx, item in enumerate(samples):
@@ -1860,16 +1925,17 @@ class QtHUDWindow(QWidget, RuntimeEngine):
                 p.drawEllipse(dot, radius, radius)
         cy = box.bottom()-13
         p.setPen(QPen(QColor(pink), 2.5, Qt.SolidLine, Qt.RoundCap))
-        p.drawLine(QPointF(left, cy), QPointF(left+10, cy))
+        key_x = box.left()+11
+        p.drawLine(QPointF(key_x, cy), QPointF(key_x+10, cy))
         p.setFont(self._font(11))
         p.setPen(QColor(theme['muted']))
-        p.drawText(QRectF(left+16, cy-9, 35, 18), Qt.AlignVCenter, '速度')
+        p.drawText(QRectF(key_x+16, cy-9, 35, 18), Qt.AlignVCenter, '速度')
         peak_text = f'峰值  {peak:.1f} tok/s' if peak is not None else '峰值  —'
         p.drawText(QRectF(right-140, cy-9, 140, 18), Qt.AlignRight | Qt.AlignVCenter, peak_text)
         p.setFont(self._font(13, medium=True, mono=True))
         p.setPen(QColor(pink))
         rate = row.get('rate')
-        p.drawText(QRectF(left+44, cy-9, 122, 18), Qt.AlignVCenter, f'{rate:.1f} tok/s' if rate is not None else '—')
+        p.drawText(QRectF(key_x+44, cy-9, 122, 18), Qt.AlignVCenter, f'{rate:.1f} tok/s' if rate is not None else '—')
         p.restore()
 
     # --- State 3: Expanded Frosted-Glass Detail HUD ---
@@ -1939,15 +2005,31 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.setPen(QColor(theme['muted']))
         p.drawText(QRectF(pad, y, 80.0, 18.0), Qt.AlignVCenter | Qt.AlignLeft, '本轮实时')
 
-        # Status + Duration pill on right
-        dur = snap['turn']['duration_text']
-        status_pill = snap['header']['status_label'] + (f' · {dur}' if dur != '—' else '')
+        # 首 Token 延迟与速度档分别来自时序、计价记录。
+        timing = snap['turn']['timing']
+        latency = short_duration(timing.get('ttft_ms'))
+        prefix = '≈' if timing.get('approximate') and latency != '—' else ''
+        first = QRectF(pad+54, y, 105, 18)
+        p.setFont(self._font(10))
+        p.setPen(QColor(theme['fg']))
+        p.drawText(first, Qt.AlignVCenter, f'首 Token 延迟 {prefix}{latency}')
+        self._hit_regions.append((first, 'latency', '≈ 为首个可观测模型事件估算，完成后优先用官方记录'))
+        status_pill = snap['header']['status_label']
         p.setFont(self._font(10, medium=True))
-        sw = QFontMetricsF(p.font()).horizontalAdvance(status_pill) + 16.0
-        srect = QRectF(w - pad - sw, y, sw, 18.0)
-        self._draw_rounded_box(p, srect, 9.0, _qcolor(dot_color, 34))
+        sw = QFontMetricsF(p.font()).horizontalAdvance(status_pill) + 13
+        srect = QRectF(w-pad-sw, y, sw, 18)
+        self._draw_rounded_box(p, srect, 9, _qcolor(dot_color, 34))
         p.setPen(QColor(dot_color))
         p.drawText(srect, Qt.AlignCenter, status_pill)
+        mode = snap['cost'].get('speed_mode')
+        text, tip = speed_label(mode)
+        speed_ink = theme['accent'] if mode and mode['tier'] in ('fast','ultrafast') else theme['muted']
+        width = min(srect.left()-pad-150, QFontMetricsF(p.font()).horizontalAdvance(text)+14)
+        badge = QRectF(srect.left()-5-width, y, width, 18)
+        self._draw_rounded_box(p, badge, 6, _qcolor(speed_ink, 28))
+        p.setPen(QColor(speed_ink))
+        p.drawText(badge, Qt.AlignCenter, QFontMetricsF(p.font()).elidedText(text, Qt.ElideRight, width-6))
+        self._hit_regions.append((badge, 'speed-mode', tip))
 
         # 放大实时速度。长读数按剩余宽度缩小，避免挤占右侧均速。
         y += 23.0
@@ -1976,46 +2058,43 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.drawText(QRectF(w-pad-115, y+24, 115, 21), Qt.AlignVCenter | Qt.AlignRight, snap['turn']['recent_avg_value'])
 
         y += SPEED_HEIGHT
-        tile_gap = 8.0
-        tile_w = (w - pad * 2 - tile_gap) / 2.0
-        tile_h = 46.0
-
-        # Tile A: Current Turn Output + Current Turn Input
-        t1 = QRectF(pad, y, tile_w, tile_h)
-        self._draw_rounded_box(p, t1, 9.0, tile_fill, tile_border, 0.8)
-        p.setFont(self._font(10))
-        p.setPen(QColor(theme['muted']))
-        p.drawText(QRectF(t1.left() + 10.0, t1.top() + 6.0, 62.0, 14.0), Qt.AlignVCenter | Qt.AlignLeft, '本轮输出')
-        p.setFont(self._font(9.5, mono=True))
-        p.setPen(QColor(theme['faint']))
-        p.drawText(
-            QRectF(t1.left() + 66.0, t1.top() + 6.0, tile_w - 76.0, 14.0),
-            Qt.AlignVCenter | Qt.AlignRight,
-            f"输入 {snap['turn']['input_text']}",
-        )
-        p.setFont(self._font(15, bold=True, mono=True))
-        p.setPen(QColor(theme['fg']))
-        p.drawText(QRectF(t1.left() + 10.0, t1.top() + 22.0, tile_w - 20.0, 20.0), Qt.AlignVCenter | Qt.AlignLeft, snap['turn']['output_text'])
-
-        # Tile B: Reasoning Output & Share + Completed Turns count
-        t2 = QRectF(pad + tile_w + tile_gap, y, tile_w, tile_h)
-        self._draw_rounded_box(p, t2, 9.0, tile_fill, tile_border, 0.8)
-        p.setFont(self._font(10))
-        p.setPen(QColor(theme['muted']))
-        p.drawText(QRectF(t2.left() + 10.0, t2.top() + 6.0, 62.0, 14.0), Qt.AlignVCenter | Qt.AlignLeft, '推理输出')
-        turns_done = snap['turn']['completed_turns']
-        p.setFont(self._font(9.5))
-        p.setPen(QColor(theme['faint']))
-        p.drawText(
-            QRectF(t2.left() + 66.0, t2.top() + 6.0, tile_w - 76.0, 14.0),
-            Qt.AlignVCenter | Qt.AlignRight,
-            f'完成 {turns_done} 轮' if turns_done > 0 else '首轮',
-        )
-        p.setFont(self._font(13.5, bold=True, mono=True))
-        p.setPen(QColor(theme['fg']))
-        p.drawText(QRectF(t2.left() + 10.0, t2.top() + 22.0, tile_w - 20.0, 20.0), Qt.AlignVCenter | Qt.AlignLeft, snap['turn']['reasoning_badge'])
-
-        y += tile_h
+        # 将本轮用量、用时放在同一个面板中，计时估算与实测值分开标明。
+        box = QRectF(pad, y, w-2*pad, METRICS_HEIGHT if timing else 46)
+        self._draw_rounded_box(p, box, 9, tile_fill, tile_border, .8)
+        turn = snap['turn']
+        avg_count = timing.get('average_count', 0)
+        average = f'近 {avg_count or 10} 轮均时'
+        elapsed = timing.get('elapsed_ms', turn['duration_ms'])
+        entries = [
+            ('本轮输入', turn['input_text']), ('本轮输出', turn['output_text']),
+            ('推理输出', turn['reasoning_badge']), ('已完成', str(turn['completed_turns'])+' 轮'),
+            ('本轮用时', short_duration(elapsed)), (average, short_duration(timing.get('average_ms'))),
+            ('模型用时 ≈', short_duration(timing.get('model_ms'))),
+            ('工具用时', short_duration(timing.get('tool_ms')))]
+        if timing:
+            p.setPen(QPen(tile_border, 1))
+            p.drawLine(QPointF(pad+9, box.center().y()), QPointF(w-pad-9, box.center().y()))
+        else:
+            entries = entries[:4]
+        edges = [0, .24, .49, .775, 1]
+        for i, (name, value) in enumerate(entries):
+            col, line = i%4, i//4
+            x = box.left() + box.width()*edges[col]
+            cell_w = box.width()*(edges[col+1]-edges[col])
+            cell_y = y+line*box.height()/2
+            p.setFont(self._font(10))
+            p.setPen(QColor(theme['muted']))
+            p.drawText(QRectF(x, cell_y+5, cell_w, 14), Qt.AlignCenter, name)
+            font = self._font(13 if line else 14, medium=True, mono='轮' not in value)
+            while font.pixelSize()>9 and QFontMetricsF(font).horizontalAdvance(value)>cell_w-5:
+                font.setPixelSize(font.pixelSize()-1)
+            p.setFont(font)
+            p.setPen(QColor(theme['fg']))
+            p.drawText(QRectF(x, cell_y+19, cell_w, 20), Qt.AlignCenter, value)
+        if timing:
+            self._hit_regions.append((QRectF(pad, box.center().y(), box.width(), box.height()/2),
+                                      'time-stats', '均时取近 10 轮有效样本 · 模型用时≈本轮减工具（含网络等待）· 并行工具按重叠时间去重'))
+        y += box.height()
 
         spark = snap['turn']['sparkline']
         if len(spark) >= 2:
@@ -2063,6 +2142,10 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             p.setPen(QColor(theme['fg']))
             p.drawText(QRectF(cx0 + 10.0, strip.top() + 20.0, cw - 14.0, 18.0), Qt.AlignVCenter | Qt.AlignLeft, cval)
 
+        if snap['context_window'] or timing:
+            self._paint_context(p, QRectF(pad, strip.bottom()+10, w-2*pad, CONTEXT_HEIGHT),
+                                snap, theme, tile_fill, tile_border)
+
         # Divider 3
         y = layout.quota_heading - 10
         p.setPen(QPen(_qcolor(theme['border'], max(22, theme['border_alpha'])), 1.0))
@@ -2086,10 +2169,10 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             y += 22.0
         else:
             for i, q in enumerate(quotas):
-                box = QRectF(pad+2, y+4, 31, 31)
-                self._paint_reset_clock(p, box, q.get('time_left_percent'), theme)
+                box = QRectF(pad+2, y+3, 36, 36)
+                self._paint_reset_clock(p, box, q.get('time_left_percent'), q.get('clock_text', '—'), theme)
                 self._hit_regions.append((box, f'clock-{i}', '圆环显示距重置的剩余时间比例，横条显示可用额度'))
-                left = pad + 46
+                left = pad + 48
                 qcolor = quota_color(q['remaining_percent'], theme['dark'])
                 p.setFont(self._font(11))
                 p.setPen(QColor(theme['fg']))

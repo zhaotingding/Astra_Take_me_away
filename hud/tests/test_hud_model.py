@@ -22,6 +22,7 @@ from hud_model import (
     quota_alert_level,
     quota_color,
     reset_percent,
+    reset_clock_text,
     recent_turn_history,
 )
 from telemetry import SessionTelemetry
@@ -75,6 +76,10 @@ class HUDModelTests(unittest.TestCase):
         self.assertIsNone(reset_percent(now+5, 0, now))
         self.assertEqual(reset_percent(now-1, 300, now), 0)
         self.assertEqual(reset_percent(now+310*60, 300, now), 100)
+        self.assertEqual(reset_clock_text(now+141*3600, now), '5d21h')
+        self.assertEqual(reset_clock_text(now+9900, now), '2h45m')
+        self.assertEqual(reset_clock_text(now+125, now), '2m5s')
+        self.assertEqual(reset_clock_text(None, now), '—')
 
     def test_grouped_snapshot_separates_current_turn_from_session_totals(self):
         t = SessionTelemetry(Path('unused'), 's1')

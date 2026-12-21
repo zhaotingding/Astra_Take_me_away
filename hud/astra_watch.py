@@ -81,8 +81,8 @@ def watch_turn(tail, ident):
     samples, expected, settings_efforts = [], [], []
     mismatch = effort_diff = missing_setting = False
     for rid, meta in events:
-        at, model, _, direct = meta[:4]
-        planned, _, effort = _sample_identity('', '', '', at, contexts, settings)
+        at, model, tier, direct = meta[:4]
+        planned, planned_tier, effort = _sample_identity('', '', '', at, contexts, settings)
         if planned:
             expected.append(planned)
         if effort:
@@ -94,7 +94,7 @@ def watch_turn(tail, ident):
         effort_diff |= wrong_effort
         missing_setting |= not (planned and effort)
         tokens = tail.requests.get((ident, rid))
-        samples.append(dict(at=at, model=model, effort=direct or effort, direct=bool(direct),
+        samples.append(dict(at=at, model=model, effort=direct or effort, direct=bool(direct), tier=tier or planned_tier,
                             model_mismatch=wrong_model, effort_mismatch=wrong_effort,
                             reasoning=tokens['reasoning_output_tokens'] if tokens and meta[-1] is True else None))
 

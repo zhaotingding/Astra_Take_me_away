@@ -50,6 +50,7 @@ from skins import (
     write_preferences,
 )
 from telemetry import SessionTelemetry
+from turn_stats import turn_metrics
 from widget_control import WidgetRequests, instance_name
 from transparent import (
     DEFAULT_BG,
@@ -721,6 +722,9 @@ class RuntimeEngine:
             self.performance = self.tail.performance()
             self.recent = self.tail.recent_average()
             if isinstance(self.tail, SessionTelemetry):
+                self.performance['timing'] = turn_metrics(self.tail)
+                self.performance['context_window'] = self.tail.window_usage
+                self.performance['compactions'] = len(self.tail.compactions)
                 self.sync_costs(self.tail)
                 # 与计价共享已经取得的日志锁。仅在记录或轮次变动时重新核对。
                 key = (self.tail.price_epoch, self.tail.price_revision, self.tail.turn, self.tail.read_warning)
@@ -749,7 +753,8 @@ class RuntimeEngine:
         browser = self.round_browser
         if self.cost_scope == 'turn' and browser.request_turn != tail.turn:
             browser.close_requests()
-        key = (tail.price_epoch, tail.price_revision, tail.turn, state, browser.request_turn)
+        key = (tail.price_epoch, tail.price_revision, tail.turn, state, browser.request_turn,
+               (tail.rate_limits or {}).get('plan_type'))
         if key != self.cost_key:
             self.cost = estimate(tail, state, request_turn=browser.request_turn)
             self.cost_key = key
