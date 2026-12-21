@@ -13,6 +13,22 @@ from widget import Widget
 
 
 class CaptureRecoveryTests(unittest.TestCase):
+    def test_background_title_only_frame_cannot_activate_or_change_route(self):
+        w = self.widget()
+        w.accept_frames = Widget.accept_frames.__get__(w)
+        w._confirm_background_target = Mock()
+        w._route_frame = Mock()
+        w.desktop_colors = Mock()
+        w.desktop_colors.is_uncovered.return_value = True
+        w._ui_hide = Mock()
+        frame = dict(is_codex=True, hwnd=99, pid=123, lightweight=True,
+                     x=0, y=0, width=1200, height=900, document_title='Existing')
+        data = dict(targets=1, frames=[frame], foreground_pid=4, foreground_hwnd=42)
+        w.accept_frames(data)
+        w._confirm_background_target.assert_called_once_with([frame], data)
+        w._route_frame.assert_not_called()
+        w._ui_hide.assert_called_once()
+
     def widget(self):
         w=Widget.__new__(Widget);w.q=queue.Queue();w.closed=False;w.capture=None
         w.capture_stop=Mock();w.capture_stop.is_set.return_value=False

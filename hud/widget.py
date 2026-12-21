@@ -415,7 +415,8 @@ class RuntimeEngine:
             process = None
             try:
                 process = subprocess.Popen(
-                    ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(ROOT / 'capture-visible.ps1')],
+                    ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(ROOT / 'capture-visible.ps1'),
+                     '-OwnerPid', str(os.getpid())],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     encoding='utf-8',
@@ -529,7 +530,7 @@ class RuntimeEngine:
                     allowed.add(int(self.native_handle))
                 if hasattr(self.desktop_colors, 'is_uncovered') and self.desktop_colors.is_uncovered(pts, allowed):
                     active = [candidate]
-        if len(active) != 1:
+        if len(active) != 1 or active[0].get('lightweight'):
             self.drag_end()
             self.app_active = False
             self._confirm_background_target(frames, data)
