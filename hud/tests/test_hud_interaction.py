@@ -12,7 +12,7 @@ from skins import read_preferences
 
 if importlib.util.find_spec('PySide6'):
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
-    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtGui import QMouseEvent, QImage, QPainter
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
     from shiboken6 import isValid
@@ -100,6 +100,26 @@ class HUDInteractionTests(unittest.TestCase):
                 self.mouse(QEvent.MouseMove, self.hit(action))
                 self.assertEqual(w._hover_target, action)
                 self.assertFalse(w.grab().isNull())
+
+    def test_model_lamp_distinguishes_match_conflict_and_no_data(self):
+        w = self.w
+        for skin in ('obsidian', 'frosted'):
+            w.set_skin(skin)
+            theme = w._active_theme()
+            def bulb(state):
+                bitmap = QImage(24, 24, QImage.Format_ARGB32)
+                bitmap.fill(Qt.transparent)
+                painter = QPainter(bitmap)
+                try:
+                    w._paint_match_lamp(painter, QPointF(12, 12), state, theme)
+                finally:
+                    painter.end()
+                return bitmap.pixelColor(12, 9)
+            green, red = bulb('aligned'), bulb('mismatch')
+            self.assertGreater(green.green(), green.red())
+            self.assertGreater(red.red(), red.green())
+            for state in ('waiting', 'empty', 'partial'):
+                self.assertEqual(bulb(state).alpha(), 0)
 
     def test_context_opens_inline_without_overlapping_costs(self):
         w = self.w

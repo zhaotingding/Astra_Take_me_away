@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 from routing import needs_chat_selection
 from transparent import mix
-from round_history import effort_name, request_layout, round_layout, speed_name
+from round_history import RoundCell, effort_name, request_layout, round_layout, speed_name
 
 
 VIEW_MODES = {
@@ -24,7 +24,7 @@ DETAIL_WIDTH = 348
 SPEED_HEIGHT = 59
 TREND_HEIGHT = 108
 QUOTA_ROW_HEIGHT = 47
-METRICS_HEIGHT = 89
+METRICS_HEIGHT = 46
 CONTEXT_HEIGHT = 65
 CONTEXT_EXTRA = 49
 
@@ -493,8 +493,14 @@ def build_hud_snapshot(
     else:
         pill_secondary = dict(text=status_label, tone=status_tone, action=None)
 
+    # 汇总与主面板共用同一份读数，不能把缓存和推理再次加到总量。
+    amounts = dict(cost) if cost and not loading else dict(turn='—', session='—', currency='USD', note='')
+    amounts['usage_summary'] = {
+        'turn': f'本轮输入 {compact_tokens(turn_input)}  ·  本轮输出 {compact_tokens(turn_output)}  ·  推理输出 {reasoning_badge}',
+        'session': f'总计 {compact_tokens(sess_total)}  ·  总输入 {compact_tokens(sess_input)}  ·  总输出 {compact_tokens(sess_output)}',
+    }
     return dict(
-        cost=cost if cost and not loading else dict(turn='—', session='—', currency='USD', note=''),
+        cost=amounts,
         context_window=perf.get('context_window') if not loading else None,
         compactions=perf.get('compactions', 0) if not loading else 0,
         header=dict(
@@ -595,6 +601,12 @@ def cost_detail_layout(cost, scope, width, measure, browser=None):
         if selected and 'request_count' in selected:
             link, round_height = request_layout(selected, browser, width, measure, top=round_height)
             round_cells += link
+    # 仅在两个费用汇总页展示对应的用量，避免把本轮用量混入历史明细。
+    summary = cost.get('usage_summary', {}).get(scope)
+    if summary and not (scope == 'session' and browser and browser.opened):
+        height = max(20, measure(summary, width-8)+5)
+        round_cells += (RoundCell(0, round_height, width, height, summary, 'fg', ''),)
+        round_height += height + 2
     if not entries or all(entry['tokens'] is None for entry in entries):
         notes.append('等待用量记录')
     else:
@@ -652,7 +664,7 @@ def detail_layout(quota_count, has_feedback, has_sparkline, *, model_height=14, 
     # Heading, speed, metric tiles, optional history, and spacing to the divider.
     session_divider = header_bottom + 10 + 23 + SPEED_HEIGHT + metrics_height + (TREND_HEIGHT if has_sparkline else 0) + 11
     context_height = CONTEXT_HEIGHT + 8 + (CONTEXT_EXTRA if context_open else 0) if has_context else 0
-    quota_heading = session_divider + 10 + 20 + 44 + 10 + context_height + 10
+    quota_heading = session_divider + context_height + 10
     cost_heading = quota_heading + 22 + (QUOTA_ROW_HEIGHT * quota_count if quota_count else 22)
     detail_top = cost_heading + 19 + amount_height + 2
     basis_top = detail_top + breakdown_height

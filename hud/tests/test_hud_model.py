@@ -15,6 +15,7 @@ from hud_model import (
     build_hud_snapshot,
     clean_model_name,
     compact_tokens,
+    cost_detail_layout,
     cycle_view_mode,
     format_duration_ms,
     format_reset_countdown,
@@ -135,6 +136,12 @@ class HUDModelTests(unittest.TestCase):
         self.assertEqual(snapshot['session']['output_text'], '42.0K')
         self.assertEqual(snapshot['session']['cached_text'], '1.00M')
         self.assertEqual(snapshot['session']['cache_hit_text'], '79.6%')
+        def summary(scope):
+            sheet = cost_detail_layout(snapshot['cost'], scope, 312, lambda text, space: 14)
+            return [cell.text for cell in sheet.round_cells]
+        self.assertEqual(summary(None), [])
+        self.assertEqual(summary('turn'), ['本轮输入 12.0K  ·  本轮输出 4.2K  ·  推理输出 1.8K (43%)'])
+        self.assertEqual(summary('session'), ['总计 1.30M  ·  总输入 1.26M  ·  总输出 42.0K'])
 
         # Group 3: Account quotas with reset countdown & alert levels
         self.assertEqual(snapshot['quotas'][0]['alert_level'], 'warn')

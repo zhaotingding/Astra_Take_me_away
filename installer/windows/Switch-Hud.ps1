@@ -14,7 +14,7 @@ if ($Mode -eq 'Enable') {
         if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $item) -PathType Leaf)) {throw "Missing $item"}
     }
     $cfg.plugin_root = $addon
-    $cfg.version = '0.20.0+astra.8'
+    $cfg.version = '0.20.0+astra.9'
 } else {
     $cfg.plugin_root = $prior.plugin_root
     $cfg.version = $prior.version
