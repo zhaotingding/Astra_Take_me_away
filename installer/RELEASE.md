@@ -16,7 +16,7 @@ conda run --no-capture-output -n codex-usage-astra python hud/widget.py --backen
 
 ### 可选的本地防误推
 
-[pre-push](../tools/hooks/pre-push) 供协作者自行安装。不会自动启用，仅在希望启用检查的工作副本中执行。钩子检查目标引用，拦截 `main`（忽略大小写）、`feature/release-1.0.0` 及本地记录的 `origin/HEAD`。混合推送包含受保护目标时整次拒绝。它只作用于安装它的本地仓库，不能代替 GitHub 保护。
+[pre-push](../tools/hooks/pre-push) 供协作者自行安装，默认关闭。启用后会拦截推往 `main`（忽略大小写）及本地记录的 `origin/HEAD` 的操作。混合推送包含受保护目标时整次拒绝。钩子只作用于安装它的本地仓库。
 
 需要时在仓库根目录的 Windows PowerShell 中运行。已有钩子或自定义路径时先人工核对，禁止覆盖。
 
