@@ -1,0 +1,94 @@
+"""在隔离的窗口和数据目录验证指纹入口、重连、最小化和快捷方式。"""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from astra_watch import TARGET
+from hud_qt import QtHUDWindow
+from telemetry import SessionTelemetry
+from widget_control import SHOW_PANEL, WidgetRequests
+
+
+class PanelTests(unittest.TestCase):
+    def setUp(self):
+        self.app = QApplication.instance() or QApplication([])
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        self.win = QtHUDWindow(thread='local', home=root/'home', data=root/'data', start_services=False)
+        self.addCleanup(self.win.meter.db.close)
+        self.addCleanup(self.dispose)
+        self.win.app_active = True
+        self.win.loading = False
+        self.win.view_mode = 'expanded'
+        self.win.show_overlay()
+        self.win._morph_anim.setCurrentTime(self.win._morph_anim.duration())
+        self.app.processEvents()
+
+    def dispose(self):
+        self.win.close()
+        self.win.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def click_region(self, name):
+        self.win.draw()
+        self.win.repaint()
+        rect = next(r for r, key, _ in self.win._hit_regions if key == name)
+        at = (rect.center() * self.win.render_scale).toPoint()
+        QTest.mouseClick(self.win, Qt.LeftButton, pos=at)
+        self.app.processEvents()
+
+    def test_integrated_button_and_reconnect(self):
+        t = SessionTelemetry(Path('unused'), 'local')
+        t.consume(dict(type='event_msg', payload=dict(type='task_started', turn_id='t')))
+        t.consume(dict(type='turn_context', payload=dict(model=TARGET, effort='max', turn_id='t')))
+        t.consume(dict(type='token_usage_record', payload=dict(model=TARGET, response_id='a',
+                       turn_id='t', usage=dict(input_tokens=10, output_tokens=2))))
+        self.win.accept_tail(t)
+        self.click_region('model-watch')
+        panel = self.win._watch_dialog
+        self.assertTrue(panel.isVisible())
+        self.assertEqual(panel.table.topLevelItemCount(), 1)
+        self.win.loading = True
+        panel.refresh()
+        self.assertEqual(panel.table.topLevelItemCount(), 0)
+        self.win.loading = False
+        panel.refresh()
+        self.assertEqual(panel.table.topLevelItemCount(), 1)
+        QTest.mouseClick(panel.close_btn, Qt.LeftButton)
+        with patch('astra_panel.Detection') as run:
+            self.click_region('model-probe')
+            self.assertEqual(panel.stack.currentIndex(), 1)
+            QTest.mouseClick(panel.score_btn, Qt.LeftButton)
+            self.assertEqual(panel.result_title.text(), '未开始')
+            run.assert_not_called()
+
+    def test_shortcut_reuses_window_without_changing_chat(self):
+        with patch('widget_control.runtime_dir', return_value=self.win.meter.data):
+            requests = WidgetRequests(self.win.meter.home)
+        requests.folder.mkdir(parents=True)
+        request = requests.folder/'test.request'
+        request.write_text(SHOW_PANEL, encoding='ascii')
+        requests.receive(self.fail, self.win.show_centered_panel)
+        self.app.processEvents()
+        self.assertEqual(len(list(requests.folder.glob('*.ack'))), 1)
+        panel = self.win._watch_dialog
+        panel.showMinimized()
+        self.app.processEvents()
+        self.win.show_centered_panel()
+        self.app.processEvents()
+        self.assertIs(self.win._watch_dialog, panel)
+        self.assertFalse(panel.isMinimized())
+        self.win._ui_hide()
+        self.assertTrue(panel.isVisible())
+        self.assertEqual(self.win.thread, 'local')
+        self.assertEqual(panel.stack.currentIndex(), 0)
+        self.assertIsNone(panel.task)
