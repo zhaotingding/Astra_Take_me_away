@@ -1,0 +1,147 @@
+"""自动抽检只使用模拟会话和模拟请求，不触发真实 CLI。"""
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from auto_probe import AutoProbe, DesktopTurns, Turn
+
+
+class AutoProbeTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        (self.home / 'sessions').mkdir()
+        (self.home / 'auth.json').touch()
+        self.db = sqlite3.connect(self.home / 'state_5.sqlite')
+        self.addCleanup(self.db.close)
+        self.db.execute("""create table threads(
+            id, rollout_path, created_at, updated_at, originator, thread_source, archived,
+            agent_role, attached_thread_parent_id)""")
+        mock = patch('auto_probe.Detection')
+        self.detect = mock.start()
+        self.addCleanup(mock.stop)
+        self.auto = AutoProbe(self.home, self.home)
+        self.addCleanup(self.auto.close)
+        self.now = int(time.time()) - 3
+
+    def create(self, origin='Codex Desktop', source='user', age=1):
+        thread = str(uuid4())
+        path = self.home / 'sessions' / f'rollout-{thread}.jsonl'
+        path.write_text(json.dumps(dict(type='session_meta', payload=dict(id=thread))) + '\n')
+        self.db.execute('insert into threads values(?,?,?,?,?,?,0,null,null)',
+                        (thread, str(path), self.now-age, self.now, origin, source))
+        self.db.commit()
+        return thread, path
+
+    def append(self, path, trigger='composer', age=0, turn=None):
+        ident = turn or str(uuid4())
+        record = dict(type='event_msg',
+                      timestamp=datetime.fromtimestamp(self.now-age, timezone.utc).isoformat(),
+                      payload=dict(type='task_started', turn_id=ident,
+                                   turn_attribution=dict(turn_trigger=trigger, parent_turn_id=None)))
+        with path.open('a') as stream:
+            stream.write(json.dumps(record) + '\n')
+        return ident
+
+    def test_reader_excludes_retries_agents_cli_and_history(self):
+        _, old = self.create(age=500)
+        self.append(old, age=200)
+        old_turn = self.append(old)
+        _, new = self.create()
+        self.append(new, 'resume_interrupted_task')
+        first = self.append(new)
+        self.append(new, 'capacity_retry_automatic')
+        second = self.append(new)
+        self.append(self.create('codex_exec')[1])
+        self.append(self.create(source='agent_created_thread')[1])
+        reader = DesktopTurns(self.home, self.now - 10)
+        events = reader.scan()
+        self.assertEqual({t.turn: t.first for t in events}, {first: True, second: False, old_turn: False})
+        self.assertEqual(reader.scan(), [])
+        third = self.append(new)
+        self.assertEqual([(t.turn, t.first) for t in reader.scan()], [(third, False)])
+
+    def test_restart_does_not_replay_old_rounds(self):
+        self.auto.tick()
+        self.assertIsNone(self.auto.future)
+        self.auto.configure(True, True)
+        self.append(self.create()[1])
+        restored = AutoProbe(self.home, self.home)
+        self.addCleanup(restored.close)
+        self.assertTrue(restored.new and restored.random)
+        self.assertEqual(restored.source.scan(), [])
+        self.detect.assert_not_called()
+
+    def test_random_ten_percent_once_per_turn_even_after_a_miss(self):
+        self.auto.configure(False, True)
+        events = [Turn('thread', str(i), time.time()+1, i == 0) for i in range(10)]
+        with patch('auto_probe.secrets.randbelow', side_effect=range(10)) as draw:
+            self.auto.consider(events + events)
+        self.assertEqual([call.args for call in draw.call_args_list], [(10,)] * 10)
+        self.assertEqual([p.source.turn for p in self.auto.queue], ['0'])
+
+    def test_new_only_and_mixed_never_double_charge(self):
+        self.auto.configure(True, False)
+        at = time.time() + 1
+        self.auto.consider([Turn('a', '1', at, True), Turn('a', '2', at, False)])
+        self.assertEqual(len(self.auto.queue), 1)
+        self.auto.configure(True, True)
+        with patch('auto_probe.secrets.randbelow', return_value=0) as draw:
+            self.auto.consider([Turn('b', '3', at, True), Turn('b', '4', at, False)])
+        draw.assert_called_once_with(10)
+        self.assertEqual([p.reason for p in self.auto.queue], ['新对话', '新对话', '随机 10%'])
+        self.auto.configure(False, True)
+        self.assertEqual([p.source.turn for p in self.auto.queue], ['4'])
+        self.auto.configure(False, False)
+        self.assertFalse(self.auto.queue)
+
+    def test_single_dispatch_in_background_and_correct_attribution(self):
+        with patch('auto_probe.time.time', return_value=self.now-10):
+            self.auto.configure(True, True)
+        thread, path = self.create()
+        turn = self.append(path)
+        self.append(path, turn=turn)
+        self.auto.tick()
+        self.auto.future.result(timeout=3)
+        self.auto.tick(manual_busy=True)
+        self.detect.assert_not_called()
+        self.auto.tick()
+        self.detect.assert_called_once_with(count=1)
+        task = self.detect.return_value
+        task.proc.poll.return_value = 0
+        task.read.return_value = {'ranked': [('gpt-6.3-astra', None)]}
+        self.auto.tick()
+        self.assertEqual(self.auto.lookup(thread, turn).status, 'gpt-6.3-astra')
+        self.assertIsNone(self.auto.lookup('another', turn))
+        self.assertEqual(self.detect.call_count, 1)
+        task.close.assert_called_once()
+
+    def test_account_change_aborts_and_resets(self):
+        self.auto.configure(True, False)
+        self.auto.consider([Turn('a', '1', time.time()+1, True)])
+        self.auto.tick()
+        (self.home/'auth.json').write_text('{}')
+        self.auto.tick()
+        self.detect.return_value.close.assert_called_once()
+        self.assertFalse(self.auto.new or self.auto.random or self.auto.history)
+        self.assertIsNone(self.auto.running)
+
+    def test_failure_not_retried_on_reread(self):
+        self.auto.configure(True, False)
+        event = Turn('a', '1', time.time()+1, True)
+        self.detect.side_effect = FileNotFoundError()
+        self.auto.consider([event])
+        self.auto.tick()
+        self.auto.consider([event])
+        self.auto.tick()
+        self.assertEqual(self.auto.lookup('a', '1').status, '启动失败')
+        self.detect.assert_called_once_with(count=1)

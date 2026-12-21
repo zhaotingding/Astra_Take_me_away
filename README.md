@@ -2,7 +2,7 @@
 
 在原有 Windows Token 测速浮窗内保留「模型指纹」入口。逐轮核对、取样题、Dubias 抽测和手动计分共用同一个浮窗进程。界面操作见[使用说明](使用说明.md)。
 
-仓库记录已部署的 `0.20.0+astra.4`。工作树和正在运行的安装副本分开。编辑、测试和切换 Git 分支不会改变当前浮窗。仓库没有自动接收作者更新的流程。
+当前分支的 `0.20.0+astra.5` 在指纹面板内增加了默认关闭的自动抽检选项。工作树和正在运行的安装副本分开。编辑、测试和切换 Git 分支不会改变当前浮窗。仓库没有自动接收作者更新的流程。
 
 ## 从哪里开始
 
@@ -11,6 +11,7 @@
 | 测速、对话绑定和用量 | [widget.py](hud/widget.py)、[telemetry.py](hud/telemetry.py) |
 | 浮窗入口和独立详情 | [hud_qt.py](hud/hud_qt.py)、[astra_panel.py](hud/astra_panel.py)、[open_fingerprint.pyw](hud/open_fingerprint.pyw) |
 | 档位核对和改路提示 | [astra_watch.py](hud/astra_watch.py) |
+| 新对话和每轮 10% 抽检 | [auto_probe.py](hud/auto_probe.py) |
 | 数字取样和本地计分 | [dubias_local.py](hud/dubias_local.py)、[Codex 适配补丁](dubias/lmfpd-codex.patch) |
 | 原插件源码及测试 | [hud](hud/)、[hud/tests](hud/tests/) |
 | 已安装版本的切换脚本 | [installer/windows](installer/windows/) |

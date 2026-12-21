@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 from composer import composer_inks
 from astra_watch import visible_watch
 from dubias_local import TurnRanking
+from auto_probe import AutoProbe
 from hud_model import DETAIL_WIDTH, VIEW_MODES, cost_buttons, cost_detail_layout, cycle_view_mode, detail_layout, hud_dimensions
 from native_window import apply_acrylic, configure_hwnd, show_hwnd_noactivate
 from pixel import GLYPHS, digit_cells
@@ -339,6 +340,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         self._tooltip = _TooltipBubble()
         self._watch_dialog = None
         self._turn_rank = TurnRanking()
+        self.auto_probe = AutoProbe(self.meter.home, self.meter.data)
         self._acrylic_key = None
         self._toast_text = ''
         self._toast_until = 0.0
@@ -597,6 +599,9 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         g = self.geometry()
         self.tick_update(f'{g.width()}x{g.height()}+{g.x()}+{g.y()}')
         self._turn_rank.poll(self.thread, visible_watch(self))
+        if not self.closed and not self._demo_mode:
+            manual = self._watch_dialog and self._watch_dialog.task
+            self.auto_probe.tick(manual_busy=bool(manual and not manual.manual))
 
     def _show_toast(self, text, seconds=1.6):
         self._toast_text = text
@@ -1234,6 +1239,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             self._morph_to_state('pill')
 
     def reset_account(self):
+        self.auto_probe.reset_login()
         self._turn_rank.close()
         self._turn_rank.results.clear()
         if self._watch_dialog:
@@ -1253,6 +1259,9 @@ class QtHUDWindow(QWidget, RuntimeEngine):
 
     def build_status_payload(self, geometry_str=''):
         value = super().build_status_payload(geometry_str)
+        auto = self.auto_probe
+        value['auto_probe'] = dict(mode=auto.mode, running=bool(auto.task), queued=len(auto.queue),
+                                   completed=len(auto.history), error=auto.error)
         # 标记窗口的实际可见性，避免把“已设为展开”误当成“可见”。
         for name, surface in (('hud', self), ('model_panel', self._watch_dialog)):
             if not surface or not surface.isVisible() or surface.isMinimized():
@@ -1803,6 +1812,10 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.setPen(QColor(theme['muted']))
         ranked = self._turn_rank.current(self.thread, monitor)
         info = '单样本 · ' + ranked.split('、')[0] if ranked else monitor['caption']
+        auto = self.auto_probe
+        if auto.new or auto.random:
+            item = auto.lookup(self.thread, monitor['turn'])
+            info = '独立抽检 · ' + item.status if item else f"自动 · {auto.mode}  /  {monitor['count']} 条"
         caption = QFontMetricsF(p.font()).elidedText(info, Qt.ElideRight, bar.width()-112)
         p.drawText(bar.adjusted(10, 21, -100, -3), Qt.AlignLeft | Qt.AlignVCenter, caption)
         p.setPen(QColor(theme['accent']))
@@ -2190,6 +2203,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         ):
             t.stop()
         self._tooltip.close()
+        self.auto_probe.close()
         self._turn_rank.close()
         if self._watch_dialog:
             self._watch_dialog.shutdown()

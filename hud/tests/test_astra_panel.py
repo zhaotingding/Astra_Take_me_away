@@ -92,3 +92,25 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(self.win.thread, 'local')
         self.assertEqual(panel.stack.currentIndex(), 0)
         self.assertIsNone(panel.task)
+
+    def test_auto_tab_is_opt_in_and_independent_of_manual_probe(self):
+        win = self.win
+        (win.meter.home/'auth.json').parent.mkdir(parents=True, exist_ok=True)
+        (win.meter.home/'auth.json').touch()
+        win.auto_probe.reset_login()
+        self.click_region('model-watch')
+        panel = win._watch_dialog
+        with patch('auto_probe.Detection') as auto, patch('astra_panel.Detection') as manual:
+            QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
+            self.assertEqual(panel.stack.currentIndex(), 2)
+            self.assertEqual(win.auto_probe.mode, '关闭')
+            for toggle, mode in zip(panel.toggles, ('新对话', '首轮 + 10%')):
+                QTest.mouseClick(toggle, Qt.LeftButton)
+                self.assertEqual(win.auto_probe.mode, mode)
+            QTest.mouseClick(panel.toggles[0], Qt.LeftButton)
+            self.assertEqual(win.auto_probe.mode, '随机 10%')
+            QTest.mouseClick(panel.all_off, Qt.LeftButton)
+            self.assertFalse(any(btn.isChecked() for btn in panel.toggles))
+            self.assertFalse(win.auto_probe.new or win.auto_probe.random)
+            auto.assert_not_called()
+            manual.assert_not_called()

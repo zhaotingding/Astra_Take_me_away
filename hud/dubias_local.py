@@ -80,7 +80,7 @@ def read_result(raw, code):
 
 
 class Detection:
-    def __init__(self, samples=None):
+    def __init__(self, samples=None, *, count=3):
         self.manual = samples is not None
         self.start = time.monotonic()
         self.temp = tempfile.TemporaryDirectory(prefix='astra-numbers-')
@@ -95,7 +95,7 @@ class Detection:
             else:
                 # 每个挑战单独发给已登录的本机 Codex。禁止额外重试、分词探测和自动更新。
                 command.extend(['--codex-cli-path', str(native_codex()), '--model', TARGET,
-                                '--effort', EFFORT, '--count', '3', '--repeat', '1',
+                                '--effort', EFFORT, '--count', str(count), '--repeat', '1',
                                 '--parallel', '1', '--retries', '0', '--timeout', '180'])
             # 只传 Windows 启动与网络环境，不传 API 密钥、工作目录或当前对话标识。
             allowed = {'SYSTEMROOT', 'WINDIR', 'PATH', 'PATHEXT', 'COMSPEC', 'USERPROFILE',

@@ -82,12 +82,14 @@ class ModelPanel(QDialog):
         body.addLayout(horizontal(label('模型指纹', 'title'), self.identity, None, minimize, self.close_btn))
         self.live_tab = button('逐轮核对', lambda: self.select(0), 'tab')
         self.probe_tab = button('Dubias 数字指纹', lambda: self.select(1), 'tab')
-        for tab in (self.live_tab, self.probe_tab):
+        self.auto_tab = button('自动抽检', lambda: self.select(2), 'tab')
+        for tab in (self.live_tab, self.probe_tab, self.auto_tab):
             tab.setCheckable(True)
-        body.addLayout(horizontal(self.live_tab, self.probe_tab))
+        body.addLayout(horizontal(self.live_tab, self.probe_tab, self.auto_tab))
         self.stack = QStackedWidget()
         self.stack.addWidget(self.live_page())
         self.stack.addWidget(self.probe_page())
+        self.stack.addWidget(self.auto_page())
         scroll = QScrollArea()
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidgetResizable(True)
@@ -118,7 +120,7 @@ class ModelPanel(QDialog):
         fields.setVerticalSpacing(6)
         fields.setColumnStretch(1, 1)
         self.fields = []
-        for i, text in enumerate(('本轮设置', '用量模型', '模型改路', '服务端指纹', '数字指纹')):
+        for i, text in enumerate(('本轮设置', '用量模型', '模型改路', '服务端指纹', '本轮取样', '独立抽检')):
             fields.addWidget(label(text, 'sub'), i, 0)
             cell = label('', 'field', True)
             cell.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -165,8 +167,8 @@ class ModelPanel(QDialog):
         self.stack.setCurrentIndex(index)
         self.live_tab.setChecked(index == 0)
         self.probe_tab.setChecked(index == 1)
-        if index == 0:
-            self.refresh()
+        self.auto_tab.setChecked(index == 2)
+        self.refresh()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and event.position().y() < 52 and self.windowHandle():
@@ -214,6 +216,7 @@ class ModelPanel(QDialog):
         if not self.isVisible():
             return
         self.apply_theme()
+        self.refresh_auto()
         if self.stack.currentIndex() != 0:
             return
         host = self.host
@@ -249,7 +252,9 @@ class ModelPanel(QDialog):
                 self.turn.blockSignals(False)
                 self.choices_key = key
             selected = self.turn.currentData()
-            stamp = (key, selected, tail.price_revision, current['state'], len(host._turn_rank.results))
+            probe = host.auto_probe.lookup(host.thread, selected or tail.turn)
+            stamp = (key, selected, tail.price_revision, current['state'], len(host._turn_rank.results),
+                     probe.status if probe else None)
             if self.rendered == stamp:
                 return
             data = watch_turn(tail, selected) if selected else current
@@ -263,9 +268,12 @@ class ModelPanel(QDialog):
         self.title.setText(data['title'])
         self.title.setStyleSheet('color:' + self.palette_data[data['tone']])
         rank = self.host._turn_rank.current(self.host.thread, data)
+        probe = self.host.auto_probe.lookup(self.host.thread, data['turn'])
+        self.fields[5].setToolTip(probe.detail if probe else '独立请求只作参考，不代表当前回答。')
         values = (f"{data['settings']}  ·  {data['setting_effort']}" if data['effort'] else '等待读取',
                   data['models'] or '未记录', '；'.join(data['routes']) or ('未见改路事件' if data['turn'] else '待核对'),
-                  ' / '.join(data['fingerprints']) or '日志未提供', rank or '本轮未取样')
+                  ' / '.join(data['fingerprints']) or '日志未提供', rank or '本轮未取样',
+                  f'{probe.reason} · {probe.status}' if probe else '暂无记录')
         for cell, text in zip(self.fields, values):
             cell.setText(text)
         self.message.setText(data['message'])
@@ -379,6 +387,99 @@ class ModelPanel(QDialog):
         self.hide()
         self.deleteLater()
 
+    def auto_page(self):
+        box, line = page()
+        self.auto_mode = label('', 'section')
+        self.all_off = button('全部关闭', lambda: self.set_auto(False, False))
+        line.addLayout(horizontal(self.auto_mode, None, self.all_off))
+        line.addWidget(label('无论原对话选什么模型，每次命中都会单独请求 1 次 Astra 6.3 Max，'
+                             '消耗账号额度。不发送聊天正文，单样本只给排名。', 'note', True))
+        card = QFrame()
+        card.setObjectName('card')
+        grid = QGridLayout(card)
+        grid.setContentsMargins(13, 12, 13, 12)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(0, 1)
+        self.toggles = []
+        for i, (title, desc) in enumerate((
+                ('新对话抽检', '每个新对话的首轮抽检一次。'),
+                ('随机抽检 · 10%', '每轮独立抽签，工具调用和重试不另算。'))):
+            toggle = button('已关闭', self.save_auto, 'toggle')
+            toggle.setCheckable(True)
+            toggle.setAccessibleName(title)
+            toggle.setToolTip('单击切换，开启后每次命中会额外使用 1 次 Astra Max 请求。')
+            toggle.setFixedSize(86, 32)
+            self.toggles.append(toggle)
+            grid.addWidget(label(title, 'section'), i*2, 0)
+            grid.addWidget(label(desc, 'sub', True), i*2+1, 0)
+            grid.addWidget(toggle, i*2, 1, 2, 1)
+        line.addWidget(card)
+        self.auto_hint = label('', 'note', True)
+        line.addWidget(self.auto_hint)
+        self.stop_auto = button('停止本次', self.cancel_auto)
+        self.stop_auto.setToolTip('停止当前抽检，保留开关。已发请求仍可能消耗额度。')
+        line.addLayout(horizontal(label('自动抽检记录', 'section'), None, self.stop_auto))
+        self.auto_table = QTreeWidget()
+        self.auto_table.setRootIsDecorated(False)
+        self.auto_table.setHeaderLabels(['触发时间', '对话', '触发方式', '单样本首选 / 状态'])
+        self.auto_table.setColumnWidth(0, 78)
+        self.auto_table.setColumnWidth(1, 116)
+        self.auto_table.setColumnWidth(2, 85)
+        self.auto_table.setMinimumHeight(112)
+        line.addWidget(self.auto_table, 1)
+        self.auto_status = label('', 'sub', True)
+        line.addWidget(self.auto_status)
+        line.addWidget(label('仅跟踪开启后桌面端新发送的用户轮次。关闭面板后仍按设置运行，'
+                             '退出浮窗后停止。独立抽检不代表原对话的后台模型。', 'sub', True))
+        self.last_rows = None
+        return box
+
+    def save_auto(self):
+        self.set_auto(*(t.isChecked() for t in self.toggles))
+
+    def set_auto(self, new, random):
+        self.host.auto_probe.configure(new, random)
+        self.refresh_auto()
+        self.host.draw()
+
+    def cancel_auto(self):
+        self.host.auto_probe.cancel()
+        self.refresh_auto()
+
+    def refresh_auto(self):
+        auto = self.host.auto_probe
+        enabled = auto.new or auto.random
+        self.auto_tab.setText('自动抽检 · ' + ('开' if enabled else '关'))
+        if self.stack.currentIndex() != 2:
+            return
+        self.auto_mode.setText('当前模式  ·  ' + auto.mode)
+        self.all_off.setEnabled(enabled)
+        for toggle, checked in zip(self.toggles, (auto.new, auto.random)):
+            toggle.setChecked(checked)
+            toggle.setText('✓ 已开启' if checked else '点击开启')
+            toggle.setDisabled(self.host._demo_mode)
+        hint = '两项可同时开启。首轮只抽一次，后续每轮有 10% 的概率抽检。'
+        if auto.random and not auto.new:
+            hint = '包括新对话首轮，每轮命中概率均为 10%。每轮最多一次。'
+        elif auto.new and not auto.random:
+            hint = '只抽新对话首轮。重开旧对话、切换窗口不会触发。'
+        self.auto_hint.setText('演示模式不启动自动抽检。' if self.host._demo_mode else auto.error or hint)
+        self.stop_auto.setEnabled(bool(auto.running))
+        items = ([auto.running] if auto.running else []) + list(auto.history)
+        names = {s['id']: s.get('name') for s in self.host.sessions} if items else {}
+        rows = [(r.source.at, names.get(r.source.thread) or r.source.thread[-8:],
+                 r.reason, r.status, r.detail) for r in items]
+        self.auto_status.setText(f'本次运行最近 {len(auto.history)} 条  ·  {len(auto.queue)} 条等待中'
+                                 if items or auto.queue else '暂无记录。开启后从下一轮开始，不补抽历史。')
+        if self.last_rows != rows:
+            self.auto_table.clear()
+            for at, name, reason, status, detail in rows:
+                item = QTreeWidgetItem([clock_text(at), name, reason, status])
+                item.setToolTip(1, name)
+                item.setToolTip(3, detail)
+                self.auto_table.addTopLevelItem(item)
+            self.last_rows = rows
+
     def probe_page(self):
         box, line = page()
         line.addWidget(label('独立抽测  ·  GPT-6.3 Astra Max', 'section'))
@@ -409,7 +510,7 @@ class ModelPanel(QDialog):
         self.clear_btn = button('清空', self.clear_samples)
         line.addLayout(horizontal(self.score_btn, self.clear_btn, None, label('三组才显示置信度', 'sub')))
         self.result_title = label('尚未检测', 'section')
-        self.result_msg = label('数字样本与参考库中的候选比较。普通对话不会自动触发抽测。', 'note', True)
+        self.result_msg = label('手动抽测和本地计分的结果显示在这里。自动抽检有单独的记录。', 'note', True)
         line.addWidget(self.result_title)
         line.addWidget(self.result_msg)
         self.bars = []
@@ -467,6 +568,8 @@ class ModelPanel(QDialog):
             QPushButton {{font-weight:550;}}
             QPushButton#tab {{color:{muted}; background:{surface}; padding:7px 10px;}}
             QPushButton#tab:checked {{background:{tile}; color:{accent}; border-color:{accent};}}
+            QPushButton#toggle {{background:{surface}; color:{accent};}}
+            QPushButton#toggle:checked {{background:{accent}; color:{ink}; border-color:{accent};}}
             QPushButton#close {{background:transparent; color:{muted}; font-size:20px; padding:0; border:0;}}
             QPushButton#close:hover {{background:{tile}; color:{fg};}}
             QPushButton#primary {{background:{accent}; color:{ink}; border-color:{accent}; font-weight:700; height:23px;}}
