@@ -121,6 +121,35 @@ class HUDInteractionTests(unittest.TestCase):
             for state in ('waiting', 'empty', 'partial'):
                 self.assertEqual(bulb(state).alpha(), 0)
 
+    def test_hover_over_ranked_segments_on_both_sides_of_expansion(self):
+        w = self.w
+        snap = w.hud_snapshot()
+        snap['context_window'] = dict(used=8100, limit=10000, free=1900, percent=81)
+        counts = dict(system=700, tools=1000, other=300, messages=100, exchange=6000)
+        snap['context_mix'] = dict(counts=counts, overflow=False)
+        with patch.object(w, 'hud_snapshot', return_value=snap):
+            self.expand()
+            for expanded in (False, True):
+                self.assertEqual(w.context_open, expanded)
+                for key, name, value in (('exchange','工具交互',6000), ('tools','系统工具',1000),
+                                         ('system','系统提示',700), ('rest','其余 2 项合计',400),
+                                         ('free','剩余空间',1900)):
+                    self.mouse(QEvent.MouseMove, self.hit('context-bar-'+key))
+                    self.assertTrue(w._tooltip.isVisible())
+                    tip = w._tooltip._text
+                    self.assertIn(name, tip)
+                    self.assertIn(f'{value:,} Token', tip)
+                    self.assertIn(f'{value/100:.2f}%', tip)
+                if expanded:
+                    self.mouse(QEvent.MouseMove, self.hit('context-part-messages'))
+                    self.assertIn('100 Token', w._tooltip._text)
+                    self.assertIn('1.00%', w._tooltip._text)
+                point = self.hit('context-bar-exchange')
+                self.mouse(QEvent.MouseButtonPress, point)
+                self.mouse(QEvent.MouseButtonRelease, point)
+                w.repaint()
+            self.assertFalse(w.context_open)
+
     def test_context_opens_inline_without_overlapping_costs(self):
         w = self.w
         snap = w.hud_snapshot()
@@ -144,6 +173,28 @@ class HUDInteractionTests(unittest.TestCase):
                 if expanded:
                     self.assertLess(rects['context-part-tools'].top(), rects['context-part-free'].top())
                     self.assertTrue(rects['context-window'].contains(rects['context-part-free']))
+
+    def test_hover_updates_without_moving_when_token_counts_change(self):
+        w = self.w
+        snap = w.hud_snapshot()
+        snap['context_window'] = dict(used=8000, limit=10000, free=2000, percent=80)
+        counts = dict(messages=6000, system=2000)
+        snap['context_mix'] = dict(counts=counts, overflow=False)
+        with patch.object(w, 'hud_snapshot', return_value=snap):
+            self.expand()
+            self.mouse(QEvent.MouseMove, self.hit('context-bar-messages'))
+            self.assertIn('6,000 Token', w._tooltip._text)
+            counts.update(messages=5500, system=2500)
+            w.repaint()
+            with patch.object(w.desktop_colors, 'foreground', return_value=w.host['hwnd']):
+                w._update_appearance()
+                self.assertIn('5,500 Token', w._tooltip._text)
+                self.assertIn('55.00%', w._tooltip._text)
+                counts.update(messages=1400, system=6600)
+                w.repaint()
+                w._update_appearance()
+                self.assertIn('系统提示', w._tooltip._text)
+                self.assertIn('66.00%', w._tooltip._text)
 
     def test_amount_click_toggles_and_switches_scopes_and_survives_a_live_refresh(self):
         w = self.w

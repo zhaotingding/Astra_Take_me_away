@@ -48,7 +48,7 @@ from dubias_local import TurnRanking
 from auto_probe import AutoProbe
 from hud_model import QUOTA_ROW_HEIGHT, SPEED_HEIGHT, TREND_HEIGHT, compact_tokens, format_duration_ms, quota_color
 from hud_model import CONTEXT_HEIGHT, CONTEXT_EXTRA, METRICS_HEIGHT, short_duration, speed_label
-from hud_model import CONTEXT_ROW, context_rows
+from hud_model import CONTEXT_ROW, TOP_COLORS, context_rows, context_segments, context_tooltip
 from hud_model import DETAIL_WIDTH, VIEW_MODES, cost_buttons, cost_detail_layout, cycle_view_mode, detail_layout, hud_dimensions
 from native_window import apply_acrylic, configure_hwnd, show_hwnd_noactivate
 from pixel import GLYPHS, digit_cells
@@ -842,6 +842,10 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             inside = self._pointer_inside()
             fg_ok = self._demo_mode or (not self.host) or (self.desktop_colors.foreground() in allowed)
             self._set_hover(inside and fg_ok)
+            # Token 数与色段边界会在指针静止时发生变化。
+            if (inside and fg_ok and self._press_pos is None and not self._menu_open
+                    and self._hover_target and self._hover_target.startswith('context-')):
+                self._update_pointer_target(self._logical_pos(self.mapFromGlobal(QCursor.pos())))
             if self.skin == 'transparent' and not self.composer_strip and time.monotonic() - self.color_sample_at >= 1.0:
                 self.color_sample_at = time.monotonic()
                 origin = self.screen().geometry().topLeft()
@@ -1086,9 +1090,11 @@ class QtHUDWindow(QWidget, RuntimeEngine):
                 self.drag_end()
             return
 
-        lpos = self._logical_pos(event.position())
+        self._update_pointer_target(self._logical_pos(event.position()))
+
+    def _update_pointer_target(self, lpos):
         action, tip, rect = self._hit_test(lpos)
-        if action != self._hover_target:
+        if action != self._hover_target or tip != self._hover_tooltip:
             self._hover_target = action
             self._hover_tooltip = tip
             if action and action.startswith('resize-'):
@@ -1106,6 +1112,9 @@ class QtHUDWindow(QWidget, RuntimeEngine):
                     round(rect.center().x() * self.render_scale),
                     round(rect.top() * self.render_scale),
                 )
+                if action.startswith('context-bar-'):
+                    # 各段复用卡片上方的固定位置，不遮住色条和窗口总量。
+                    center = QPoint(self.geometry().width()//2, round((rect.top()-23)*self.render_scale))
                 self._tooltip.show_tip(tip, self.mapToGlobal(center), self._active_theme())
             else:
                 self._tooltip.hide()
@@ -1215,7 +1224,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         self.setCursor(Qt.ArrowCursor)
 
     def _trigger_action(self, action):
-        if action == 'context-window' or action.startswith('context-part-'):
+        if action.startswith('context-'):
             self.context_open = not self.context_open
             self.draw()
         elif action in ('model-watch', 'model-probe'):
@@ -1783,7 +1792,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
     def _paint_context(self, p, box, snap, theme, fill, border):
         ctx = snap['context_window']
         expanded = self.context_open and bool(ctx)
-        rows = context_rows(snap)
+        rows = context_rows(snap, theme['dark'])
         mix = snap.get('context_mix')
         extra = CONTEXT_EXTRA + len(rows)*CONTEXT_ROW if expanded else 0
         card = box.adjusted(0, 0, 0, extra)
@@ -1804,23 +1813,35 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             p.setPen(QColor(theme['fg']))
             amount = f"{compact_tokens(ctx['used'])} / {compact_tokens(ctx['limit'])}"
             p.drawText(QRectF(x+123, y+5, width-123, 17), Qt.AlignRight | Qt.AlignVCenter, amount)
-            self._draw_rounded_box(p, QRectF(x, y+28, width, 6), 3, QColor(theme['dim']))
-            if rows and not mix['overflow']:
-                # 分段宽度严格使用完整窗口作分母，不放大很小的分类。
-                p.save()
-                mask = QPainterPath()
-                mask.addRoundedRect(QRectF(x, y+28, width*min(1,pct/100), 6), 3, 3)
-                p.setClipPath(mask, Qt.IntersectClip)
-                cursor = x
-                for key, _, tint, _, count in rows:
-                    if key == 'free':
-                        continue
-                    size = count * width / ctx['limit']
-                    p.fillRect(QRectF(cursor, y+28, size, 6), QColor(tint))
-                    cursor += size
-                p.restore()
-            elif pct > 0:
-                self._draw_rounded_box(p, QRectF(x, y+28, width*min(1,pct/100), 6), 3, QColor(color))
+            # 同一组累计边界同时用于绘制、鼠标命中和明细高亮，不放大小项。
+            segments = context_segments(rows, ctx, bool(mix and mix['overflow']), color, theme['dim'])
+            p.save()
+            mask = QPainterPath()
+            mask.addRoundedRect(QRectF(x, y+26, width, 10), 5, 5)
+            p.setClipPath(mask, Qt.IntersectClip)
+            cursor = x
+            total = 0
+            for key, name, tint, count in segments:
+                total += count
+                stop = x + width*min(total, ctx['limit']) / ctx['limit']
+                if stop <= cursor:
+                    continue
+                action = 'context-bar-'+key
+                area = QRectF(cursor, y+23, stop-cursor, 16)
+                tip = context_tooltip(key, name, count, ctx['limit'])
+                self._hit_regions.append((area, action, tip))
+                active = self._hover_target in (action, 'context-part-'+key)
+                if key == 'rest':
+                    active |= any(self._hover_target == 'context-part-'+r[0] for r in rows[len(TOP_COLORS):-1])
+                bar = QRectF(cursor, y+26, stop-cursor, 10)
+                p.fillRect(bar, QColor(tint))
+                if active:
+                    p.fillRect(bar, _qcolor('#ffffff', 43))
+                    p.setPen(QPen(QColor(theme['fg']), 1.2))
+                    p.setBrush(Qt.NoBrush)
+                    p.drawRect(bar.adjusted(.6, .6, -.6, -.6))
+                cursor = stop
+            p.restore()
             p.setFont(self._font(10))
             p.setPen(QColor(theme['muted']))
             text = f"剩余 {compact_tokens(ctx['free'])}  ·  压缩记录 {snap['compactions']} 次"
@@ -1834,19 +1855,20 @@ class QtHUDWindow(QWidget, RuntimeEngine):
                 p.setFont(self._font(10, medium=True))
                 p.setPen(QColor(theme['muted']))
                 if rows:
-                    note = '分项估算超出快照 · 未叠加' if mix['overflow'] else '本地估算 · o200k_base'
+                    note = '分项估算超出快照 · 未叠加' if mix['overflow'] else '本地估算 · 前 3 项分色'
                     p.drawText(QRectF(x,y+65,width-120,17), Qt.AlignVCenter, note)
                     p.drawText(QRectF(x+width-130,y+65,66,17), Qt.AlignVCenter | Qt.AlignRight, 'Token')
                     p.drawText(QRectF(x+width-62,y+65,62,17), Qt.AlignVCenter | Qt.AlignRight, '占窗口')
                 else:
                     p.drawText(QRectF(x,y+65,width,17), Qt.AlignVCenter, '分项不可用 · 缺少可识别内容或本地词表')
                 pos = y+84
-                for key, title, tint, tip, value in rows:
+                for idx, (key, title, tint, tip, value) in enumerate(rows):
                     region = QRectF(x-4, pos, width+8, CONTEXT_ROW)
                     action = 'context-part-'+key
-                    self._hit_regions.append((region, action, f'{title} · {value:,} Token · {tip}'))
-                    if self._hover_target == action:
-                        self._draw_rounded_box(p, region, 4, _qcolor(theme['accent'], 24))
+                    self._hit_regions.append((region, action, context_tooltip(key, title, value, ctx['limit']) + ' · ' + tip))
+                    group = 'rest' if idx >= len(TOP_COLORS) and key != 'free' else key
+                    if self._hover_target in (action, 'context-bar-'+group):
+                        self._draw_rounded_box(p, region, 4, _qcolor(tint, 46))
                     self._draw_rounded_box(p, QRectF(x, pos+5, 8, 8), 2, QColor(tint))
                     p.setFont(self._font(11))
                     p.setPen(QColor(theme['fg']))

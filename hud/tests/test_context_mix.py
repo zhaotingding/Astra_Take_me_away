@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from context_mix import count_item, local_encoder
-from hud_model import context_rows
+from hud_model import context_rows, context_segments, context_tooltip
 from telemetry import SessionTelemetry
 from test_telemetry import obj, amount, raw
 
@@ -26,6 +26,36 @@ def snapshot(seconds, size=1000):
 
 
 class ContextMixTests(unittest.TestCase):
+    def test_rank_colors_follow_quantity_and_small_categories_survive(self):
+        counts = dict(tools=30, rules=40, system=10, messages=20, other=50)
+        ctx = dict(used=150, limit=1000, free=850)
+        snap = dict(context_window=ctx, context_mix=dict(counts=counts, overflow=False))
+        for dark in (True, False):
+            rows = context_rows(snap, dark)
+            self.assertEqual([r[0] for r in rows], ['other','rules','tools','messages','system','free'])
+            self.assertEqual(len({r[2] for r in rows}), 5)
+            self.assertEqual(rows[3][2], rows[4][2])
+            segments = context_segments(rows, ctx, False, 'used', 'free')
+            self.assertEqual([(r[0], r[3]) for r in segments],
+                             [('other',50), ('rules',40), ('tools',30), ('rest',30), ('free',850)])
+            self.assertEqual(sum(r[3] for r in segments), ctx['limit'])
+            self.assertIn('2 项', segments[3][1])
+        first_color = context_rows(snap)[0][2]
+        counts.update(other=10, system=50)
+        self.assertEqual(context_rows(snap)[0][0], 'system')
+        self.assertEqual(context_rows(snap)[0][2], first_color)
+
+    def test_context_bar_fallback_and_tied_ranks(self):
+        ctx = dict(used=60, limit=100, free=40)
+        mix = dict(counts=dict(tools=30, messages=30), overflow=False)
+        rows = context_rows(dict(context_window=ctx, context_mix=mix))
+        self.assertEqual([x[0] for x in context_segments(rows, ctx, False, 'u', 'f')],
+                         ['messages', 'tools', 'free'])
+        for parts, overflow in (([], False), (rows, True)):
+            self.assertEqual(context_segments(parts, ctx, overflow, 'u', 'f'),
+                             [('used','已使用','u',60), ('free','剩余空间','f',40)])
+        self.assertIn('<0.01%', context_tooltip('rules', '规则', 1, 828400))
+
     def test_each_fragment_is_classified_by_its_recorded_kind(self):
         self.assertIsNotNone(local_encoder())
         tags = ['model.base_instructions', 'host_skills.instructions', 'agents_md.instructions',
