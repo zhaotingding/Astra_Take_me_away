@@ -204,6 +204,28 @@ class HUDInteractionTests(unittest.TestCase):
                 self.assertNotIn('hidden-model', ''.join(texts))
                 self.assertNotIn('hidden-chat', ''.join(texts))
 
+    def test_pulse_avoids_remeasuring_expanded_card_and_preserves_hits(self):
+        w = self.w
+        self.expand()
+        w._toast_text = ''
+        with patch.object(w, '_cost_detail', wraps=w._cost_detail) as measure:
+            w.draw()
+            w.grab()
+            w.grab()
+            self.assertEqual(measure.call_count, 1)
+        w.repaint()  # flush the full update scheduled by draw before requesting a small region
+        regions = list(w._hit_regions)
+        with patch.object(w, '_paint_expanded', wraps=w._paint_expanded) as paint, \
+                patch.object(w, '_draw_status_dot', wraps=w._draw_status_dot) as dot:
+            w.repaint(w._pulse_rect())
+            dot.assert_called_once()
+            paint.assert_not_called()
+        self.assertEqual(w._hit_regions, regions)
+        w._ui_hide()
+        self.assertFalse(w._appear_timer.isActive())
+        w.show_overlay()
+        self.assertTrue(w._appear_timer.isActive())
+
     def test_model_lamp_distinguishes_match_conflict_and_no_data(self):
         w = self.w
         for skin in ('obsidian', 'frosted'):
@@ -310,7 +332,7 @@ class HUDInteractionTests(unittest.TestCase):
         height = w.logical_height
         rects = {action: rect for rect, action, _ in w._hit_regions}
         self.assertLess(rects['anttrail'].bottom(), rects['cost-session'].top())
-        with patch('hud_qt.QDesktopServices.openUrl', return_value=True) as browser:
+        with patch('qt_dialogs.QDesktopServices.openUrl', return_value=True) as browser:
             for dismiss in (True, False):
                 point = self.hit('anttrail')
                 self.mouse(QEvent.MouseButtonPress, point)

@@ -290,6 +290,10 @@ def recent_turn_history(tail, limit=10):
     completed_fn = getattr(tail, 'completed_performance', None)
     if not isinstance(turns, dict) or not callable(completed_fn):
         return [], 0
+    revision = getattr(tail, 'recent_revision', None)
+    cached = getattr(tail, 'trend_cache', None)
+    if revision is not None and cached and cached[:2] == (revision, limit):
+        return [point.copy() for point in cached[2]], cached[3]
     completed = [
         (ident, row)
         for ident, row in turns.items()
@@ -318,6 +322,8 @@ def recent_turn_history(tail, limit=10):
                 valid=valid,
             )
         )
+    if revision is not None:
+        tail.trend_cache = (revision, limit, tuple(point.copy() for point in points), total_completed)
     return points, total_completed
 
 
@@ -698,38 +704,70 @@ def cost_detail_layout(cost, scope, width, measure, browser=None):
                       round_cells, round_height)
 
 
-@dataclass(frozen=True)
-class DetailLayout:
-    header_bottom: int
-    session_divider: int
-    quota_heading: int
-    cost_heading: int
-    detail_top: int
-    basis_top: int
-    note_top: int
-    feedback_top: int
+@dataclass(frozen=True, slots=True)
+class Section:
+    top: int
     height: int
+
+    @property
+    def bottom(self):
+        return self.top + self.height
+
+
+@dataclass(frozen=True, slots=True)
+class DetailLayout:
+    toolbar: Section
+    fingerprint: Section
+    turn_heading: Section
+    speed: Section
+    timing: Section
+    trend: Section
+    context: Section
+    quota_title: Section
+    quotas: Section
+    cost_title: Section
+    amounts: Section
+    detail: Section
+    basis: Section
+    note: Section
+    feedback: Section
+    height: int
+
+    @property
+    def header_bottom(self):
+        return self.fingerprint.bottom + 8
+
+    @property
+    def detail_top(self):
+        return self.detail.top
+
+    @property
+    def basis_top(self):
+        return self.basis.top
 
 
 def detail_layout(quota_count, has_feedback, has_sparkline, *,
                   amount_height=18, note_height=0, breakdown_height=0, context_open=False, has_context=False,
                   metrics_height=METRICS_HEIGHT, context_rows=0):
-    # One toolbar row and the fingerprint card. Chat names never change the height.
-    header_bottom = 12 + 22 + 8 + 45 + 8
-    # Heading, speed, metric tiles, optional history, and spacing to the divider.
-    session_divider = header_bottom + 10 + 23 + SPEED_HEIGHT + metrics_height + (TREND_HEIGHT if has_sparkline else 0) + 11
+    """One vertical flow for measurement, drawing, and click targets."""
+    toolbar = Section(12, 22)
+    fingerprint = Section(toolbar.bottom + 8, 45)
+    turn_heading = Section(fingerprint.bottom + 18, 23)
+    speed = Section(turn_heading.bottom, SPEED_HEIGHT)
+    timing = Section(speed.bottom, metrics_height)
+    trend = Section(timing.bottom + (9 if has_sparkline else 0), TREND_HEIGHT-9 if has_sparkline else 0)
     extra = CONTEXT_EXTRA + context_rows * CONTEXT_ROW if context_open else 0
-    context_height = CONTEXT_HEIGHT + 8 + extra if has_context else 0
-    quota_heading = session_divider + context_height + 10
-    cost_heading = quota_heading + 22 + (QUOTA_ROW_HEIGHT * quota_count if quota_count else 22)
-    detail_top = cost_heading + 19 + amount_height + 2
-    basis_top = detail_top + breakdown_height
-    note_top = basis_top + (14 if breakdown_height else 0)
-    content_bottom = note_top + note_height
-    feedback_top = content_bottom + 6
-    height = (feedback_top + 28 if has_feedback else content_bottom) + 14
-    return DetailLayout(header_bottom, session_divider, quota_heading, cost_heading,
-                        detail_top, basis_top, note_top, feedback_top, height)
+    context = Section(trend.bottom + 11, CONTEXT_HEIGHT + extra if has_context else 0)
+    quota_title = Section(context.bottom + (8 if has_context else 0) + 10, 22)
+    quotas = Section(quota_title.bottom, QUOTA_ROW_HEIGHT * quota_count if quota_count else 22)
+    cost_title = Section(quotas.bottom, 19)
+    amounts = Section(cost_title.bottom, amount_height)
+    detail = Section(amounts.bottom + 2, breakdown_height)
+    basis = Section(detail.bottom, 14 if breakdown_height else 0)
+    note = Section(basis.bottom, note_height)
+    feedback = Section(note.bottom + (6 if has_feedback else 0), 28 if has_feedback else 0)
+    return DetailLayout(toolbar, fingerprint, turn_heading, speed, timing, trend, context, quota_title,
+                        quotas, cost_title, amounts, detail, basis, note, feedback, feedback.bottom+14)
 
 
 def hud_dimensions(display_state, quota_count, has_feedback, has_sparkline=False):

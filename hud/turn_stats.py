@@ -83,12 +83,17 @@ class TurnClock:
 def turn_metrics(tail):
     row = tail.turns.get(tail.turn)
     timing = row['clock'].values(row, time.time()) if row else {}
-    recent = nlargest(10, (r for r in tail.turns.values() if r['complete']),
-                      key=lambda r: (r['end'] or r['start'] or 0, r['start'] or 0))
-    durations = [r['duration_ms'] for r in recent
-                 if not r['failed'] and not r['completion_conflict'] and r['duration_ms']]
-    timing['average_ms'] = round(sum(durations)/len(durations)) if durations else None
-    timing['average_count'] = len(durations)
+    revision = getattr(tail, 'recent_revision', None)
+    cached = getattr(tail, 'duration_cache', None)
+    if revision is None or not cached or cached[0] != revision:
+        recent = nlargest(10, (r for r in tail.turns.values() if r['complete']),
+                          key=lambda r: (r['end'] or r['start'] or 0, r['start'] or 0))
+        durations = [r['duration_ms'] for r in recent
+                     if not r['failed'] and not r['completion_conflict'] and r['duration_ms']]
+        cached = (revision, round(sum(durations)/len(durations)) if durations else None, len(durations))
+        if revision is not None:
+            tail.duration_cache = cached
+    timing['average_ms'], timing['average_count'] = cached[1:]
     return timing
 
 

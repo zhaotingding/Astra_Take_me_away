@@ -1,0 +1,1079 @@
+"""Qt drawing routines. Geometry and text measurements come from the view model."""
+from __future__ import annotations
+
+from functools import lru_cache
+import math
+import re
+import time
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QRadialGradient,
+)
+
+from composer import composer_inks
+from astra_watch import fingerprint_card
+from auto_probe import probe_time
+from hud_model import QUOTA_ROW_HEIGHT, compact_tokens, format_duration_ms, quota_color
+from hud_model import short_duration, speed_label
+from hud_model import CONTEXT_ROW, TOP_COLORS, context_rows, context_segments, context_tooltip
+from hud_model import HUD_NAME, cost_buttons
+from pixel import GLYPHS, digit_cells
+from skins import SKINS
+import release
+
+WRAPPED_TEXT = Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWrapAnywhere
+
+
+def _qcolor(hex_str, alpha=255):
+    c = QColor(hex_str)
+    c.setAlpha(max(0, min(255, int(alpha))))
+    return c
+
+
+class HUDPainting:
+    # --- Rendering helpers ---
+    def _tone_color(self, theme, tone):
+        return theme.get(
+            {
+                'live': 'live',
+                'ok': 'ok',
+                'info': 'accent',
+                'warn': 'warn',
+                'danger': 'danger',
+                'muted': 'muted',
+            }.get(tone, 'muted'),
+            theme['muted'],
+        )
+
+    @staticmethod
+    @lru_cache(maxsize=64)
+    def _font(size, bold=False, mono=False, medium=False):
+        family = 'Consolas' if mono else 'Microsoft YaHei UI'
+        f = QFont(family)
+        f.setPixelSize(max(7, int(round(size))))
+        if bold:
+            f.setWeight(QFont.Bold)
+        elif medium:
+            f.setWeight(QFont.DemiBold)
+        return f
+
+    def _draw_status_dot(self, p: QPainter, cx: float, cy: float, color_hex: str, pulse: bool):
+        base = QColor(color_hex)
+        if pulse:
+            wave = 0.5 + 0.5 * math.sin(self._pulse_phase)
+            halo_r = 5.5 + 3.2 * wave
+            halo_a = int(115 * (1.0 - 0.55 * wave))
+            grad = QRadialGradient(QPointF(cx, cy), halo_r)
+            c0 = QColor(base)
+            c0.setAlpha(halo_a)
+            c1 = QColor(base)
+            c1.setAlpha(0)
+            grad.setColorAt(0.0, c0)
+            grad.setColorAt(1.0, c1)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(grad))
+            p.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
+        p.setPen(Qt.NoPen)
+        p.setBrush(base)
+        p.drawEllipse(QPointF(cx, cy), 3.6, 3.6)
+
+    def _draw_rounded_box(self, p: QPainter, rect: QRectF, radius: float, fill: QColor | None, border: QColor | None = None, border_width: float = 1.0):
+        """Draw a rounded rectangle safely without leaking painter pen/brush state."""
+        p.save()
+        path = QPainterPath()
+        path.addRoundedRect(rect, radius, radius)
+        if fill is not None:
+            p.fillPath(path, fill)
+        if border is not None:
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(border, border_width))
+            p.drawPath(path)
+        p.restore()
+
+    def _draw_pixel_number(self, p: QPainter, x: float, y: float, text: str, step: float, color_hex: str):
+        p.save()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color_hex))
+        cur_x = x
+        for ch in str(text).upper():
+            glyph = GLYPHS.get(ch, GLYPHS['-'])
+            for r, bits in enumerate(glyph):
+                for c, bit in enumerate(bits):
+                    if bit == '1':
+                        p.drawRoundedRect(
+                            QRectF(cur_x + c * step, y + r * step, step - 0.4, step - 0.4), 0.7, 0.7
+                        )
+            cur_x += (len(glyph[0]) + 1) * step
+        p.restore()
+        return cur_x
+
+    def _draw_icon(self, p: QPainter, kind: str, rect: QRectF, color: QColor, active=False):
+        cx, cy = rect.center().x(), rect.center().y()
+        p.save()
+        pen = QPen(color, 1.45, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        if kind == 'theme':
+            r = 5.0
+            p.drawEllipse(QPointF(cx, cy), r, r)
+            half = QPainterPath()
+            half.moveTo(cx, cy - r)
+            half.arcTo(QRectF(cx - r, cy - r, r * 2, r * 2), 90, 180)
+            half.closeSubpath()
+            p.fillPath(half, color)
+        elif kind == 'view':
+            # Pin / card-dock icon
+            box = QRectF(cx - 5.2, cy - 4.4, 10.4, 8.8)
+            p.drawRoundedRect(box, 2.0, 2.0)
+            if active:
+                p.fillRect(QRectF(cx - 3.2, cy - 2.4, 6.4, 4.8), color)
+            else:
+                p.drawLine(QPointF(cx - 2.6, cy + 1.2), QPointF(cx + 2.6, cy + 1.2))
+        elif kind == 'pin':
+            # Padlock: closed when locked (active), open when unlocked
+            body = QRectF(cx - 4.4, cy - 0.6, 8.8, 6.0)
+            p.drawRoundedRect(body, 1.6, 1.6)
+            shackle = QPainterPath()
+            if active:
+                shackle.moveTo(cx - 2.7, cy - 0.6)
+                shackle.lineTo(cx - 2.7, cy - 3.0)
+                shackle.arcTo(QRectF(cx - 2.7, cy - 5.6, 5.4, 5.2), 180, -180)
+                shackle.lineTo(cx + 2.7, cy - 0.6)
+            else:
+                shackle.moveTo(cx - 2.7, cy - 0.6)
+                shackle.lineTo(cx - 2.7, cy - 3.2)
+                shackle.arcTo(QRectF(cx - 2.7, cy - 5.8, 5.4, 5.2), 180, -145)
+            p.drawPath(shackle)
+        elif kind == 'chat':
+            # Clean conversation lines icon
+            p.drawLine(QPointF(cx - 4.8, cy - 3.2), QPointF(cx + 4.8, cy - 3.2))
+            p.drawLine(QPointF(cx - 4.8, cy), QPointF(cx + 3.2, cy))
+            p.drawLine(QPointF(cx - 4.8, cy + 3.2), QPointF(cx + 1.6, cy + 3.2))
+        elif kind == 'collapse':
+            p.drawLine(QPointF(cx - 4, cy - 2), QPointF(cx, cy + 2))
+            p.drawLine(QPointF(cx, cy + 2), QPointF(cx + 4, cy - 2))
+        elif kind == 'close':
+            d = 3.6
+            p.drawLine(QPointF(cx - d, cy - d), QPointF(cx + d, cy + d))
+            p.drawLine(QPointF(cx + d, cy - d), QPointF(cx - d, cy + d))
+        p.restore()
+
+    def _draw_card_shell(self, p: QPainter, w: float, h: float, radius: float, theme: dict):
+        rect = QRectF(0.6, 0.6, w - 1.2, h - 1.2)
+        path = QPainterPath()
+        path.addRoundedRect(rect, radius, radius)
+
+        # Translucent frosted glass base with subtle top-to-bottom depth gradient
+        top_c = _qcolor(theme['surface'], theme['surface_alpha'])
+        bot_c = _qcolor(theme['bg'], min(252, theme['surface_alpha'] + 14))
+        grad = QLinearGradient(0, 0, 0, h)
+        grad.setColorAt(0.0, top_c)
+        grad.setColorAt(1.0, bot_c)
+        p.fillPath(path, QBrush(grad))
+
+        # Subtle upper specular sheen (gives authentic glass depth)
+        sheen = QLinearGradient(0, 0, 0, min(56.0, h * 0.45))
+        sheen.setColorAt(0.0, _qcolor(theme['inner_glow'], theme['inner_glow_alpha']))
+        sheen.setColorAt(1.0, _qcolor(theme['inner_glow'], 0))
+        p.fillPath(path, QBrush(sheen))
+
+        # Crisp 1px glass edge border
+        p.setPen(QPen(_qcolor(theme['border'], theme['border_alpha']), 1.0))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(path)
+
+    def _draw_toolbar(self, p: QPainter, w: float, y: float, theme: dict, show_all=True):
+        pinned_open = self.view_mode == 'expanded'
+        items = [
+            ('theme', f'切换主题（当前：{SKINS.get(self.skin, self.skin)}）', False),
+            ('view', '取消固定，回到自动胶囊' if pinned_open else '固定完整面板常驻', pinned_open),
+            ('pin', '位置已锁定（点击解锁拖拽）' if self.pin else '位置已解锁（拖动空白处移动）', self.pin),
+            ('chat', '切换或跟随对话', not self.follow),
+            ('collapse', '收起详情面板', False) if self.view_mode in ('auto', 'floating')
+            else ('close', '暂停显示浮窗', False),
+        ]
+        if not show_all:
+            items = items[-2:]
+        btn_size = 22.0
+        gap = 3.0
+        right = w - 12.0
+        start_x = right - len(items) * btn_size - (len(items) - 1) * gap
+        for idx, (action, tip, is_active) in enumerate(items):
+            bx = start_x + idx * (btn_size + gap)
+            rect = QRectF(bx, y, btn_size, btn_size)
+            self._hit_regions.append((rect, action, tip))
+            hovered = self._hover_target == action
+            if hovered:
+                bg = _qcolor(theme['danger'], 55) if action == 'close' else _qcolor(theme['hover_bg'], theme['hover_alpha'] + 16)
+                p.setPen(Qt.NoPen)
+                p.setBrush(bg)
+                p.drawRoundedRect(rect, 6.0, 6.0)
+            elif is_active and action in ('view', 'chat'):
+                p.setPen(Qt.NoPen)
+                p.setBrush(_qcolor(theme['accent'], 34))
+                p.drawRoundedRect(rect, 6.0, 6.0)
+            if hovered and action == 'close':
+                icon_col = QColor(theme['danger'])
+            elif is_active and action in ('view', 'chat'):
+                icon_col = QColor(theme['accent'])
+            elif hovered:
+                icon_col = QColor(theme['fg'])
+            else:
+                icon_col = _qcolor(theme['muted'], 225 if self.hover else 155)
+            self._draw_icon(p, action, rect, icon_col, active=is_active)
+        return start_x
+
+    def _draw_resize_grips(self, p: QPainter, w: float, h: float, theme: dict):
+        if self.composer_strip:
+            return
+        size = 15.0
+        inset = 7.0
+        corners = [('se', QRectF(w - inset - size, h - inset - size, size, size))]
+        if self.hover:
+            corners.append(('nw', QRectF(inset, inset, size, size)))
+        for corner, rect in corners:
+            tag = 'resize-' + corner
+            self._hit_regions.append((rect, tag, '拖动等比缩放（也可 Ctrl+滚轮）'))
+            hovered = self._hover_target == tag
+            alpha = 215 if hovered else (120 if self.hover else 58)
+            p.save()
+            pen = QPen(_qcolor(theme['accent'] if hovered else theme['muted'], alpha), 1.35, Qt.SolidLine, Qt.RoundCap)
+            p.setPen(pen)
+            if corner == 'se':
+                p.drawLine(QPointF(rect.right() - 7.5, rect.bottom() - 2.0), QPointF(rect.right() - 2.0, rect.bottom() - 7.5))
+                p.drawLine(QPointF(rect.right() - 3.5, rect.bottom() - 2.0), QPointF(rect.right() - 2.0, rect.bottom() - 3.5))
+            else:
+                p.drawLine(QPointF(rect.left() + 7.5, rect.top() + 2.0), QPointF(rect.left() + 2.0, rect.top() + 7.5))
+                p.drawLine(QPointF(rect.left() + 3.5, rect.top() + 2.0), QPointF(rect.left() + 2.0, rect.top() + 3.5))
+            p.restore()
+
+    def _draw_feedback_banner(self, p: QPainter, w: float, y: float, snap: dict, theme: dict):
+        fb = snap['feedback']
+        if not fb['visible']:
+            return
+        tone = {'error': 'danger', 'timeout': 'warn', 'warning': 'warn'}.get(fb['level'], 'accent')
+        accent = theme[tone]
+        rect = QRectF(16.0, y, w - 32.0, 28.0)
+        action = fb['action'] or 'retry'
+        self._hit_regions.append((rect, action, f"点击立即{fb['action_label'] or '重试'}"))
+        hovered = self._hover_target == action
+
+        self._draw_rounded_box(
+            p, rect, 8.0, _qcolor(accent, 44 if hovered else 28), _qcolor(accent, 135 if hovered else 90), 1.0
+        )
+
+        # Action button pill on right
+        btn_label = fb['action_label'] or '重读'
+        p.setFont(self._font(10.5, bold=True))
+        bw = QFontMetricsF(p.font()).horizontalAdvance(btn_label) + 14.0
+        brect = QRectF(rect.right() - bw - 5.0, rect.top() + 4.5, bw, 19.0)
+        self._draw_rounded_box(p, brect, 5.5, _qcolor(accent, 230 if hovered else 195))
+        p.setPen(QColor('#0b1120' if tone != 'danger' else '#ffffff'))
+        p.drawText(brect, Qt.AlignCenter, btn_label)
+
+        # Message text on left
+        p.setFont(self._font(10.5))
+        p.setPen(QColor(theme['fg']))
+        msg_rect = QRectF(rect.left() + 10.0, rect.top(), brect.left() - rect.left() - 16.0, rect.height())
+        elided = QFontMetricsF(p.font()).elidedText(fb['message'], Qt.ElideRight, msg_rect.width())
+        p.drawText(msg_rect, Qt.AlignVCenter | Qt.AlignLeft, elided)
+
+    def _paint_composer_strip(self, p, w, h, snap):
+        strip = self.composer_strip
+        speed, total, waiting = snap['composer']
+        if strip.logical_width != strip.wide:
+            total = ''
+        font = QFont('Segoe UI')
+        font.setPixelSize(13)
+        p.setFont(font)
+        metrics = QFontMetricsF(font)
+        speed_x, total_x = strip.text_positions(metrics.horizontalAdvance(speed), metrics.horizontalAdvance(total))
+        primary, secondary = composer_inks(self.composer_background)
+        # The almost transparent fill makes the entire text row clickable.
+        p.fillRect(QRectF(0, 0, w, h), _qcolor(self.composer_background, 1))
+        baseline = h/2 + metrics.capHeight()/2
+        p.setPen(QColor(primary))
+        p.drawText(QPointF(speed_x, baseline), speed)
+        if total:
+            p.setPen(QColor(secondary))
+            p.drawText(QPointF(total_x, baseline), total)
+        if waiting:
+            p.setPen(QColor(secondary))
+            p.drawText(QPointF(strip.dots_x, baseline), self.composer_dots)
+
+    # --- State 1: Pill HUD ---
+    def _paint_pill(self, p: QPainter, w: float, h: float, snap: dict, theme: dict):
+        self._draw_card_shell(p, w, h, h / 2.0, theme)
+        cy = h / 2.0
+
+        # Live pulsing dot
+        dot_color = self._tone_color(theme, snap['header']['status_tone'])
+        self._draw_status_dot(p, 19.0, cy, dot_color, snap['header']['pulse'])
+
+        # Hero speed readout
+        speed = snap['turn']['speed_value']
+        if theme.get('pixel_digits'):
+            step = 2.4 if len(speed) <= 5 else 2.0
+            end_x = self._draw_pixel_number(p, 31.0, cy - 7 * step / 2.0, speed, step, theme['fg'])
+            sx = end_x + 3.0
+        else:
+            p.setFont(self._font(16, bold=True, mono=True))
+            fm = QFontMetricsF(p.font())
+            if speed.startswith('~'):
+                p.setPen(QColor(theme['muted']))
+                p.drawText(QRectF(30.0, 0, 14, h), Qt.AlignVCenter | Qt.AlignLeft, '~')
+                tilde_w = fm.horizontalAdvance('~')
+                p.setPen(QColor(theme['fg']))
+                num = speed[1:]
+                p.drawText(QRectF(30.0 + tilde_w, 0, 82, h), Qt.AlignVCenter | Qt.AlignLeft, num)
+                sx = 30.0 + tilde_w + fm.horizontalAdvance(num) + 3.5
+            else:
+                p.setPen(QColor(theme['fg']))
+                p.drawText(QRectF(30.0, 0, 88, h), Qt.AlignVCenter | Qt.AlignLeft, speed)
+                sx = 30.0 + fm.horizontalAdvance(speed) + 3.5
+
+        p.setFont(self._font(10, mono=True))
+        p.setPen(QColor(theme['muted']))
+        p.drawText(QRectF(sx, 1.5, 36, h), Qt.AlignVCenter | Qt.AlignLeft, 'tok/s')
+        sep_x = max(130.0, sx + 38.0)
+
+        # Hairline vertical separator
+        p.setPen(QPen(_qcolor(theme['border'], max(34, theme['border_alpha'])), 1.0))
+        p.drawLine(QPointF(sep_x, 11.0), QPointF(sep_x, h - 11.0))
+
+        # Smart secondary pill chip
+        sec = snap['pill_secondary']
+        sec_color = (quota_color(sec['pace_gap'], theme['dark']) if 'pace_gap' in sec
+                     else self._tone_color(theme, sec['tone']))
+        chip_rect = QRectF(sep_x + 8.0, 8.0, w - sep_x - 35.0, h - 16.0)
+        if sec.get('action'):
+            self._hit_regions.append((chip_rect, sec['action'], '点击处理异常'))
+            self._draw_rounded_box(p, chip_rect, 7.0, _qcolor(sec_color, 36), _qcolor(sec_color, 110), 1.0)
+        p.setFont(self._font(11, medium=sec['tone'] in ('live', 'warn', 'danger'), mono=False))
+        p.setPen(QColor(sec_color if sec['tone'] != 'muted' else theme['muted']))
+        elided = QFontMetricsF(p.font()).elidedText(sec['text'], Qt.ElideRight, chip_rect.width() - 4.0)
+        p.drawText(chip_rect, Qt.AlignCenter, elided)
+
+        # Subtle expand chevron on right
+        chev_rect = QRectF(w - 26.0, 8.0, 18.0, h - 16.0)
+        self._hit_regions.append((chev_rect, 'expand-pill', '单击展开详情面板'))
+        p.setPen(QPen(_qcolor(theme['muted'], 185), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        cx, cy2 = chev_rect.center().x(), chev_rect.center().y()
+        p.drawLine(QPointF(cx - 3.2, cy2 + 1.5), QPointF(cx, cy2 - 1.8))
+        p.drawLine(QPointF(cx, cy2 - 1.8), QPointF(cx + 3.2, cy2 + 1.5))
+
+    def _paint_brand(self, p, rect, theme):
+        self._hit_regions.append((rect, 'chat-title', '单击切换对话，解锁后可拖动'))
+        p.setFont(self._font(11, bold=True))
+        p.setPen(QColor(theme['accent'] if self._hover_target == 'chat-title' else theme['fg']))
+        p.drawText(rect, Qt.AlignVCenter | Qt.AlignLeft, HUD_NAME)
+
+    # --- State 2: Compact Card ---
+    def _paint_compact(self, p: QPainter, w: float, h: float, snap: dict, theme: dict):
+        self._draw_card_shell(p, w, h, 14.0, theme)
+        # Header
+        dot_color = self._tone_color(theme, snap['header']['status_tone'])
+        self._draw_status_dot(p, 18.0, 22.0, dot_color, snap['header']['pulse'])
+        tb_left = self._draw_toolbar(p, w, 11.0, theme, show_all=True)
+
+        self._paint_brand(p, QRectF(29, 11, tb_left-35, 22), theme)
+
+        # Hero Speed + Status/Duration badge
+        speed = snap['turn']['speed_value']
+        if theme.get('pixel_digits'):
+            step = min(4.2, (w - 130.0) / max(1, digit_cells(speed)))
+            end_x = self._draw_pixel_number(p, 16.0, 42.0, speed, step, theme['fg'])
+            sx = end_x + 4.0
+        else:
+            p.setFont(self._font(28, bold=True, mono=True))
+            fm = QFontMetricsF(p.font())
+            p.setPen(QColor(theme['fg']))
+            p.drawText(QRectF(16.0, 38.0, 150.0, 34.0), Qt.AlignVCenter | Qt.AlignLeft, speed)
+            sx = 16.0 + fm.horizontalAdvance(speed) + 4.0
+        p.setFont(self._font(11.5, mono=True))
+        p.setPen(QColor(theme['muted']))
+        p.drawText(QRectF(sx, 50.0, 46.0, 20.0), Qt.AlignVCenter | Qt.AlignLeft, 'tok/s')
+
+        # Status + duration pill on right
+        dur = snap['turn']['duration_text']
+        badge_txt = f"{snap['header']['status_label']}" + (f' · {dur}' if dur != '—' else '')
+        p.setFont(self._font(10.5, medium=True))
+        bw = QFontMetricsF(p.font()).horizontalAdvance(badge_txt) + 14.0
+        brect = QRectF(w - 16.0 - bw, 46.0, bw, 20.0)
+        self._draw_rounded_box(p, brect, 10.0, _qcolor(dot_color, 34))
+        p.setPen(QColor(dot_color))
+        p.drawText(brect, Qt.AlignCenter, badge_txt)
+
+        # Bottom summary line: completed turns and quota.
+        p.setFont(self._font(11))
+        p.setPen(QColor(theme['muted']))
+        p.drawText(QRectF(16.0, 84.0, 48.0, 20.0), Qt.AlignVCenter | Qt.AlignLeft, '已完成')
+        p.setFont(self._font(11.5, medium=True))
+        p.setPen(QColor(theme['fg']))
+        done = '—' if self.loading else f"{snap['turn']['completed_turns']} 轮"
+        p.drawText(QRectF(62.0, 84.0, 118.0, 20.0), Qt.AlignVCenter | Qt.AlignLeft, done)
+
+        lq = snap['lowest_quota']
+        if lq:
+            qcol = quota_color(lq['pace_gap'], theme['dark'])
+            qtxt = f"{lq['short_label']} {lq['remaining_text']}"
+            urgent = lq['alert_level'] == 'critical'
+            p.setFont(self._font(10.5, medium=urgent, mono=True))
+            qw = QFontMetricsF(p.font()).horizontalAdvance(qtxt) + (12.0 if urgent else 2.0)
+            qrect = QRectF(w - 16.0 - qw, 84.0, qw, 20.0)
+            if urgent:
+                self._draw_rounded_box(p, qrect, 6.0, _qcolor(qcol, 34))
+            p.setPen(QColor(qcol))
+            p.drawText(qrect, Qt.AlignCenter if urgent else (Qt.AlignVCenter | Qt.AlignRight), qtxt)
+
+        if snap['feedback']['visible']:
+            self._draw_feedback_banner(p, w, 112.0, snap, theme)
+        self._draw_resize_grips(p, w, h, theme)
+
+    def _paint_context(self, p, box, snap, theme, fill, border):
+        ctx = snap['context_window']
+        expanded = self.context_open and bool(ctx)
+        rows = context_rows(snap, theme['dark'])
+        mix = snap.get('context_mix')
+        self._draw_rounded_box(p, box, 9, fill, border, .8)
+        p.save()
+        x, y, width = box.x()+10, box.y(), box.width()-20
+        p.setFont(self._font(11, medium=True))
+        p.setPen(QColor(theme['fg']))
+        p.drawText(QRectF(x, y+5, 94, 17), Qt.AlignVCenter, '上下文窗口')
+        if ctx:
+            self._hit_regions.append((box, 'context-window', '点击查看最近一次上下文的构成，按日志的实际窗口上限计算'))
+            pct = ctx['percent']
+            color = theme['danger'] if pct >= 95 else theme['warn'] if pct >= 80 else theme['accent']
+            p.setPen(QColor(color))
+            p.setFont(self._font(12, bold=True, mono=True))
+            p.drawText(QRectF(x+68, y+5, 62, 17), Qt.AlignVCenter, f'{pct:.1f}%')
+            p.setFont(self._font(11, medium=True, mono=True))
+            p.setPen(QColor(theme['fg']))
+            amount = f"{compact_tokens(ctx['used'])} / {compact_tokens(ctx['limit'])}"
+            p.drawText(QRectF(x+123, y+5, width-123, 17), Qt.AlignRight | Qt.AlignVCenter, amount)
+            # 同一组累计边界同时用于绘制、鼠标命中和明细高亮，不放大小项。
+            segments = context_segments(rows, ctx, bool(mix and mix['overflow']), color, theme['dim'])
+            p.save()
+            mask = QPainterPath()
+            mask.addRoundedRect(QRectF(x, y+26, width, 10), 5, 5)
+            p.setClipPath(mask, Qt.IntersectClip)
+            cursor = x
+            total = 0
+            for key, name, tint, count in segments:
+                total += count
+                stop = x + width*min(total, ctx['limit']) / ctx['limit']
+                if stop <= cursor:
+                    continue
+                action = 'context-bar-'+key
+                area = QRectF(cursor, y+23, stop-cursor, 16)
+                tip = context_tooltip(key, name, count, ctx['limit'])
+                self._hit_regions.append((area, action, tip))
+                active = self._hover_target in (action, 'context-part-'+key)
+                if key == 'rest':
+                    active |= any(self._hover_target == 'context-part-'+r[0] for r in rows[len(TOP_COLORS):-1])
+                bar = QRectF(cursor, y+26, stop-cursor, 10)
+                p.fillRect(bar, QColor(tint))
+                if active:
+                    p.fillRect(bar, _qcolor('#ffffff', 43))
+                    p.setPen(QPen(QColor(theme['fg']), 1.2))
+                    p.setBrush(Qt.NoBrush)
+                    p.drawRect(bar.adjusted(.6, .6, -.6, -.6))
+                cursor = stop
+            p.restore()
+            p.setFont(self._font(10))
+            p.setPen(QColor(theme['muted']))
+            text = f"剩余 {compact_tokens(ctx['free'])}  ·  压缩记录 {snap['compactions']} 次"
+            p.drawText(QRectF(x, y+40, width-76, 18), Qt.AlignVCenter, text)
+            p.setPen(QColor(theme['accent']))
+            p.drawText(QRectF(x+width-72, y+40, 72, 18), Qt.AlignRight | Qt.AlignVCenter,
+                       '收起  ▴' if expanded else '查看构成  ▾')
+            if expanded:
+                p.setPen(QPen(border, 1))
+                p.drawLine(QPointF(x, y+62), QPointF(x+width, y+62))
+                p.setFont(self._font(10, medium=True))
+                p.setPen(QColor(theme['muted']))
+                if rows:
+                    note = '分项估算超出快照 · 未叠加' if mix['overflow'] else '本地估算 · 前 3 项分色'
+                    p.drawText(QRectF(x,y+65,width-120,17), Qt.AlignVCenter, note)
+                    p.drawText(QRectF(x+width-130,y+65,66,17), Qt.AlignVCenter | Qt.AlignRight, 'Token')
+                    p.drawText(QRectF(x+width-62,y+65,62,17), Qt.AlignVCenter | Qt.AlignRight, '占窗口')
+                else:
+                    p.drawText(QRectF(x,y+65,width,17), Qt.AlignVCenter, '分项不可用 · 缺少可识别内容或本地词表')
+                pos = y+84
+                for idx, (key, title, tint, tip, value) in enumerate(rows):
+                    region = QRectF(x-4, pos, width+8, CONTEXT_ROW)
+                    action = 'context-part-'+key
+                    self._hit_regions.append((region, action, context_tooltip(key, title, value, ctx['limit']) + ' · ' + tip))
+                    group = 'rest' if idx >= len(TOP_COLORS) and key != 'free' else key
+                    if self._hover_target in (action, 'context-bar-'+group):
+                        self._draw_rounded_box(p, region, 4, _qcolor(tint, 46))
+                    self._draw_rounded_box(p, QRectF(x, pos+5, 8, 8), 2, QColor(tint))
+                    p.setFont(self._font(11))
+                    p.setPen(QColor(theme['fg']))
+                    p.drawText(QRectF(x+15, pos, 120, CONTEXT_ROW), Qt.AlignVCenter, title)
+                    p.setFont(self._font(11.5, mono=True))
+                    p.setPen(QColor(theme['muted']))
+                    p.drawText(QRectF(x+width-160, pos, 96, CONTEXT_ROW),
+                               Qt.AlignVCenter | Qt.AlignRight, compact_tokens(value))
+                    share = 100*value/ctx['limit']
+                    label = '<0.01%' if 0 < share < .01 else f'{share:.2f}%' if 0 < share < 1 else f'{share:.1f}%'
+                    p.setPen(QColor(theme['fg']))
+                    p.drawText(QRectF(x+width-62, pos, 62, CONTEXT_ROW), Qt.AlignVCenter | Qt.AlignRight, label)
+                    pos += CONTEXT_ROW
+                p.setPen(QPen(border, 1))
+                p.drawLine(QPointF(x, pos+3), QPointF(x+width, pos+3))
+                for i, (title, key) in enumerate((('缓存输入', 'cached'), ('新增输入', 'fresh'), ('本次输出', 'output'))):
+                    cell = QRectF(x+i*width/3, pos+8, width/3, 16)
+                    p.setFont(self._font(10))
+                    p.setPen(QColor(theme['muted']))
+                    p.drawText(cell, Qt.AlignCenter, title)
+                    p.setFont(self._font(12, medium=True, mono=True))
+                    p.setPen(QColor(theme['fg']))
+                    p.drawText(cell.translated(0, 17), Qt.AlignCenter, compact_tokens(ctx.get(key)))
+        else:
+            p.setFont(self._font(10.5))
+            p.setPen(QColor(theme['muted']))
+            p.drawText(QRectF(x, y+30, width, 19), Qt.AlignVCenter, '等待最新上下文用量及窗口上限')
+        p.restore()
+
+    @staticmethod
+    def _lamp_color(state, theme):
+        colors = {'match': ('#37ff9e', '#00875b'), 'mismatch': ('#ff3148', '#d21432'),
+                  'retry': ('#ffda37', '#966900')}
+        return colors[state][0 if theme['dark'] else 1] if state in colors else theme['muted']
+
+    def _paint_match_lamp(self, p, center, state, theme):
+        lit = state in ('match', 'mismatch', 'retry')
+        color = self._lamp_color(state, theme)
+        p.save()
+        p.translate(center)
+        p.setPen(Qt.NoPen)
+        if lit:
+            halo = QRadialGradient(0, -2, 20)
+            halo.setColorAt(0, _qcolor(color, 244))
+            halo.setColorAt(.48, _qcolor(color, 108))
+            halo.setColorAt(1, _qcolor(color, 0))
+            p.setBrush(QBrush(halo))
+            p.drawEllipse(QPointF(0, -2), 20, 20)
+            p.setPen(QPen(QColor(color), 1.8, Qt.SolidLine, Qt.RoundCap))
+            for angle in (-100, -50, 0, 50, 100):
+                a = math.radians(angle)
+                direction = QPointF(math.sin(a), -math.cos(a))
+                start = QPointF(0, -3)
+                p.drawLine(start+direction*10.3, start+direction*13.3)
+        p.setPen(QPen(QColor(color), 1.7, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(QColor(color) if lit else Qt.NoBrush)
+        bulb = QPainterPath(QPointF(-3.7, 6))
+        bulb.cubicTo(-3.7, 3.5, -7, 2.3, -7, -3)
+        bulb.cubicTo(-7, -12.5, 7, -12.5, 7, -3)
+        bulb.cubicTo(7, 2.3, 3.7, 3.5, 3.7, 6)
+        bulb.closeSubpath()
+        p.drawPath(bulb)
+        p.drawLine(QPointF(-3, 9), QPointF(3, 9))
+        p.drawLine(QPointF(-1.7, 12), QPointF(1.7, 12))
+        if lit:
+            p.setPen(QPen(QColor('#121a24' if theme['dark'] else 'white'),
+                          1.4, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(-2.8, -2), QPointF(0, 1))
+            p.drawLine(QPointF(2.8, -2), QPointF(0, 1))
+            p.drawLine(QPointF(0, 1), QPointF(0, 5))
+            p.setPen(QPen(_qcolor('#ffffff', 210), 1.9, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(-3.8, -4.8), QPointF(-2.3, -6.4))
+        p.restore()
+
+    def _paint_reset_clock(self, p, box, percent, text, theme, ticks):
+        """从十二点顺时针显示至重置的剩余时间。"""
+        p.save()
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(_qcolor(theme['muted'], 68), 2.7))
+        p.drawEllipse(box)
+        p.setPen(QPen(QColor(theme['accent']), 2.7, Qt.SolidLine, Qt.RoundCap))
+        if percent is not None and percent > 0:
+            p.drawArc(box, 90 * 16, -round(percent * 3.6 * 16))
+        # 5 小时周期每格一小时，7 天周期每格一天。
+        center = box.center()
+        radius = box.width()/2
+        for i in range(ticks):
+            angle = math.tau*i/ticks
+            direction = QPointF(math.sin(angle), -math.cos(angle))
+            p.setPen(QPen(QColor(theme['surface']), 1.7, Qt.SolidLine, Qt.FlatCap))
+            p.drawLine(center+direction*(radius-2.3), center+direction*(radius+2.3))
+            p.setPen(QPen(QColor(theme['fg']), 1.25, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(center+direction*(radius+1.6), center+direction*(radius+3.2))
+        p.setPen(QPen(QColor(theme['muted']), 2.3, Qt.SolidLine, Qt.RoundCap))
+        for direction in (-1, 1):
+            x, y = box.center().x(), box.top()
+            p.drawLine(QPointF(x+direction*10, y-1), QPointF(x+direction*14, y+2))
+        colors = (dict(d='#55d2ff', h='#ffbf64', m='#72deb0', s='#e6acff') if theme['dark']
+                  else dict(d='#00679c', h='#ac5100', m='#077753', s='#873c9b'))
+        pieces = re.findall(r'\d+[dhms]', text) or [text]
+        p.setFont(self._font(11 if len(text) <= 5 else 9, mono=True, bold=True))
+        fm = QFontMetricsF(p.font())
+        x = center.x() - (sum(fm.horizontalAdvance(v) for v in pieces)+len(pieces)-1)/2
+        for part in pieces:
+            p.setPen(QColor(colors.get(part[-1], theme['muted'])))
+            p.drawText(QPointF(x, center.y() + (fm.ascent()-fm.descent())/2), part)
+            x += fm.horizontalAdvance(part)+1
+        p.restore()
+
+    def _paint_trend(self, p, box, samples, theme):
+        """展示已结束轮次的端到端速度，默认选中最新一轮。"""
+        p.save()
+        self._draw_rounded_box(p, box, 9, _qcolor(theme['tile'], theme['tile_alpha']),
+                               _qcolor(theme['border'], 30), 0.8)
+        peak = max((item['rate'] for item in samples if item['valid']), default=None)
+        mid_label = f'{peak/2:.1f}' if peak else '—'
+        p.setFont(self._font(10, mono=True))
+        left = box.left() + 19 + QFontMetricsF(p.font()).horizontalAdvance(mid_label)
+        right = box.right() - 11
+        top, bottom = box.top() + 29, box.bottom() - 29
+        step = (right - left) / (len(samples) - 1)
+        selected = len(samples) - 1
+        for i in range(len(samples)):
+            x = left + step*i
+            hit = QRectF(x-step/2, box.top(), step, box.height()).intersected(box)
+            action = f'trend-{i}'
+            self._hit_regions.append((hit, action, ''))
+            if self._hover_target == action:
+                selected = i
+        row = samples[selected]
+        count = len(samples)
+        stamp = time.strftime('%H:%M:%S', time.localtime(row['end'])) if row.get('end') else ''
+        heading = f"近 {count} 轮    #{row.get('number', selected+1)}   {stamp}"
+        p.setFont(self._font(10.5, medium=True))
+        p.setPen(QColor(theme['muted']))
+        header = box.adjusted(10, 4, -10, -box.height()+22)
+        p.drawText(header, Qt.AlignLeft | Qt.AlignVCenter, heading)
+        detail = (f"输出 {compact_tokens(row.get('output_tokens'))} · {format_duration_ms(row.get('duration_ms'))}"
+                  if row['valid'] else '记录不完整')
+        space = header.width() - QFontMetricsF(p.font()).horizontalAdvance(heading) - 8
+        p.drawText(header, Qt.AlignRight | Qt.AlignVCenter,
+                   QFontMetricsF(p.font()).elidedText(detail, Qt.ElideRight, max(1, space)))
+        cursor = left + selected*step
+        p.setFont(self._font(10, mono=True))
+        p.setPen(QColor(theme['muted']))
+        p.drawText(QRectF(box.left()+6, (top+bottom)/2-9, left-box.left()-14, 18),
+                   Qt.AlignRight | Qt.AlignVCenter, mid_label)
+        p.setFont(self._font(8.5, mono=True))
+        p.drawText(QRectF(box.left()+4, (top+bottom)/2+2, left-box.left()-11, 14),
+                   Qt.AlignRight | Qt.AlignVCenter, 'tok/s')
+        p.setPen(QPen(_qcolor(theme['muted'], 74), .9, Qt.DashLine))
+        p.drawLine(QPointF(left, (top+bottom)/2), QPointF(right, (top+bottom)/2))
+        p.drawLine(QPointF(cursor, top-3), QPointF(cursor, bottom+3))
+        pink = '#ff4b8c' if theme['dark'] else '#c72062'
+        # 按缺失点断开，每段内的平滑连接不超过相邻两个测量值。
+        runs = []
+        for idx, item in enumerate(samples):
+            if not item['valid']:
+                continue
+            if not idx or not samples[idx-1]['valid']:
+                runs.append([])
+            dot = QPointF(left + idx*step, bottom - (bottom-top)*item['rate']/(peak or 1))
+            runs[-1].append((idx, dot))
+        fade = QLinearGradient(0, top, 0, bottom)
+        fade.setColorAt(0, _qcolor(pink, 62))
+        fade.setColorAt(1, _qcolor(pink, 2))
+        for run in runs:
+            line = QPainterPath(run[0][1])
+            for (_, a), (_, b) in zip(run, run[1:]):
+                mid = (a.x()+b.x())/2
+                line.cubicTo(mid, a.y(), mid, b.y(), b.x(), b.y())
+            area = QPainterPath(line)
+            area.lineTo(run[-1][1].x(), bottom)
+            area.lineTo(run[0][1].x(), bottom)
+            area.closeSubpath()
+            p.fillPath(area, QBrush(fade))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(pink), 2))
+            p.drawPath(line)
+            for idx, dot in run:
+                if idx == selected:
+                    p.setPen(QPen(QColor(pink), 2))
+                    p.setBrush(QColor(theme['surface']))
+                    radius = 3.8
+                else:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(pink))
+                    radius = 1.8
+                p.drawEllipse(dot, radius, radius)
+        cy = box.bottom()-13
+        p.setPen(QPen(QColor(pink), 2.5, Qt.SolidLine, Qt.RoundCap))
+        key_x = box.left()+11
+        p.drawLine(QPointF(key_x, cy), QPointF(key_x+10, cy))
+        p.setFont(self._font(11))
+        p.setPen(QColor(theme['muted']))
+        p.drawText(QRectF(key_x+16, cy-9, 35, 18), Qt.AlignVCenter, '速度')
+        peak_text = f'峰值  {peak:.1f} tok/s' if peak is not None else '峰值  —'
+        p.drawText(QRectF(right-140, cy-9, 140, 18), Qt.AlignRight | Qt.AlignVCenter, peak_text)
+        p.setFont(self._font(13, medium=True, mono=True))
+        p.setPen(QColor(pink))
+        rate = row.get('rate')
+        p.drawText(QRectF(key_x+44, cy-9, 122, 18), Qt.AlignVCenter, f'{rate:.1f} tok/s' if rate is not None else '—')
+        p.restore()
+
+    # --- State 3: Expanded Frosted-Glass Detail HUD ---
+    def _paint_expanded(self, p: QPainter, w: float, h: float, snap: dict, theme: dict):
+        self._draw_card_shell(p, w, h, 16.0, theme)
+        pad = 16.0
+        tile_fill = _qcolor(theme['tile'], theme['tile_alpha'])
+        tile_border = _qcolor(theme['border'], max(16, theme['border_alpha'] - 8))
+
+        layout, breakdown = self._expanded_parts(snap)
+        self._paint_header(p, w, snap, theme, layout, pad)
+        self._paint_fingerprint(p, w, snap, theme, layout, pad)
+        self._paint_turn(p, w, snap, theme, layout, pad, tile_fill, tile_border)
+        self._paint_quotas(p, w, snap, theme, layout, pad)
+        self._paint_cost(p, w, snap, theme, layout, pad, breakdown)
+        self._paint_footer(p, w, h, snap, theme, layout)
+
+    def _paint_header(self, p, w, snap, theme, layout, pad):
+        toolbar = layout.toolbar
+        dot_color = self._tone_color(theme, snap['header']['status_tone'])
+        self._draw_status_dot(p, pad + 4.0, toolbar.top + toolbar.height/2, dot_color, snap['header']['pulse'])
+        self._draw_toolbar(p, w, toolbar.top, theme, show_all=True)
+        version_box = QRectF(w-191, toolbar.top, 52, toolbar.height)
+        self._paint_brand(p, QRectF(30, toolbar.top, version_box.left()-35, toolbar.height), theme)
+        ink = theme['accent']
+        self._draw_rounded_box(p, version_box, 6, _qcolor(ink, 40 if self._hover_target == 'version' else 22),
+                               _qcolor(ink, 68), .8)
+        p.setFont(self._font(9.5, medium=True, mono=True))
+        p.setPen(QColor(ink))
+        p.drawText(version_box, Qt.AlignCenter, 'v' + release.VERSION)
+        if self.update_available:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor('#269aff'))
+            p.drawEllipse(version_box.topRight(), 4, 4)
+        tip = f"可更新至 v{self.update_available['version']}" if self.update_available else '基础设置与检查更新'
+        self._hit_regions.append((version_box, 'version', tip))
+
+    def _paint_fingerprint(self, p, w, snap, theme, layout, pad):
+        monitor = snap['watch']
+        latest = self._latest_probe()
+        signal = latest.signal if latest else 'idle'
+        ink = self._lamp_color(signal, theme)
+        title = {'match': '指纹一致', 'mismatch': '指纹不一致', 'retry': '可重试'}.get(signal, '暂无结果')
+        bar = QRectF(pad, layout.fingerprint.top, w-2*pad, layout.fingerprint.height)
+        hovered = self._hover_target == 'model-watch'
+        model, strength, _, tip = fingerprint_card(monitor)
+        if model == '模型指纹':
+            model = '等待模型记录' if not strength else '模型待核对'
+        self._hit_regions.append((bar, 'model-watch', tip))
+        p.setFont(self._font(12, bold=True))
+        label_w = max(76, math.ceil(QFontMetricsF(p.font()).horizontalAdvance(title)) + 14)
+        lamp_x = bar.right() - label_w - 27
+        probe_box = QRectF(bar.right()-label_w-6, bar.top()+23, label_w, 21)
+        self._hit_regions.append((probe_box, 'model-probe', '打开数字指纹面板，不会自动发起请求'))
+        lit = signal != 'idle'
+        self._draw_rounded_box(p, bar, 8, _qcolor(ink, 50 if signal == 'mismatch' else 36 if hovered else 20),
+                               _qcolor(ink, 230 if signal == 'mismatch' else 135 if lit else 55))
+        # 先留出档位空间，长模型名从中间省略，悬停可核对完整 ID。
+        left = bar.left() + 10
+        available = lamp_x - left - 19
+        p.setFont(self._font(10.5, medium=True))
+        strength_w = min(available * .46, QFontMetricsF(p.font()).horizontalAdvance(strength) + 12) if strength else 0
+        p.setFont(self._font(13, bold=True))
+        fm = QFontMetricsF(p.font())
+        name = fm.elidedText(model, Qt.ElideMiddle, available-strength_w-7)
+        name_box = QRectF(left, bar.top()+3, fm.horizontalAdvance(name)+1, 19)
+        p.setPen(QColor(theme['fg']))
+        p.drawText(name_box, Qt.AlignLeft | Qt.AlignVCenter, name)
+        if strength:
+            tag = QRectF(name_box.right()+6, bar.top()+4, strength_w, 17)
+            accent = theme['accent']
+            self._draw_rounded_box(p, tag, 5, _qcolor(accent, 35))
+            p.setFont(self._font(10.5, medium=True))
+            p.setPen(QColor(accent))
+            p.drawText(tag, Qt.AlignCenter, QFontMetricsF(p.font()).elidedText(strength, Qt.ElideRight, strength_w-4))
+        p.setFont(self._font(12, bold=True))
+        badge = QRectF(probe_box.left(), bar.top()+4, label_w, 19)
+        if lit:
+            self._draw_rounded_box(p, badge, 5, QColor(ink))
+            p.setPen(QColor('#091b19') if theme['dark'] else QColor('white'))
+        else:
+            p.setPen(QColor(ink))
+        p.drawText(badge, Qt.AlignCenter, title)
+        self._paint_match_lamp(p, QPointF(lamp_x, bar.center().y()+1), signal, theme)
+        signal_tip = '本对话暂无独立抽检结果'
+        if latest:
+            signal_tip = (f'{latest.reason} · 目标 {latest.target} · {latest.display_status}'
+                          ' · 仅比较独立样本的首选候选')
+        self._hit_regions.append((QRectF(lamp_x-15, bar.y()+2, bar.right()-lamp_x+13, 21),
+                                  'model-probe', signal_tip))
+        p.setFont(self._font(12, bold=True))
+        p.setPen(QColor(theme['fg']))
+        p.drawText(QRectF(left, bar.top()+23, 54, 19), Qt.AlignLeft | Qt.AlignVCenter, '模型指纹')
+        p.setFont(self._font(10.5, medium=True))
+        p.setPen(QColor(theme['muted']))
+        info = '最近抽检 ' + probe_time(latest.finished_at) if latest else '本对话暂无抽检'
+        caption_rect = QRectF(left+56, bar.top()+23, available-56, 19)
+        p.drawText(caption_rect, Qt.AlignLeft | Qt.AlignVCenter, info)
+        p.setPen(QColor(theme['accent']))
+        p.drawText(probe_box, Qt.AlignCenter, 'Dubias 抽测  ›')
+
+    def _paint_turn(self, p, w, snap, theme, layout, pad, tile_fill, tile_border):
+        dot_color = self._tone_color(theme, snap['header']['status_tone'])
+        y = layout.header_bottom
+        p.setPen(QPen(_qcolor(theme['border'], max(22, theme['border_alpha'])), 1.0))
+        p.drawLine(QPointF(pad, y), QPointF(w - pad, y))
+
+        y = layout.turn_heading.top
+        p.setFont(self._font(10.5, medium=True))
+        p.setPen(QColor(theme['muted']))
+        p.drawText(QRectF(pad, y, 80.0, 18.0), Qt.AlignVCenter | Qt.AlignLeft, '本轮实时')
+
+        # 首 Token 延迟与速度档分别来自时序、计价记录。
+        timing = snap['turn']['timing']
+        latency = short_duration(timing.get('ttft_ms'))
+        prefix = '≈' if timing.get('approximate') and latency != '—' else ''
+        first = QRectF(pad+54, y, 105, 18)
+        p.setFont(self._font(10))
+        p.setPen(QColor(theme['fg']))
+        p.drawText(first, Qt.AlignVCenter, f'首 Token 延迟 {prefix}{latency}')
+        self._hit_regions.append((first, 'latency', '≈ 为首个可观测模型事件估算，完成后优先用官方记录'))
+        status_pill = snap['header']['status_label']
+        p.setFont(self._font(10, medium=True))
+        sw = QFontMetricsF(p.font()).horizontalAdvance(status_pill) + 13
+        srect = QRectF(w-pad-sw, y, sw, 18)
+        self._draw_rounded_box(p, srect, 9, _qcolor(dot_color, 34))
+        p.setPen(QColor(dot_color))
+        p.drawText(srect, Qt.AlignCenter, status_pill)
+        mode = snap['cost'].get('speed_mode')
+        text, tip = speed_label(mode)
+        speed_ink = theme['accent'] if mode and mode['tier'] in ('fast','ultrafast') else theme['muted']
+        width = min(srect.left()-pad-150, QFontMetricsF(p.font()).horizontalAdvance(text)+14)
+        badge = QRectF(srect.left()-5-width, y, width, 18)
+        self._draw_rounded_box(p, badge, 6, _qcolor(speed_ink, 28))
+        p.setPen(QColor(speed_ink))
+        p.drawText(badge, Qt.AlignCenter, QFontMetricsF(p.font()).elidedText(text, Qt.ElideRight, width-6))
+        self._hit_regions.append((badge, 'speed-mode', tip))
+
+        # 实时速度右侧平分给缓存命中率和已完成轮数。
+        y = layout.speed.top
+        turn, session = snap['turn'], snap['session']
+        speed = turn['speed_value']
+        max_width = 129
+        if theme.get('pixel_digits'):
+            step = min(5.4, max_width / max(1, digit_cells(speed)))
+            number_width = self._draw_pixel_number(p, pad, y + 19 - 3.5*step, speed, step, theme['fg']) - pad
+        else:
+            font = QFont(self._font(46, bold=True, mono=True))
+            width = QFontMetricsF(font).horizontalAdvance(speed)
+            if width > max_width:
+                font.setPixelSize(max(16, math.floor(46 * max_width / width)))
+            p.setFont(font)
+            p.setPen(QColor(theme['fg']))
+            number_width = QFontMetricsF(font).horizontalAdvance(speed)
+            p.drawText(QRectF(pad, y-6, max_width+3, 49), Qt.AlignVCenter | Qt.AlignLeft, speed)
+        p.setFont(self._font(11, mono=True))
+        p.setPen(QColor(theme['muted']))
+        p.drawText(QRectF(pad, y+36, max(42, number_width), 16), Qt.AlignCenter, 'tok/s')
+
+        x = pad + max_width + 4
+        cw = (w - pad - x) / 2
+        stats = [('缓存命中', session['cache_hit_text'], theme['ok']),
+                 ('已完成', str(turn['completed_turns'])+' 轮' if not self.loading else '—', theme['fg'])]
+        for name, value, ink in stats:
+            p.setFont(self._font(11))
+            p.setPen(QColor(theme['muted']))
+            p.drawText(QRectF(x, y+5, cw, 16), Qt.AlignCenter, name)
+            font = QFont(self._font(15, medium=True, mono='轮' not in value))
+            while font.pixelSize()>9 and QFontMetricsF(font).horizontalAdvance(value)>cw-4:
+                font.setPixelSize(font.pixelSize()-1)
+            p.setFont(font)
+            p.setPen(QColor(ink))
+            p.drawText(QRectF(x, y+23, cw, 20), Qt.AlignCenter, value)
+            x += cw
+
+        y = layout.timing.top
+        if timing:
+            box = QRectF(pad, y, w-2*pad, layout.timing.height)
+            self._draw_rounded_box(p, box, 9, tile_fill, tile_border, .8)
+            average = f"近 {timing.get('average_count') or 10} 轮均时"
+            entries = [('本轮用时', timing.get('elapsed_ms', turn['duration_ms'])),
+                       (average, timing.get('average_ms')),
+                       ('模型用时 ≈', timing.get('model_ms')),
+                       ('工具用时', timing.get('tool_ms'))]
+            cell_w = box.width()/4
+            for i, (name, duration) in enumerate(entries):
+                x = box.left() + cell_w*i
+                p.setFont(self._font(10))
+                p.setPen(QColor(theme['muted']))
+                p.drawText(QRectF(x, y+5, cell_w, 14), Qt.AlignCenter, name)
+                p.setFont(self._font(13, medium=True, mono=True))
+                p.setPen(QColor(theme['fg']))
+                p.drawText(QRectF(x, y+20, cell_w, 20), Qt.AlignCenter, short_duration(duration))
+            self._hit_regions.append((box, 'time-stats', '均时取近 10 轮有效样本 · 模型用时≈本轮减工具（含网络等待）· 并行工具按重叠时间去重'))
+
+        if layout.trend.height:
+            box = QRectF(pad, layout.trend.top, w-2*pad, layout.trend.height)
+            self._paint_trend(p, box, snap['turn']['sparkline'], theme)
+        if layout.context.height:
+            self._paint_context(p, QRectF(pad, layout.context.top, w-2*pad, layout.context.height),
+                                snap, theme, tile_fill, tile_border)
+
+    def _paint_quotas(self, p, w, snap, theme, layout, pad):
+        y = layout.quota_title.top - 10
+        p.setPen(QPen(_qcolor(theme['border'], max(22, theme['border_alpha'])), 1.0))
+        p.drawLine(QPointF(pad, y), QPointF(w - pad, y))
+
+        y = layout.quota_title.top
+        p.setFont(self._font(10.5, medium=True))
+        p.setPen(QColor(theme['muted']))
+        p.drawText(QRectF(pad, y, 80.0, 16.0), Qt.AlignVCenter | Qt.AlignLeft, '账户额度')
+        p.setFont(self._font(9.5))
+        p.setPen(QColor(theme['faint']))
+        p.drawText(QRectF(pad+80, y, w-2*pad-80, 16), Qt.AlignVCenter | Qt.AlignRight, snap['quota_caption'])
+        y = layout.quotas.top
+
+        quotas = snap['quotas']
+        if not quotas:
+            p.setFont(self._font(11))
+            p.setPen(QColor(theme['faint']))
+            p.drawText(QRectF(pad, y, w - pad * 2, 18.0), Qt.AlignVCenter | Qt.AlignLeft, snap['quota_empty_text'])
+        else:
+            for i, q in enumerate(quotas):
+                y = layout.quotas.top + QUOTA_ROW_HEIGHT * i
+                box = QRectF(pad+3, y+3, 38, 38)
+                segments = 5 if q.get('window_minutes') == 300 else 7
+                self._paint_reset_clock(p, box, q.get('time_left_percent'), q.get('clock_text', '—'), theme, segments)
+                unit = {300: '1 小时', 10080: '1 天'}.get(q.get('window_minutes'), '周期的 1/7')
+                self._hit_regions.append((box, f'clock-{i}', f"距{q['label']}重置的剩余时间 · 圆环每格为{unit}"))
+                left = pad + 51
+                gap = q['pace_gap']
+                qcolor = quota_color(gap, theme['dark'])
+                tip = f"额度{q['remaining_text']} · 每格为总额度的 1/{segments}"
+                if gap is not None:
+                    difference = f'{gap:+.1f}'
+                    if 10 < abs(gap) < 10.05:
+                        difference = '>+10' if gap > 0 else '<−10'
+                    tip += f" · 时间余 {q['time_left_percent']:.1f}% · 差值 {difference} 个百分点"
+                p.setFont(self._font(11))
+                p.setPen(QColor(theme['fg']))
+                p.drawText(QRectF(left, y+2, 76, 16), Qt.AlignVCenter | Qt.AlignLeft, q['label'])
+                start = left + QFontMetricsF(p.font()).horizontalAdvance(q['label']) + 7
+                if q['pace_label']:
+                    p.setFont(self._font(10, medium=True))
+                    badge = QRectF(start, y+2, QFontMetricsF(p.font()).horizontalAdvance(q['pace_label']) + 10, 16)
+                    self._draw_rounded_box(p, badge, 5, _qcolor(qcolor, 30))
+                    p.setPen(QColor(qcolor))
+                    p.drawText(badge, Qt.AlignCenter, q['pace_label'])
+                    start = badge.right() + 4
+                if q['reset_text']:
+                    p.setFont(self._font(9.5))
+                    p.setPen(QColor(theme['faint']))
+                    p.drawText(QRectF(start, y+2, w-pad-start-60, 16), Qt.AlignVCenter | Qt.AlignRight, q['reset_text'])
+
+                p.setFont(self._font(11, medium=True, mono=True))
+                p.setPen(QColor(qcolor))
+                p.drawText(QRectF(w-pad-56, y+2, 56, 16), Qt.AlignVCenter | Qt.AlignRight, q['remaining_text'])
+
+                track_y = y + 24
+                track_w = w - pad - left
+                p.save()
+                p.setPen(Qt.NoPen)
+                p.setBrush(_qcolor(theme['dim'], 195))
+                p.drawRoundedRect(QRectF(left, track_y, track_w, 5.5), 2.75, 2.75)
+                rem = q['remaining_percent']
+                if rem is not None and rem > 0:
+                    fw = max(1.0, track_w * min(100.0, rem) / 100.0)
+                    fade = QLinearGradient(left, 0, left+fw, 0)
+                    fade.setColorAt(0, _qcolor(qcolor, 190))
+                    fade.setColorAt(1, QColor(qcolor))
+                    p.setBrush(QBrush(fade))
+                    p.drawRoundedRect(QRectF(left, track_y, fw, 5.5), 2.75, 2.75)
+                # 横条两端就是边界，N 等分只需要 N−1 道内线。
+                for tick in range(1, segments):
+                    fraction = tick / segments
+                    x = left + track_w * fraction
+                    color = '#101820' if rem and fraction * 100 <= rem else theme['fg']
+                    p.setPen(QPen(_qcolor(color, 155), 1.1))
+                    p.drawLine(QPointF(x, track_y+.4), QPointF(x, track_y+5.1))
+                self._hit_regions.append((QRectF(left, y+1, track_w, 33), f'quota-{i}', tip))
+                p.restore()
+
+    def _paint_cost(self, p, w, snap, theme, layout, pad, breakdown):
+        cost = snap['cost']
+        y = layout.cost_title.top
+        p.setFont(self._font(11, medium=True))
+        p.setPen(QColor(theme['fg']))
+        p.drawText(QRectF(pad, y, 150, 17), Qt.AlignVCenter, '费用估算 · 美元')
+        entry = QRectF(w-pad-94, y-1, 94, 19)
+        self._hit_regions.append((entry, 'anttrail', 'AntTrail · 蚁径  —  查看 Skill 自加载介绍'))
+        accent = theme['accent']
+        self._draw_rounded_box(p, entry, 6, _qcolor(accent, 45 if self._hover_target == 'anttrail' else 21))
+        p.setFont(self._font(10.5, medium=True))
+        p.setPen(QColor(accent))
+        p.drawText(entry, Qt.AlignCenter, 'AntTrail · 蚁径  ›')
+        for i, (scope, label) in enumerate(cost_buttons(cost, self.cost_scope)):
+            col = (w-2*pad)/2
+            action = 'cost-' + scope
+            rect = QRectF(pad+i*col, layout.amounts.top, col-2, layout.amounts.height)
+            selected = self.cost_scope == scope
+            if selected or self._hover_target == action:
+                self._draw_rounded_box(p, rect, 4, _qcolor(theme['accent'], 24))
+            p.setFont(self._font(11, medium=True))
+            p.setPen(QColor(theme['accent'] if selected or self._hover_target == action else theme['fg']))
+            p.drawText(rect.adjusted(4, 0, -4, 0), WRAPPED_TEXT, label)
+            self._hit_regions.append((rect, action, '收起费用明细' if selected else '展开费用明细'))
+        if breakdown.height:
+            line_y = layout.detail_top + 3
+            p.setFont(self._font(10.5))
+            for cell in breakdown.round_cells:
+                rect = QRectF(pad+cell.x, line_y+cell.y, cell.width, cell.height)
+                if cell.action:
+                    self._hit_regions.append((rect, cell.action, ''))
+                    if cell.action == self._hover_target:
+                        p.fillRect(rect, _qcolor(theme['accent'], 22))
+                align = Qt.AlignRight if cell.right else Qt.AlignLeft
+                p.setPen(QColor(theme[cell.tone]))
+                text_rect = rect.adjusted(4, 0, -4, 0)
+                words = QFontMetricsF(p.font()).boundingRect(text_rect, Qt.TextWordWrap, cell.text)
+                wrap = Qt.TextWordWrap if words.width() <= text_rect.width() else Qt.TextWrapAnywhere
+                p.drawText(text_rect, align | Qt.AlignVCenter | wrap, cell.text)
+            line_y += breakdown.round_height
+            for i, (row, height) in enumerate(breakdown.rows):
+                x = pad
+                p.setPen(QColor(theme['muted'] if i == 0 else theme['fg']))
+                for j, (text, col) in enumerate(zip(row, breakdown.widths)):
+                    align = Qt.AlignLeft if j == 0 else Qt.AlignRight
+                    p.drawText(QRectF(x, line_y, col-4, height), align | Qt.AlignVCenter | Qt.TextWrapAnywhere, text)
+                    x += col
+                line_y += height
+            p.setPen(QColor(theme['muted']))
+            for text, height in breakdown.notes:
+                p.drawText(QRectF(pad, line_y, w-2*pad-4, height), WRAPPED_TEXT, text)
+                line_y += height
+        p.setFont(self._font(9.5))
+        p.setPen(QColor(theme['muted']))
+        if breakdown.height:
+            basis = '按 Codex 企业公开价估算 · 非实际账单'
+            p.drawText(QRectF(pad, layout.basis.top, w-2*pad, layout.basis.height), Qt.AlignVCenter, basis)
+        if cost['note']:
+            note_rect = QRectF(pad, layout.note.top, w-2*pad, layout.note.height)
+            p.drawText(note_rect, WRAPPED_TEXT, cost['note'])
+            self._hit_regions.append((note_rect, 'cost-note', cost['note']))
+
+    def _paint_footer(self, p, w, h, snap, theme, layout):
+        if snap['feedback']['visible']:
+            self._draw_feedback_banner(p, w, layout.feedback.top, snap, theme)
+
+        # Transient toast chip (e.g. "缩放 125%" / "主题：凝霜浅雾")
+        if self._toast_text and time.monotonic() < self._toast_until:
+            p.setFont(self._font(10, medium=True))
+            tw = QFontMetricsF(p.font()).horizontalAdvance(self._toast_text) + 18.0
+            trect = QRectF((w - tw) / 2.0, h - 26.0, tw, 20.0)
+            self._draw_rounded_box(p, trect, 10.0, _qcolor(theme['tooltip_bg'], 228))
+            p.setPen(QColor('#f8fafc'))
+            p.drawText(trect, Qt.AlignCenter, self._toast_text)
+
+        self._draw_resize_grips(p, w, h, theme)

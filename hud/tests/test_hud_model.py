@@ -202,6 +202,23 @@ class HUDModelTests(unittest.TestCase):
         self.assertEqual([p['rate'] for p in points], [10.0] * 10)
         self.assertEqual(build_hud_snapshot(tail=t)['turn']['sparkline'], points)
 
+    def test_trend_cache_invalidates_on_late_usage_conflict(self):
+        from unittest.mock import patch
+        from turn_stats import turn_metrics
+        t = SessionTelemetry('unused','s1')
+        for event in (start(), raw(), end()):
+            t.consume(event)
+        with patch.object(t, 'completed_performance', wraps=t.completed_performance) as perf:
+            points, _ = recent_turn_history(t)
+            points[0]['rate'] = 999
+            self.assertEqual(recent_turn_history(t)[0][0]['rate'], 2)
+            self.assertEqual(perf.call_count, 1)
+            self.assertEqual(turn_metrics(t)['average_count'], 1)
+            t.consume(end(ms=20000))
+            self.assertIsNone(recent_turn_history(t)[0][0]['rate'])
+            self.assertEqual(perf.call_count, 2)
+            self.assertEqual(turn_metrics(t)['average_count'], 0)
+
     def test_feedback_banner_assigns_direct_click_actions(self):
         err = build_hud_snapshot(error='日志读取失败 · PermissionError', loading=True, now_mono=100)
         self.assertTrue(err['feedback']['visible'])

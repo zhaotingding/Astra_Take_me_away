@@ -1,0 +1,517 @@
+"""Qt secondary windows, menus and example data for the HUD."""
+from __future__ import annotations
+
+import math
+import os
+import time
+
+from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, QUrl
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QColor,
+    QDesktopServices,
+    QFont,
+    QFontMetricsF,
+    QPainter,
+    QPainterPath,
+    QPen,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+    QWidgetAction,
+)
+
+from hud_model import VIEW_MODES
+from native_window import configure_hwnd
+from skins import SKINS
+import release
+
+from qt_painters import _qcolor
+
+ANTTRAIL_URL = 'https://github.com/zhaotingding/anttrail'
+
+
+class _TooltipBubble(QWidget):
+    """Frameless, non-activating frosted tooltip bubble for HUD icon buttons."""
+
+    def __init__(self):
+        super().__init__(
+            None,
+            Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus,
+        )
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._text = ''
+        self._bg = '#0f172a'
+        self._fg = '#f8fafc'
+        self._border = '#334155'
+
+    def show_tip(self, text, anchor_global: QPoint, theme: dict):
+        if not text:
+            self.hide()
+            return
+        self._text = text
+        self._bg = theme.get('tooltip_bg', '#0f172a')
+        self._fg = '#f8fafc'
+        self._border = theme.get('border', '#ffffff')
+        font = QFont('Microsoft YaHei UI', 9)
+        fm = QFontMetricsF(font)
+        w = int(math.ceil(fm.horizontalAdvance(text))) + 18
+        h = int(math.ceil(fm.height())) + 10
+        self.resize(w, h)
+        x = anchor_global.x() - w // 2
+        y = anchor_global.y() - h - 8
+        screen = QApplication.screenAt(anchor_global) or QApplication.primaryScreen()
+        if screen:
+            avail = screen.availableGeometry()
+            x = max(avail.left() + 6, min(x, avail.right() - w - 6))
+            if y < avail.top() + 6:
+                y = anchor_global.y() + 26
+        self.move(x, y)
+        self.update()
+        if not self.isVisible():
+            self.show()
+            if os.name == 'nt':
+                try:
+                    configure_hwnd(int(self.winId()))
+                except OSError:
+                    pass
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 7.0, 7.0)
+        p.fillPath(path, _qcolor(self._bg, 236))
+        p.setPen(QPen(_qcolor(self._border, 46), 1.0))
+        p.drawPath(path)
+        p.setFont(QFont('Microsoft YaHei UI', 9))
+        p.setPen(QColor(self._fg))
+        p.drawText(rect, Qt.AlignCenter, self._text)
+
+
+class _ChatPickerDialog(QWidget):
+    """Modern searchable floating conversation picker styled to match the HUD theme."""
+
+    def __init__(self, parent, sessions, current_thread, follow, theme, on_select, on_follow, on_close):
+        super().__init__(parent, Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self._theme = theme
+        self._sessions = list(sessions)
+        self._current = current_thread
+        self._follow = follow
+        self._on_select = on_select
+        self._on_follow = on_follow
+        self._on_close = on_close
+        self._drag_pos = None
+        self.setFixedSize(368, 336)
+
+        fg = theme['fg']
+        muted = theme['muted']
+        tile = theme['tile']
+        accent = theme['accent']
+        border_rgba = f"rgba({QColor(theme['border']).red()},{QColor(theme['border']).green()},{QColor(theme['border']).blue()},0.18)"
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
+
+        top = QHBoxLayout()
+        title = QLabel('选择绑定对话')
+        title.setStyleSheet(f"color:{fg}; font-family:'Microsoft YaHei UI'; font-size:13px; font-weight:600; background:transparent;")
+        top.addWidget(title)
+        top.addStretch(1)
+        close_btn = QPushButton('×')
+        close_btn.setFixedSize(24, 24)
+        close_btn.setCursor(Qt.PointingHandCursor)
+        close_btn.setStyleSheet(
+            f"QPushButton{{color:{muted};background:transparent;border:none;border-radius:6px;font-size:15px;}}"
+            f"QPushButton:hover{{background:{tile};color:{fg};}}"
+        )
+        close_btn.clicked.connect(self.close)
+        top.addWidget(close_btn)
+        root.addLayout(top)
+
+        self._follow_btn = QPushButton('●  自动跟随当前 Codex 对话' if follow else '○  恢复自动跟随当前对话')
+        self._follow_btn.setCursor(Qt.PointingHandCursor)
+        self._follow_btn.setStyleSheet(
+            f"QPushButton{{color:{accent if follow else fg};background:{tile};border:1px solid {accent if follow else border_rgba};"
+            f"border-radius:8px;padding:7px 10px;text-align:left;font-family:'Microsoft YaHei UI';font-size:12px;font-weight:600;}}"
+            f"QPushButton:hover{{border:1px solid {accent};}}"
+        )
+        self._follow_btn.clicked.connect(self._pick_follow)
+        root.addWidget(self._follow_btn)
+
+        self._search = QLineEdit()
+        self._search.setPlaceholderText('搜索对话标题或 ID…')
+        self._search.setStyleSheet(
+            f"QLineEdit{{color:{fg};background:{tile};border:1px solid {border_rgba};border-radius:8px;"
+            f"padding:6px 10px;font-family:'Microsoft YaHei UI';font-size:12px;}}"
+            f"QLineEdit:focus{{border:1px solid {accent};}}"
+        )
+        self._search.textChanged.connect(self._populate)
+        root.addWidget(self._search)
+
+        self._list = QListWidget()
+        self._list.setCursor(Qt.PointingHandCursor)
+        self._list.setStyleSheet(
+            f"QListWidget{{background:transparent;border:none;outline:none;color:{fg};font-family:'Microsoft YaHei UI';font-size:12px;}}"
+            f"QListWidget::item{{padding:7px 9px;border-radius:7px;margin-bottom:2px;}}"
+            f"QListWidget::item:hover{{background:{tile};}}"
+            f"QListWidget::item:selected{{background:{tile};color:{accent};}}"
+        )
+        self._list.itemClicked.connect(self._pick_item)
+        root.addWidget(self._list, 1)
+
+        hint = QLabel('单击任意对话即固定；按 Esc 关闭')
+        hint.setStyleSheet(f"color:{muted}; font-family:'Microsoft YaHei UI'; font-size:10.5px; background:transparent;")
+        root.addWidget(hint)
+        self._populate('')
+
+    def _populate(self, query):
+        self._list.clear()
+        q = (query or '').strip().casefold()
+        for row in self._sessions:
+            ident = str(row.get('id', ''))
+            name = str(row.get('name') or ident[:18])
+            if q and q not in name.casefold() and q not in ident.casefold():
+                continue
+            badge = '  · 当前' if ident == self._current else ''
+            item = QListWidgetItem(f'{name}   [{ident[:8]}]{badge}')
+            item.setData(Qt.UserRole, ident)
+            self._list.addItem(item)
+        if self._list.count() == 0:
+            empty = QListWidgetItem('暂无匹配的本地对话记录')
+            empty.setFlags(Qt.NoItemFlags)
+            self._list.addItem(empty)
+
+    def _pick_follow(self):
+        self._queue_choice(None)
+
+    def _pick_item(self, item):
+        ident = item.data(Qt.UserRole)
+        if ident:
+            self._queue_choice(ident)
+
+    def _queue_choice(self, ident):
+        # QListView still uses its viewport after emitting itemClicked from mouseReleaseEvent.
+        def finish():
+            if self.isVisible():
+                self.close()
+                if ident is None:
+                    self._on_follow()
+                else:
+                    self._on_select(ident)
+
+        QTimer.singleShot(0, self, finish)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            self.close()
+            return
+        super().keyPressEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, event):
+        if self._drag_pos is not None:
+            self.move(event.globalPosition().toPoint() - self._drag_pos)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_pos = None
+
+    def closeEvent(self, event):
+        self._on_close(self)
+        super().closeEvent(event)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 14.0, 14.0)
+        p.fillPath(path, _qcolor(self._theme['surface'], 242))
+        p.setPen(QPen(_qcolor(self._theme['border'], max(42, self._theme['border_alpha'])), 1.0))
+        p.drawPath(path)
+
+
+class DialogActions:
+    """Secondary UI actions bound to the existing Qt window."""
+
+    def choose(self):
+        if self.selector:
+            self.selector.raise_()
+            return
+        self._tooltip.hide()
+        picker = _ChatPickerDialog(
+            parent=self,
+            sessions=self.sessions,
+            current_thread=self.thread,
+            follow=self.follow,
+            theme=self._active_theme(),
+            on_select=lambda ident: self.bind(ident, manual=True),
+            on_follow=self.enable_follow,
+            on_close=self._on_picker_closed,
+        )
+        self.selector = picker
+        g = self.geometry()
+        px = g.left() - picker.width() - 10
+        py = g.bottom() - picker.height()
+        screen = QApplication.screenAt(g.center()) or QApplication.primaryScreen()
+        if screen:
+            ag = screen.availableGeometry()
+            if px < ag.left() + 8:
+                px = min(ag.right() - picker.width() - 8, g.right() + 10)
+            py = max(ag.top() + 8, min(py, ag.bottom() - picker.height() - 8))
+        picker.move(px, py)
+        picker.show()
+        picker.activateWindow()
+
+    def _on_picker_closed(self, picker):
+        if self.selector is picker:
+            self.selector = None
+            if not self.closed:
+                self._hover_after_input()
+
+    def _show_anttrail(self):
+        # 介绍在本机显示，只有点击项目链接才交给默认浏览器。
+        rect = next((r for r, action, _ in self._hit_regions if action == 'anttrail'), None)
+        if rect is None:
+            return
+        theme = self._active_theme()
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        menu.setStyleSheet(
+            f"QMenu{{background:{theme['surface']};border:1px solid {theme['dim']};padding:5px;}}"
+            f"QMenu::item{{color:{theme['accent']};font:12px 'Segoe UI';padding:7px 10px;}}"
+            f"QMenu::item:selected{{background:{theme['tile']};}}")
+        intro = QLabel(
+            f"<b>AntTrail · 蚁径</b>　<span style='color:{theme['accent']}'>一蚁探路，群蚁成径。</span>"
+            "<p>第一次跑通测试，Agent 把步骤写成 Skill。<br>"
+            "换个对话或客户端，再说一句「跑测试」，<br>"
+            "下一位 Agent 就能按需自动加载这份经验。</p>"
+            f"<span style='color:{theme['muted']}'>点开引用可查看原文，流程变了就更新原 Skill。</span>")
+        intro.setFixedWidth(300)
+        intro.setWordWrap(True)
+        intro.setStyleSheet(f"color:{theme['fg']};font:12px 'Microsoft YaHei UI';padding:8px 10px;")
+        description = QWidgetAction(menu)
+        description.setDefaultWidget(intro)
+        menu.addAction(description)
+        link = menu.addAction(ANTTRAIL_URL + '  ↗')
+        self._tooltip.hide()
+        self._collapse_timer.stop()
+        self._menu_open = True
+
+        def done():
+            self._menu_open = False
+            if not self.closed:
+                self._hover_after_input()
+
+        def open_project():
+            if not QDesktopServices.openUrl(QUrl(ANTTRAIL_URL)):
+                self._show_toast('无法打开浏览器，请从使用说明访问 AntTrail')
+
+        menu.aboutToHide.connect(done)
+        link.triggered.connect(open_project)
+        anchor = self.mapToGlobal((rect.topRight() * self.render_scale).toPoint())
+        size = menu.sizeHint()
+        menu.popup(anchor - QPoint(size.width(), size.height()+4))
+
+    def _show_context_menu(self, global_pos: QPoint):
+        self._tooltip.hide()
+        self._expand_timer.stop()
+        self._collapse_timer.stop()
+        self._menu_open = True
+        theme = self._active_theme()
+        border_c = QColor(theme['border'])
+        b_rgba = f'rgba({border_c.red()},{border_c.green()},{border_c.blue()},0.18)'
+        menu = QMenu(self)
+        menu.setStyleSheet(
+            f"QMenu{{background-color:{theme['surface']};color:{theme['fg']};border:1px solid {b_rgba};"
+            f"border-radius:10px;padding:5px;font-family:'Microsoft YaHei UI';font-size:12px;}}"
+            f"QMenu::item{{padding:6px 18px 6px 12px;border-radius:6px;}}"
+            f"QMenu::item:selected{{background-color:{theme['tile']};color:{theme['accent']};}}"
+            f"QMenu::item:disabled{{color:{theme['faint']};}}"
+            f"QMenu::separator{{height:1px;background:{theme['dim']};margin:4px 8px;}}"
+        )
+
+        if self._demo_mode:
+            demo_sub = menu.addMenu('体验演示状态')
+            dg = QActionGroup(demo_sub)
+            for key, label in (
+                ('calibrated', '已校准 · 正常统计'),
+                ('running', '实时生成中（脉冲动画 + 动态耗时）'),
+                ('low_quota', '低额度红黄预警'),
+                ('error', '读取异常（可点击重读横幅）'),
+            ):
+                act = QAction(label, demo_sub, checkable=True, checked=(self._demo_state == key))
+                act.triggered.connect(lambda checked=False, st=key: self._apply_demo_state(st))
+                dg.addAction(act)
+                demo_sub.addAction(act)
+            menu.addSeparator()
+
+        act_retry = menu.addAction('重新读取当前对话数据')
+        act_retry.triggered.connect(self.retry_read)
+        menu.addAction('模型指纹与档位 · Dubias').triggered.connect(lambda: self.show_model_watch())
+        menu.addSeparator()
+
+        panel_sub = menu.addMenu('面板设置')
+        hover = panel_sub.addAction('悬停打开详情面板')
+        hover.setCheckable(True)
+        hover.setChecked(self.hover_opens_panel)
+        hover.toggled.connect(self.set_hover_opens_panel)
+
+        view_sub = menu.addMenu('视图模式')
+        vg = QActionGroup(view_sub)
+        for ident, label in VIEW_MODES.items():
+            act = QAction(label, view_sub, checkable=True, checked=(self.view_mode == ident))
+            act.triggered.connect(lambda checked=False, m=ident: self.set_view_mode(m))
+            vg.addAction(act)
+            view_sub.addAction(act)
+
+        menu.addAction(f'版本与更新 · v{release.VERSION}', self.show_settings)
+        skin_sub = menu.addMenu('外观主题')
+        sg = QActionGroup(skin_sub)
+        for ident, label in SKINS.items():
+            act = QAction(label, skin_sub, checkable=True, checked=(self.skin == ident))
+            act.triggered.connect(lambda checked=False, k=ident: self.set_skin(k))
+            sg.addAction(act)
+            skin_sub.addAction(act)
+
+        size_sub = menu.addMenu('窗口缩放')
+        zg = QActionGroup(size_sub)
+        for val in (0.75, 1.0, 1.25, 1.5, 2.0):
+            label = f'{val:.0%}' + (' · 默认' if val == 1.0 else '')
+            act = QAction(label, size_sub, checkable=True, checked=(abs(self.scale - val) < 0.03))
+            act.triggered.connect(lambda checked=False, s=val: self.set_scale(s))
+            zg.addAction(act)
+            size_sub.addAction(act)
+
+        menu.addSeparator()
+        act_pin = QAction('锁定位置', menu, checkable=True, checked=self.pin)
+        act_pin.triggered.connect(self.toggle_pin)
+        menu.addAction(act_pin)
+        act_dock = menu.addAction('恢复独立浮窗右下角位置')
+        act_dock.triggered.connect(self.redock)
+
+        chat_sub = menu.addMenu('对话与额度')
+        chat_sub.addAction('自动跟随当前对话').triggered.connect(self.enable_follow)
+        chat_sub.addAction('手动选择对话…').triggered.connect(self.choose)
+        chat_sub.addAction('刷新额度快照').triggered.connect(lambda: (self.refresh_official(), self.draw()))
+        chat_sub.addSeparator()
+        info = chat_sub.addAction('速度按整轮耗时计算，含工具与等待')
+        info.setEnabled(False)
+
+        menu.addSeparator()
+        menu.addAction('暂停此对话浮窗').triggered.connect(lambda: self.close(manual=True))
+        try:
+            menu.exec(global_pos)
+        finally:
+            self._menu_open = False
+            menu.deleteLater()
+            if not self.closed:
+                self._hover_after_input()
+
+    def _init_demo_data(self):
+        from datetime import datetime, timezone
+        from pathlib import Path
+        from telemetry import SessionTelemetry
+
+        t = SessionTelemetry(Path('demo-session'), 'demo-0001')
+        base = int(time.time()) - 400
+        iso = lambda off: datetime.fromtimestamp(base + off, timezone.utc).isoformat().replace('+00:00', 'Z')
+        t.consume(dict(type='turn_context', timestamp=iso(0), payload=dict(model='gpt-5.4')))
+        for ident, sec, dur_ms, out_tok, reas_tok, in_tok in (
+            ('t1', 0, 18000, 480, 180, 12000),
+            ('t2', 20, 26000, 910, 320, 19000),
+            ('t3', 50, 14000, 620, 210, 15000),
+            ('t4', 70, 34000, 1080, 500, 24000),
+            ('t5', 110, 22000, 690, 290, 21000),
+            ('t6', 140, 100000, 4220, 1810, 38500),
+        ):
+            t.consume(dict(type='event_msg', timestamp=iso(sec), payload=dict(type='task_started', turn_id=ident)))
+            t.consume(dict(type='token_usage_record', timestamp=iso(sec + 2), payload=dict(
+                thread_id='demo-0001', turn_id=ident, response_id='r-' + ident,
+                usage=dict(input_tokens=in_tok, cached_input_tokens=int(in_tok * 0.8),
+                           output_tokens=out_tok, reasoning_output_tokens=reas_tok, total_tokens=in_tok + out_tok),
+            )))
+            t.consume(dict(type='event_msg', timestamp=iso(sec + dur_ms // 1000), payload=dict(
+                type='task_complete', turn_id=ident, duration_ms=dur_ms)))
+        t.totals = dict(input_tokens=1_256_000, cached_input_tokens=1_000_000, cache_write_input_tokens=0,
+                        output_tokens=42_000, reasoning_output_tokens=18_000, total_tokens=1_298_000)
+        self.tail = t
+        self.thread = 'demo-0001'
+        self.sessions = [
+            dict(id='demo-0001', name='重构统计浮窗交互与外观', files=[]),
+            dict(id='demo-0002', name='排查 Windows 焦点与毛玻璃渲染', files=[]),
+            dict(id='demo-0003', name='优化 Token 吞吐平滑滤波算法', files=[]),
+            dict(id='demo-0004', name='编写本地插件市场打包脚本', files=[]),
+        ]
+        self.app_active = True
+        self.loading = False
+        self.total = 1_298_000
+        self._demo_started_at = time.monotonic()
+        self._apply_demo_state('calibrated')
+
+    def _apply_demo_state(self, state):
+        self._demo_state = state
+        now = time.time()
+        self.error = None
+        self.notice = None
+        self.loading = False
+        self.tail.active = False
+        if state == 'running':
+            self.tail.active = True
+            self._demo_started_at = time.monotonic() - 12.4
+            self.rate = 54.8
+            self.performance = {'kind': 'recorded_lower_bound', 'duration_ms': 12400}
+            self.windows = [
+                dict(window_minutes=300, remaining_percent=68, resets_at=now + 8070),
+                dict(window_minutes=10080, remaining_percent=81, resets_at=now + 277200),
+            ]
+        elif state == 'low_quota':
+            self.rate = 42.2
+            self.performance = {'kind': 'completed_turn', 'duration_ms': 18400}
+            self.windows = [
+                dict(window_minutes=300, remaining_percent=12, resets_at=now + 3420),
+                dict(window_minutes=10080, remaining_percent=24, resets_at=now + 172800),
+            ]
+        elif state == 'error':
+            self.error = '日志读取失败 · PermissionError'
+            self.loading = True
+            self.rate = None
+            self.performance = {'kind': 'unavailable', 'duration_ms': None}
+            self.windows = []
+        else:
+            self.rate = 42.2
+            self.performance = {'kind': 'completed_turn', 'duration_ms': 18400}
+            self.windows = [
+                dict(window_minutes=300, remaining_percent=68, resets_at=now + 8070),
+                dict(window_minutes=10080, remaining_percent=81, resets_at=now + 277200),
+            ]
+        self.draw()
+
+    def _on_demo_tick(self):
+        if self.closed or not self._demo_mode:
+            return
+        if self._demo_state == 'running':
+            elapsed = max(1.0, time.monotonic() - self._demo_started_at)
+            self.performance['duration_ms'] = int(elapsed * 1000)
+            self.rate = round(52.0 + 4.5 * math.sin(elapsed * 0.7), 1)
+        self.update()

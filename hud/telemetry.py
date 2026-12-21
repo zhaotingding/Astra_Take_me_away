@@ -188,6 +188,7 @@ class SessionTelemetry:
         self.rate_limits_at = None
         self.previous_native = None
         self.file_signatures = {}
+        self.trend_cache = self.duration_cache = None
         self.recent_revision = 0
         self.recent_cache = None
         self.recent_cache_revision = -1
