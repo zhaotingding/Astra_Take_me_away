@@ -495,9 +495,9 @@ class ModelPanel(QDialog):
         table.setHeaderLabels(['完成时间', '对话', '触发方式', '档位', '首选 / 状态', '有效', '置信度', '判定'])
         table.header().setStretchLastSection(False)
         table.header().setSectionResizeMode(1, QHeaderView.Stretch)
-        for index, width in enumerate((84, 74, 76, 58, 118, 46, 63, 57)):
+        for index, width in enumerate((84, 74, 76, 58, 118, 66, 63, 57)):
             table.setColumnWidth(index, width)
-        table.headerItem().setToolTip(5, '有效数字样本组数 / 每批计划组数')
+        table.headerItem().setToolTip(5, '新版每批 3 次，显示有效组数 / 3。旧版单组排名和缺失数据单独标记。')
         table.headerItem().setToolTip(6, '第一候选的库内校准概率，缺失时显示 —')
         table.headerItem().setToolTip(7, f'需 {PROBE_COUNT} 组有效、首选至少 {MIN_CONFIDENCE:.0%} 且领先至少 {MIN_LEAD*100:g} 个百分点')
         table.setMinimumHeight(108)

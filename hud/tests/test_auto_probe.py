@@ -320,6 +320,24 @@ class AutoProbeTests(unittest.TestCase):
         self.addCleanup(restored.close)
         self.assertEqual([p.signal for p in restored.history], ['uncertain', 'uncertain'])
         self.assertEqual([p.used for p in restored.history], [1, None])
+        self.assertEqual([p.samples_text for p in restored.history], ['旧版 1 组', '旧版 —'])
+        current = Probe(Turn('chat', 'new', 2, False, 'high'), '随机 20%', attempts=1)
+        current.ranked({'used': 1, 'ranked': [(TARGET, None)]})
+        restored.record(current)
+        again = AutoProbe(self.home, self.home)
+        self.addCleanup(again.close)
+        self.assertEqual([p.samples_text for p in again.history], ['1/3', '旧版 1 组', '旧版 —'])
+        self.detect.assert_not_called()
+
+    def test_legacy_single_already_resaved_with_used_field(self):
+        row = dict(source=dict(thread='chat', turn='id', at=1, first=False, effort='high'),
+                   reason='随机 20%', winner=TARGET, status=TARGET, used=1, attempts=1,
+                   detail='单样本排名 · ' + TARGET, finished_at=time.time())
+        self.auto.history_path.write_text(json.dumps(dict(login=self.auto.login, records=[row])))
+        restored = AutoProbe(self.home, self.home)
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.latest('chat').samples_text, '旧版 1 组')
+        self.assertNotIn('1/3', restored.latest('chat').explanation)
         self.detect.assert_not_called()
 
     def test_history_round_trip_is_bounded_account_scoped_and_never_dispatches(self):

@@ -137,6 +137,7 @@ class Probe:
     used: int | None = None
     confidence: float | None = None
     runner_up: float | None = None
+    legacy: bool = False
 
     @property
     def signal(self):
@@ -155,6 +156,8 @@ class Probe:
 
     @property
     def samples_text(self):
+        if self.legacy:
+            return '旧版 1 组' if self.used == 1 else '旧版 —'
         return f'{self.used}/{PROBE_COUNT}' if self.used is not None else '—'
 
     @property
@@ -165,7 +168,9 @@ class Probe:
     def explanation(self):
         if not self.winner:
             return self.detail
-        if self.used is None:
+        if self.legacy and self.used == 1:
+            note = '旧版自动抽检按单组排名，未执行新版的三组联合检测'
+        elif self.used is None:
             note = '旧记录缺少有效组数或置信度，无法复核'
         elif self.used != PROBE_COUNT:
             note = '有效样本不足，只显示候选排名'
@@ -241,8 +246,10 @@ class AutoProbe:
             for row in saved['records'][:self.history.maxlen]:
                 # 旧自动抽检每次只排名一个样本，旧手动记录可能只有部分成功。
                 row.pop('retry_limit', None)
-                if 'used' not in row and row.get('winner') and not row.get('manual'):
-                    row['used'] = 1
+                if 'used' not in row:
+                    row['legacy'] = True
+                    if row.get('winner') and not row.get('manual'):
+                        row['used'] = 1
                 probe = Probe(source=Turn(**row.pop('source')), **row)
                 if not all(isinstance(x, str) for x in (probe.source.thread, probe.source.turn,
                            probe.source.effort, probe.reason, probe.status, probe.detail, probe.winner, probe.target)):
@@ -252,8 +259,13 @@ class AutoProbe:
                         or any(v is not None and (type(v) not in (int, float) or not 0 <= v <= 1)
                                for v in (probe.confidence, probe.runner_up))
                         or type(probe.finished_at) not in (int, float) or not 0 < probe.finished_at <= time.time()+5
-                        or type(probe.manual) is not bool or probe.winner and probe.status != probe.winner):
+                        or type(probe.legacy) is not bool or type(probe.manual) is not bool
+                        or probe.winner and probe.status != probe.winner):
                     raise ValueError
+                # 兼容已经由早期 1.1.1 读入并重新保存过的旧摘要。
+                if probe.winner and (probe.used is None or
+                        (probe.used == 1 and not probe.manual and '单样本排名 · ' in probe.detail)):
+                    probe.legacy = True
                 self.history.append(probe)
         except (OSError, KeyError, TypeError, ValueError):
             self.history.clear()
