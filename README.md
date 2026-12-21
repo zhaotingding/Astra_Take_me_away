@@ -23,7 +23,7 @@
 2. 运行安装包，选择安装位置和主题。安装版已包含所需的 Python 和 Node.js 运行环境。
 3. 进入 Codex 桌面版的对话，展开浮窗查看详情。点击顶部版本号可以检查更新。
 
-**自动抽检会消耗额度。** 首次启动时，已登录且没有保存过设置的用户默认抽检每个新对话的首轮，后续每轮独立抽检概率为 20%。每次命中串行请求 3 次，不自动补抽。升级保留开关和概率，旧版补抽设置不再生效。只需本地监测时，在「模型指纹 → 自动抽检」点「全部关闭」。抽检按该轮记录的推理档位独立请求 Astra 6.3，不携带聊天正文，结果无法证明原回答使用的模型或算力。
+**自动抽检会消耗额度。** 首次启动时，已登录且没有保存过设置的用户默认抽检每个新对话的首轮，后续每轮独立抽检概率为 20%。每次命中并发请求 3 次。只有题目明确被拒时，才为该组换语言补测 1 次，每批最多 6 次请求。升级保留开关和概率。只需本地监测时，在「模型指纹 → 自动抽检」点「全部关闭」。抽检按该轮记录的推理档位独立请求 Astra 6.3，不携带聊天正文，结果无法证明原回答使用的模型或算力。
 
 **[AntTrail · 蚁径](https://github.com/zhaotingding/anttrail)**　第一次跑通测试，Agent 把步骤写成 Skill。换个对话或客户端，再说一句「跑测试」，下一位 Agent 就能按需自动加载这份经验。点击浮窗费用标题右侧的 AntTrail 查看介绍和项目链接。
 
@@ -48,7 +48,7 @@ Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it
 2. Run the installer, choose a folder, and select a theme. Python and Node.js are bundled.
 3. Open a conversation in Codex Desktop and expand the overlay. Click the version number to check for updates.
 
-**Automatic probes consume quota.** On first launch, signed-in users with no saved settings get one probe on the first turn of each new chat and a 20% chance on each later turn. Each hit sends three requests in sequence, with no automatic retries. Existing switches and probabilities are preserved. The previous retry setting no longer applies. For local monitoring only, choose 模型指纹 → 自动抽检 → 全部关闭 (disable all). Each probe requests Astra 6.3 at the logged reasoning effort without sending chat text. It cannot establish which model or compute budget served the original response.
+**Automatic probes consume quota.** On first launch, signed-in users with no saved settings get one probe on the first turn of each new chat and a 20% chance on each later turn. Each batch starts three requests concurrently. Only a prompt rejection triggers one replacement in another language for that sample, up to six requests per batch. Existing switches and probabilities are preserved. For local monitoring only, choose 模型指纹 → 自动抽检 → 全部关闭 (disable all). Each probe requests Astra 6.3 at the logged reasoning effort without sending chat text. It cannot establish which model or compute budget served the original response.
 
 **[AntTrail](https://github.com/zhaotingding/anttrail)** lets an agent save a working setup as a project skill. An agent in a new chat or another client can load the steps when needed, cite the source, and update them as the project changes. Click AntTrail beside the cost heading for details and a link to the project.
 

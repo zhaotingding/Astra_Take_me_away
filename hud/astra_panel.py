@@ -319,8 +319,9 @@ class ModelPanel(QDialog):
         self.result_msg.setText('仅在本机计算。请保留原始顺序，每组约 300 个 1 到 355 之间的整数。')
 
     def busy(self, running):
-        for item in (self.run_btn, self.clear_btn, self.score_btn, *self.inputs):
+        for item in (self.clear_btn, self.score_btn, *self.inputs):
             item.setEnabled(not running)
+        self.refresh_effort()
         self.stop_btn.setVisible(running)
         if running:
             self.probe_timer.start()
@@ -334,11 +335,19 @@ class ModelPanel(QDialog):
             self.identity.setText('按触发轮次的推理档位抽检')
         else:
             self.identity.setText(f'独立抽测  ·  {TARGET_SHORT_LABEL}  /  ' + effort_text(effort))
+        if self.host.auto_probe.running:
+            self.run_btn.setEnabled(False)
+            self.run_btn.setText('自动抽检中 · 本批结束后可手动抽测')
+            return
         self.run_btn.setEnabled(bool(effort) and not self.task and not self.host._demo_mode)
-        self.run_btn.setText(f'抽测 3 次 · {effort_text(effort)} · 使用额度' if effort else '等待本轮推理档位 · 暂不抽测')
+        self.run_btn.setText(f'并发抽测 {PROBE_COUNT} 组 · {effort_text(effort)} · 使用额度' if effort else '等待本轮推理档位 · 暂不抽测')
 
     def run_probe(self, manual):
         if self.task:
+            return
+        # 刷新间隔内自动批次可能已启动。粘贴样本的本地计分仍然可用。
+        if not manual and self.host.auto_probe.running:
+            self.refresh_effort()
             return
         self.empty_bars()
         try:
@@ -363,7 +372,7 @@ class ModelPanel(QDialog):
             return
         self.busy(True)
         self.result_title.setText('正在本机计分…' if manual else '正在独立抽测…')
-        self.result_msg.setText('正在载入参考库。' if manual else '依次采集 3 组数字。停止后不会自动重试。')
+        self.result_msg.setText('正在载入参考库。' if manual else f'并发采集 {PROBE_COUNT} 组数字。仅被拒的组换语言补测一次。')
 
     def poll_probe(self):
         task = self.task
@@ -374,7 +383,7 @@ class ModelPanel(QDialog):
             if elapsed > (45 if task.manual else BATCH_TIMEOUT):
                 self.finish_probe('超时', '抽测超时，可重新取样。')
                 self.result_title.setText('检测超时')
-                self.result_msg.setText('已停止，未自动重试。')
+                self.result_msg.setText('已停止本批请求。')
             elif not task.manual:
                 self.result_title.setText(f'正在独立抽测  ·  已用 {elapsed} 秒')
             return
@@ -393,7 +402,8 @@ class ModelPanel(QDialog):
             verdict = '  ·  ' + self.pending_probe.verdict if self.pending_probe else ''
             self.result_title.setText(f"{kind}  ·  {clock_text(time.time())}  ·  有效 {result['used']}/{PROBE_COUNT}{verdict}")
             counts = ' / '.join(str(n) if n is not None else '失败' for n in result['counts'])
-            self.result_msg.setText(f"各组数字数  {counts}    ·    库内前 3 名，共 {result['bank']} 个候选。")
+            summary = f"各组数字数  {counts}    ·    库内前 3 名，共 {result['bank']} 个候选。"
+            self.result_msg.setText(summary + ('\n' + result['replacement_note'] if result.get('replacement_note') else ''))
             for i, ((model, prob), (name, bar, value)) in enumerate(zip(result['ranked'], self.bars), 1):
                 name.setText(f'{i}    {model}')
                 name.show()
@@ -421,7 +431,7 @@ class ModelPanel(QDialog):
     def cancel(self):
         self.finish_probe('已停止', '手动抽测已停止。')
         self.result_title.setText('已停止')
-        self.result_msg.setText('未自动重试。已经发送的请求仍可能占用额度。')
+        self.result_msg.setText('不会再发新请求。已经发送的请求仍可能占用额度。')
 
     def shutdown(self):
         self.pending_probe = None
@@ -449,7 +459,7 @@ class ModelPanel(QDialog):
             toggle = button('已关闭', self.save_auto, 'toggle')
             toggle.setCheckable(True)
             toggle.setAccessibleName(title)
-            toggle.setToolTip(f'按触发轮次的推理档位独立请求 {TARGET_SHORT_LABEL}，每批 3 次，均消耗额度。')
+            toggle.setToolTip(f'按触发轮次档位请求 {TARGET_SHORT_LABEL}，并发 3 组，含补测最多 6 次。')
             toggle.setFixedSize(86, 32)
             self.toggles.append(toggle)
             grid.addWidget(label(title, 'section'), i*2, 0)
@@ -473,7 +483,7 @@ class ModelPanel(QDialog):
         grid.addLayout(horizontal(label(f'每轮概率  ·  默认 {DEFAULT_PERCENT}%', 'note'), None,
                                   minus, self.rate, plus), 4, 0, 1, 2)
         grid.addWidget(label('每批取样', 'note'), 5, 0)
-        grid.addWidget(label('3 次  ·  不自动补抽', 'field'), 5, 1, Qt.AlignRight)
+        grid.addWidget(label(f'{PROBE_COUNT} 路并发  ·  被拒换语言 1 次', 'field'), 5, 1, Qt.AlignRight)
         line.addWidget(card)
         self.auto_hint = label('', 'note', True)
         line.addWidget(self.auto_hint)
@@ -526,8 +536,8 @@ class ModelPanel(QDialog):
             self.rate.setValue(auto.percent)
             self.rate.blockSignals(False)
         self.rate.setDisabled(self.host._demo_mode)
-        self.request_hint.setText(f'每次命中会向 {TARGET_SHORT_LABEL} 串行请求 {PROBE_COUNT} 次，逐次消耗额度。'
-                                  '不发送聊天正文，档位未知时跳过。')
+        self.request_hint.setText(f'每次命中会向 {TARGET_SHORT_LABEL} 并发请求 {PROBE_COUNT} 次。仅被拒的组换语言补测一次，'
+                                  '每批最多 6 次，均消耗额度。不发送聊天正文，档位未知时跳过。')
         self.auto_mode.setText('当前模式  ·  ' + auto.mode)
         self.all_off.setEnabled(enabled and not self.host._demo_mode)
         for toggle, checked in zip(self.toggles, (auto.new, auto.random)):
@@ -596,9 +606,10 @@ class ModelPanel(QDialog):
         self.probe_records.setFixedHeight(142)
         line.addWidget(self.probe_records)
         line.addWidget(label(f'独立抽测  ·  {TARGET_LABEL}', 'section'))
-        line.addWidget(label('按当前对话最近记录的推理档位串行请求 3 次。每次消耗额度，不发送聊天正文，不自动补抽。',
+        line.addWidget(label(f'按当前对话最近记录的推理档位并发请求 {PROBE_COUNT} 次。仅被拒的组换语言补测一次，'
+                             '每批最多 6 次，均消耗额度，不发送聊天正文。',
                              'note', True))
-        self.run_btn = button('抽测 3 次 · 使用额度', lambda: self.run_probe(False), 'primary')
+        self.run_btn = button(f'并发抽测 {PROBE_COUNT} 组 · 使用额度', lambda: self.run_probe(False), 'primary')
         self.stop_btn = button('停止', self.cancel)
         self.stop_btn.hide()
         line.addLayout(horizontal(self.run_btn, self.stop_btn))

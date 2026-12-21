@@ -290,13 +290,13 @@ class AutoProbeTests(unittest.TestCase):
         for action in ('已停止', '超时'):
             self.auto.consider([Turn('a',str(uuid4()),time.time()+1,True,'high')])
             self.auto.tick()
-            task.start = time.monotonic()-400
+            task.start = time.monotonic() - 385
             self.auto.tick()
             self.assertIsNotNone(self.auto.running)
             if action == '已停止':
                 self.auto.cancel()
             else:
-                task.start -= 171
+                task.start -= 6
             self.auto.tick()
             self.assertEqual(self.auto.history[0].status, action)
             self.assertIsNone(self.auto.running)

@@ -128,10 +128,32 @@ class PanelTests(unittest.TestCase):
         with patch('astra_panel.Detection') as run:
             QTest.mouseClick(panel.run_btn, Qt.LeftButton)
             run.assert_called_once_with(effort='high', home=self.win.meter.home)
+            self.assertIn('并发采集 3 组', panel.result_msg.text())
             panel.cancel()
         QTest.mouseClick(panel.live_tab, Qt.LeftButton)
         self.assertIn('High', panel.identity.text())
         self.assertNotIn('Max', panel.message.text())
+
+    def test_manual_batch_cannot_overlap_running_auto_batch(self):
+        from auto_probe import Probe, Turn
+        self.click_region('model-probe')
+        panel = self.win._watch_dialog
+        auto = self.win.auto_probe
+        auto.running = Probe(Turn('other','turn',1,True,'high'), '新对话', '抽测中', attempts=1)
+        with patch('astra_panel.visible_watch', return_value=dict(probe_effort='high', turn='t')), \
+                patch('astra_panel.Detection') as run:
+            panel.refresh_effort()
+            self.assertFalse(panel.run_btn.isEnabled())
+            self.assertIn('自动抽检中', panel.run_btn.text())
+            panel.run_probe(False)
+            run.assert_not_called()
+            self.assertTrue(panel.score_btn.isEnabled())
+            auto.cancel()
+            panel.refresh_effort()
+            self.assertTrue(panel.run_btn.isEnabled())
+            QTest.mouseClick(panel.run_btn, Qt.LeftButton)
+            run.assert_called_once_with(effort='high', home=self.win.meter.home)
+            panel.cancel()
 
     def test_first_launch_auto_tab_and_disable(self):
         from auto_probe import AutoProbe
@@ -145,7 +167,7 @@ class PanelTests(unittest.TestCase):
         QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
         self.assertEqual([b.isChecked() for b in panel.toggles], [True, True])
         self.assertEqual(panel.rate.value(), 20)
-        self.assertIn('串行请求 3 次', panel.request_hint.text())
+        self.assertIn('并发请求 3 次', panel.request_hint.text())
         QTest.mouseClick(panel.all_off, Qt.LeftButton)
         restored = AutoProbe(win.meter.home, win.meter.data)
         self.addCleanup(restored.close)
@@ -171,7 +193,7 @@ class PanelTests(unittest.TestCase):
             QTest.keyClicks(panel.rate, '37')
             QTest.keyClick(panel.rate, Qt.Key_Return)
             self.assertEqual(win.auto_probe.mode, '随机 37%')
-            self.assertIn('串行请求 3 次', panel.request_hint.text())
+            self.assertIn('并发请求 3 次', panel.request_hint.text())
             QTest.mouseClick(panel.all_off, Qt.LeftButton)
             self.assertFalse(any(btn.isChecked() for btn in panel.toggles))
             self.assertFalse(win.auto_probe.new or win.auto_probe.random)
@@ -217,7 +239,8 @@ class PanelTests(unittest.TestCase):
             task.start = time.monotonic()
             task.effort = 'high'
             task.proc.poll.return_value = 0
-            task.read.return_value = dict(used=3, counts=[300]*3, bank=84, ranked=[(TARGET,.85), ("other", .14)])
+            task.read.return_value = dict(used=3, counts=[300]*3, bank=84, ranked=[(TARGET,.85), ("other", .14)],
+                                          replacement_note='拒绝后换题 · 第2组 de→fr 成功')
             QTest.mouseClick(panel.run_btn, Qt.LeftButton)
             self.win.thread = 'other'
             panel.poll_probe()
@@ -225,6 +248,8 @@ class PanelTests(unittest.TestCase):
             self.win.thread = 'local'
             self.assertEqual(self.win._probe_signal(), 'uncertain')
             self.assertIn('85.0%', panel.probe_records.topLevelItem(0).toolTip(4))
+            self.assertIn('第2组 de→fr 成功', panel.result_msg.text())
+            self.assertIn('第2组 de→fr 成功', panel.auto_table.topLevelItem(0).toolTip(4))
             panel.refresh()
             for table in (panel.auto_table, panel.probe_records):
                 self.assertEqual(table.topLevelItemCount(), 1)

@@ -1,4 +1,4 @@
-"""只观察桌面用户新发起的轮次，每次命中串行采集三组独立样本。"""
+"""只观察桌面用户新发起的轮次，每批并发采集三组独立样本，批次间排队。"""
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -193,6 +193,8 @@ class Probe:
             self.runner_up = ranked[1][1] if len(ranked) > 1 else None
         names = [name if prob is None else f'{name} {prob:.1%}' for name, prob in ranked]
         self.detail = ' / '.join(names)
+        if result.get('replacement_note'):
+            self.detail += '\n' + result['replacement_note']
 
     @property
     def display_status(self):
@@ -381,7 +383,7 @@ class AutoProbe:
     def _poll_result(self):
         if self.task.proc.poll() is None:
             if time.monotonic() - self.task.start > BATCH_TIMEOUT:
-                self._finish('超时', '已停止，未自动重试。')
+                self._finish('超时', '已停止本批请求。')
             return
         try:
             result = self.task.read()

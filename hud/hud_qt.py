@@ -925,7 +925,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         value = super().build_status_payload(geometry_str)
         auto = self.auto_probe
         latest = self._latest_probe()
-        value['auto_probe'] = dict(mode=auto.mode, retries=0, samples_per_probe=PROBE_COUNT,
+        value['auto_probe'] = dict(mode=auto.mode, retries=0, rejected_retries_per_sample=1,
+                                   samples_per_probe=PROBE_COUNT,
                                    running=bool(auto.running), queued=len(auto.queue),
                                    completed=sum(not p.manual for p in auto.history), error=auto.error or auto.history_error)
         value['fingerprint'] = dict(signal=latest.signal if latest else 'idle',

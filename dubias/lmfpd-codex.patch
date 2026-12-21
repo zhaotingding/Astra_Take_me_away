@@ -1,5 +1,5 @@
 diff --git a/bin/detect-a0cx715z.js b/bin/detect-a0cx715z.js
-index 69bbe9a..7c47ce6 100644
+index 69bbe9a..773d4db 100644
 --- a/bin/detect-a0cx715z.js
 +++ b/bin/detect-a0cx715z.js
 @@ -62,6 +62,10 @@ async function requestCodexCliSample(executable, options, challenge, signal, upd
@@ -22,3 +22,71 @@ index 69bbe9a..7c47ce6 100644
      ];
      if (options.config.effort)
        args.push("-c", `model_reasoning_effort=${JSON.stringify(options.config.effort)}`);
+@@ -137,6 +141,8 @@ async function requestCodexCliSample(executable, options, challenge, signal, upd
+         turnCompleted = true;
+       } else if (event.type === "turn.failed") {
+         const detail = record(event.error);
++        if (detail.codex_error_info === "invalid_prompt" || detail.code === "invalid_prompt")
++          sample.promptRejected = true;
+         errors.push(cleanText(typeof detail.message === "string" ? detail.message : "Codex CLI turn failed."));
+       } else if (event.type === "error") {
+         errors.push(cleanText(typeof event.message === "string" ? event.message : "Codex CLI reported an error."));
+@@ -166,6 +172,9 @@ async function requestCodexCliSample(executable, options, challenge, signal, upd
+       errors.push("Codex CLI did not complete its turn.");
+     if (!finalText)
+       errors.push("Codex CLI returned no final agent message.");
++    // 仅识别 Codex 结构化事件内明确的题目拒绝，不匹配 stderr 或数字回答。
++    if (!turnCompleted && !finalText && errors.some(message => /^invalid[ _]prompt\b/i.test(message)))
++      sample.promptRejected = true;
+     if (errors.length && result.stderr.trim())
+       errors.push(result.stderr.trim());
+     if (errors.length)
+diff --git a/bin/fpd-rx6pg6c2.js b/bin/fpd-rx6pg6c2.js
+index 3a2cf8e..cc072ae 100644
+--- a/bin/fpd-rx6pg6c2.js
++++ b/bin/fpd-rx6pg6c2.js
+@@ -414,12 +414,14 @@ var LANGUAGES = {
+     start: "Bắt đầu xuất trực tiếp từ giá trị đầu tiên đã chọn; không lặp lại số lượng, phạm vi hay hướng dẫn trước chuỗi."
+   }
+ };
+-var TEMPLATES = Object.values(LANGUAGES);
+-function generateChallenges(count = 3, usedLengths = []) {
++var TEMPLATES = Object.keys(LANGUAGES);
++function generateChallenges(count = 3, usedLengths = [], excludedLanguage) {
+   return uniqueLengths(count, usedLengths).map((length, index) => {
+-    const language = choose(TEMPLATES);
++    const languageId = choose(TEMPLATES.filter(id => id !== excludedLanguage));
++    const language = LANGUAGES[languageId];
+     return {
+       id: `probe-${index + 1}-${crypto.randomUUID()}`,
++      languageId,
+       expected_count: length,
+       prompt: [
+         choose(language.openings),
+@@ -490,10 +492,24 @@ async function runRound(round, options, bank, detector, signal, onSample, reques
+   const worker = async () => {
+     while (!signal.aborted && next < round.challenges.length) {
+       const index = next++;
+-      round.samples[index] = await request(options, round.challenges[index], signal, (sample) => {
++      const update = (sample) => {
+         round.samples[index] = sample;
+         onSample(index);
+-      });
++      };
++      const original = round.challenges[index];
++      const first = await request(options, original, signal, update);
++      round.samples[index] = first;
++      // 只为浮窗自动生成的数字题另取一道，保留同批其他组和原始位置。
++      if (options.codexCli && !options.challenges && !options.retries &&
++          process.env.ASTRA_REPLACE_REJECTED_SAMPLE === "1" && !signal.aborted &&
++          first.state === "failed" && first.promptRejected && original.languageId) {
++        const lengths = round.challenges.map(item => item.expected_count);
++        const [nextChallenge] = generateChallenges(1, lengths, original.languageId);
++        round.challenges[index] = nextChallenge;
++        const replacement = await request(options, nextChallenge, signal, update);
++        replacement.replacedLanguage = original.languageId;
++        round.samples[index] = replacement;
++      }
+     }
+   };
+   await Promise.all(Array.from({ length: options.parallel }, worker));

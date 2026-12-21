@@ -17,7 +17,8 @@ CLI = TOOLS / 'node_modules' / 'lmfpd' / 'bin' / 'fpd.js'
 NODE = TOOLS / 'node.exe'
 PROBE_COUNT = 3
 REQUEST_TIMEOUT = 180
-BATCH_TIMEOUT = PROBE_COUNT * REQUEST_TIMEOUT + 30
+# 三组并发，每组最多再取一道题，另留启动和计分时间。
+BATCH_TIMEOUT = 2 * REQUEST_TIMEOUT + 30
 
 
 def pasted_samples(blocks):
@@ -43,9 +44,26 @@ class ProbeError(ValueError):
 
 
 class RejectedSample(ProbeError):
-    """Only this detector outcome qualifies for a fresh independent sample."""
-    def __init__(self):
-        super().__init__('样本特征异常', '未出分。相邻数字的变化不符合参考库特征，无法生成排名。')
+    """本地特征不合格不会触发新的请求。"""
+    def __init__(self, note=''):
+        super().__init__('样本特征异常', '未出分。相邻数字的变化不符合参考库特征，无法生成排名。' + note)
+
+
+def _replacement_note(one):
+    # 摘要只保留组号、语言及结果，不保留题目、输出或服务端原始错误。
+    notes = []
+    for i, (sample, question) in enumerate(zip(one.get('samples', []), one.get('challenges', [])), 1):
+        before, after = sample.get('replacedLanguage'), question.get('languageId')
+        if not before:
+            continue
+        if not all(isinstance(v, str) and re.fullmatch('[a-z]{2,3}', v) for v in (before, after)):
+            raise ValueError
+        if sample.get('state') in ('complete', 'truncated'):
+            outcome = '成功'
+        else:
+            outcome = '再次被拒' if sample.get('promptRejected') else '失败'
+        notes.append(f'第{i}组 {before}→{after} {outcome}')
+    return '拒绝后换题 · ' + '，'.join(notes) if notes else ''
 
 
 def read_result(raw, code):
@@ -54,9 +72,12 @@ def read_result(raw, code):
         one = report['rounds'][0]
         result = one.get('analysis') or {}
         rows = result.get('results') or []
+        note = _replacement_note(one)
         if result.get('decision') == 'not_model':
-            raise RejectedSample()
+            raise RejectedSample(note)
         if code or not rows or report.get('scored_rounds') != 1:
+            if note:
+                raise ProbeError('无有效排名', note)
             errors = ' '.join(str(s.get('error', '')) for s in one.get('samples', []))
             details = (errors + ' ' + str(one.get('error', ''))).lower()
             unknown = re.search(r'unknown configuration field .([a-z0-9_.-]+)', details)
@@ -89,7 +110,8 @@ def read_result(raw, code):
         # 只向界面公开数量和状态，不输出原始提示、答案、会话标识或命令行错误。
         samples = [s['count'] if s.get('state') in ('complete', 'truncated') else None
                    for s in one.get('samples', [])]
-        return dict(used=used, ranked=ranked, bank=report['bank']['models'], counts=samples)
+        return dict(used=used, ranked=ranked, bank=report['bank']['models'], counts=samples,
+                    replacement_note=note)
     except ProbeError:
         raise
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
@@ -134,10 +156,11 @@ class Detection:
                 path.write_text(json.dumps(samples), encoding='utf-8')
                 command.extend(['--input', str(path)])
             else:
-                # 每个挑战单独发给已登录的本机 Codex。禁止额外重试、分词探测和自动更新。
+                # 通用重试保持关闭，只有明确的题目拒绝允许在原位置换题一次。
                 command.extend(['--codex-cli-path', str(native_codex()), '--model', TARGET,
                                 '--effort', self.effort, '--count', str(PROBE_COUNT), '--repeat', '1',
-                                '--parallel', '1', '--retries', '0', '--timeout', str(REQUEST_TIMEOUT)])
+                                '--parallel', str(PROBE_COUNT), '--retries', '0',
+                                '--timeout', str(REQUEST_TIMEOUT)])
             # 只传 Windows 启动与网络环境，不传 API 密钥、工作目录或当前对话标识。
             allowed = {'SYSTEMROOT', 'WINDIR', 'PATH', 'PATHEXT', 'COMSPEC', 'USERPROFILE',
                        'USERNAME', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'PROGRAMDATA',
@@ -145,6 +168,9 @@ class Detection:
             env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
             if not self.manual:
                 env['CODEX_HOME'] = str(_probe_home(home, Path(self.temp.name)))
+                env['ASTRA_REPLACE_REJECTED_SAMPLE'] = '1'
+                # 取消任务时，三个 CLI 的临时工作目录随批次一起回收。
+                env['TEMP'] = env['TMP'] = self.temp.name
             self.proc = subprocess.Popen(command, cwd=self.temp.name, env=env, stdin=subprocess.DEVNULL,
                                          stdout=self.output, stderr=subprocess.DEVNULL,
                                          creationflags=subprocess.CREATE_NO_WINDOW)
@@ -166,6 +192,15 @@ class Detection:
             self.proc.kill()
             self.proc.wait(timeout=2)
         self.output.close()
+        # Windows 关闭 Job 后，子进程的工作目录句柄可能稍晚才释放。
+        for delay in (.01, .02, .04, .08, .16):
+            try:
+                self.temp.cleanup()
+                return
+            except OSError as exc:
+                if getattr(exc, 'winerror', None) not in (32, 145):
+                    raise
+                time.sleep(delay)
         self.temp.cleanup()
 
 

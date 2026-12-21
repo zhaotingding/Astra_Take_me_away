@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dubias_local import Detection, native_codex, pasted_samples, read_result, ProbeError, RejectedSample
+from dubias_local import CLI, NODE, Detection, native_codex, pasted_samples, read_result, ProbeError, RejectedSample
 
 
 class DetectionTests(unittest.TestCase):
@@ -46,13 +47,64 @@ class DetectionTests(unittest.TestCase):
             (home/'auth.json').touch()
             task = Detection(effort='high', home=home)
             self.assertEqual(Path(spawn.call_args.kwargs['env']['CODEX_HOME']), home)
+            self.assertEqual(spawn.call_args.kwargs['env']['ASTRA_REPLACE_REJECTED_SAMPLE'], '1')
             self.addCleanup(task.close)
             argv = spawn.call_args.args[0]
             for key, value in (('--model', 'gpt-6.3-astra'), ('--effort', 'high'),
-                               ('--count', '3'), ('--parallel', '1'), ('--repeat', '1'), ('--retries', '0')):
+                               ('--count', '3'), ('--parallel', '3'), ('--repeat', '1'),
+                               ('--retries', '0'), ('--timeout', '180')):
                 self.assertEqual(argv[argv.index(key) + 1], value)
             self.assertTrue(env.keys().isdisjoint(spawn.call_args.kwargs['env']))
             self.assertNotIn('--tokenizer', argv)
+
+    def test_concurrent_workers_replace_only_refused_samples_once(self):
+        # 使用锁定版本的真实调度器，注入本地请求函数，避免触碰登录和网络。
+        script = """
+        import assert from 'node:assert/strict';
+        import {runDetection} from './fpd-rx6pg6c2.js';
+        const options = {codexCli:true, count:3, parallel:3, repeat:1, retries:0};
+        for (const rejected of [[], [1], [0,1,2]]) {
+            const calls = [];
+            const releases = [];
+            async function request(_, question) {
+                const n = calls.push(question) - 1;
+                if (n < 3) await new Promise(resolve => releases.push(resolve));
+                return {state:'failed', promptRejected:n >= 3 || rejected.includes(n)};
+            }
+            const result = runDetection(options, {}, {}, () => {}, new AbortController().signal,
+                                        undefined, undefined, request);
+            assert.equal(releases.length, 3);
+            releases.reverse().forEach(done => done());
+            const [round] = (await result).rounds;
+            assert.equal(calls.length, 3 + rejected.length);
+            for (const [i, question] of round.challenges.entries()) {
+                if (rejected.includes(i)) {
+                    assert.notEqual(question.languageId, calls[i].languageId);
+                    assert.equal(round.samples[i].replacedLanguage, calls[i].languageId);
+                } else {
+                    assert.equal(question, calls[i]);
+                }
+            }
+        }
+        """
+        subprocess.run([str(NODE), '--input-type=module', '-e', script], cwd=CLI.parent,
+                       env=dict(os.environ, ASTRA_REPLACE_REJECTED_SAMPLE='1'), check=True, timeout=20)
+
+    def test_retry_note_preserves_slot_and_final_score_only(self):
+        samples = [dict(state='complete', count=310), dict(state='failed', promptRejected=True,
+                   replacedLanguage='it', error='private error'), dict(state='complete', count=320)]
+        analysis = dict(used_outputs=2, decision='partial', results=[dict(model='leader')])
+        report = dict(bank=dict(models=84), scored_rounds=1, rounds=[dict(samples=samples,
+                      analysis=analysis, challenges=[{}, dict(languageId='ja'), {}])])
+        result = read_result(json.dumps(report), 0)
+        self.assertEqual(result['counts'], [310, None, 320])
+        self.assertEqual(result['replacement_note'], '拒绝后换题 · 第2组 it→ja 再次被拒')
+        self.assertNotIn('private error', str(result))
+        samples[1] = dict(state='complete', count=302, replacedLanguage='it')
+        analysis.update(used_outputs=3, decision='full')
+        result = read_result(json.dumps(report), 0)
+        self.assertEqual(result['counts'], [310, 302, 320])
+        self.assertIn('第2组 it→ja 成功', result['replacement_note'])
 
     def test_only_independent_probes_get_private_instruction_context(self):
         with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
