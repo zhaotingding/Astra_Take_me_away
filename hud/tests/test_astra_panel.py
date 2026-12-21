@@ -187,7 +187,7 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(dialog.theme.currentData(), self.win.skin)
         self.assertFalse(dialog.timer.isActive())
 
-    def test_manual_probe_belongs_to_starting_conversation_and_not_auto_table(self):
+    def test_manual_probe_belongs_to_starting_conversation_in_both_tables(self):
         import time
         t = SessionTelemetry(Path('unused'), 'local')
         t.consume(dict(type='event_msg', payload=dict(type='task_started', turn_id='t')))
@@ -210,11 +210,60 @@ class PanelTests(unittest.TestCase):
             self.win.thread = 'local'
             self.assertEqual(self.win._probe_signal(), 'match')
             self.assertIn('85.0%', panel.probe_records.topLevelItem(0).toolTip(4))
-            self.assertEqual(panel.auto_table.topLevelItemCount(), 0)
-            self.assertEqual(panel.probe_records.topLevelItem(0).text(2), '手动三次')
+            panel.refresh()
+            for table in (panel.auto_table, panel.probe_records):
+                self.assertEqual(table.topLevelItemCount(), 1)
+                self.assertEqual(table.topLevelItem(0).text(2), '手动三次')
+                self.assertTrue(table.topLevelItem(0).font(0).bold())
             task.manual = True
             panel.inputs[0].setPlainText('1 2 3 ' * 50)
             QTest.mouseClick(panel.score_btn, Qt.LeftButton)
             panel.poll_probe()
             self.assertEqual(len(self.win.auto_probe.history), 1)
             self.assertEqual(run.call_count, 2)
+
+    def test_both_tables_pin_hud_completion_across_threads_and_pending_jobs(self):
+        import time
+        from auto_probe import Probe, Turn, probe_time
+        from PySide6.QtGui import QPainter
+        win = self.win
+        auto = win.auto_probe
+        now = time.time()
+
+        def completed(thread, at, manual):
+            return Probe(Turn(thread, 'turn', at-120, False, 'high'), '手动三次' if manual else '随机 20%',
+                         TARGET, attempts=1, finished_at=at, winner=TARGET, manual=manual)
+
+        manual = completed('local', now-90, True)
+        earlier = completed('local', now-180, False)
+        other = completed('other', now-30, False)
+        stopped = completed('local', now-20, False)
+        stopped.status = '已停止'
+        auto.history.extend([stopped, other, earlier, manual])
+        auto.queue.append(Probe(Turn('local', 'queued', now-5, False, 'high'), '新对话'))
+        self.click_region('model-probe')
+        panel = win._watch_dialog
+        for thread, expected in (('local', manual), ('other', other)):
+            win.thread = thread
+            win.draw()
+            drawn = []
+            class Capture(QPainter):
+                def drawText(self, *args):
+                    drawn.extend(x for x in args if isinstance(x, str))
+                    return super().drawText(*args)
+            with patch('hud_qt.QPainter', Capture):
+                win.grab()
+            stamp = probe_time(expected.finished_at)
+            self.assertIn('最近抽检 ' + stamp, drawn)
+            for tab, table in ((panel.auto_tab, panel.auto_table), (panel.probe_tab, panel.probe_records)):
+                QTest.mouseClick(tab, Qt.LeftButton)
+                self.assertEqual(table.topLevelItemCount(), 5)
+                self.assertEqual(table.topLevelItem(0).text(0), stamp)
+                self.assertEqual(table.topLevelItem(0).text(2), expected.reason)
+                self.assertEqual(table.topLevelItem(1).text(0), '—')
+                self.assertTrue(table.topLevelItem(0).font(0).bold())
+        win.thread = 'no-probes'
+        panel.refresh()
+        self.assertIsNone(win._latest_probe())
+        self.assertFalse(panel.auto_table.topLevelItem(0).font(0).bold())
+        self.assertIn('本对话暂无抽检', panel.auto_status.text())

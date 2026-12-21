@@ -219,8 +219,8 @@ class AutoProbe:
 
     def latest(self, thread):
         if thread:
-            return next((p for p in self.history if p.source.thread == thread and p.attempts
-                         and p.status != '已停止'), None)
+            return max((p for p in self.history if p.source.thread == thread and p.attempts
+                        and p.finished_at and p.status != '已停止'), key=lambda p: p.finished_at, default=None)
 
     @property
     def mode(self):

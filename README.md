@@ -2,7 +2,7 @@
 
 [简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-**Windows x64** · Codex Desktop · v1.0.5
+**Windows x64** · Codex Desktop · v1.0.6
 
 ## 简体中文
 

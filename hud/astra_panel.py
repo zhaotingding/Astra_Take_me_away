@@ -485,19 +485,19 @@ class ModelPanel(QDialog):
         self.stop_auto = button('停止本次', self.cancel_auto)
         self.stop_auto.setToolTip('停止当前抽检，保留开关。已发请求仍可能消耗额度。')
         self.auto_status = label('', 'sub', True)
-        line.addLayout(horizontal(label('自动抽检记录', 'section'), self.auto_status, None, self.stop_auto))
+        line.addLayout(horizontal(label('全部抽检记录', 'section'), self.auto_status, None, self.stop_auto))
         self.auto_table = self.record_table()
         line.addWidget(self.auto_table, 1)
         line.addWidget(label('仅跟踪开启后桌面端新发送的用户轮次。关闭面板后仍按设置运行，'
                              '退出浮窗后停止。独立抽检不代表原对话的后台模型。', 'sub', True))
-        self.last_rows = {}
+        self.last_rows = None
         return box
 
     @staticmethod
     def record_table():
         table = QTreeWidget()
         table.setRootIsDecorated(False)
-        table.setHeaderLabels(['时间', '对话', '触发方式', '档位', '首选 / 状态'])
+        table.setHeaderLabels(['完成时间', '对话', '触发方式', '档位', '首选 / 状态'])
         for index, width in enumerate((88, 77, 78, 66)):
             table.setColumnWidth(index, width)
         table.setMinimumHeight(108)
@@ -542,34 +542,52 @@ class ModelPanel(QDialog):
             hint = '只抽新对话首轮。重开旧对话、切换窗口不会触发。'
         self.auto_hint.setText('演示模式不启动自动抽检。' if self.host._demo_mode else auto.history_error or auto.error or hint)
         self.stop_auto.setEnabled(bool(auto.running))
-        items = list(reversed(auto.queue)) + ([auto.running] if auto.running else []) + list(auto.history)
+        self.refresh_records()
+
+    def refresh_records(self):
+        auto = self.host.auto_probe
+        # 首行与浮窗使用同一条完成记录。其他对话、排队和手动任务都保留。
+        latest = self.host._latest_probe()
+        items = [p for p in (latest, self.pending_probe, auto.running) if p]
+        items.extend(auto.queue)
+        items.extend(p for p in auto.history if p is not latest)
         names = {s['id']: s.get('name') for s in self.host.sessions} if items else {}
-        automatic = [r for r in items if not r.manual]
-        if self.pending_probe:
-            items.insert(0, self.pending_probe)
-        self.auto_status.setText(f'{len(automatic)} 条 · {len(auto.queue)} 条排队' if automatic else
-                                 ('暂无记录 · 等待命中' if enabled else '未开启自动抽检'))
-        self.probe_status.setText(auto.history_error or ('手动与自动 · 最近 30 条' if items else '暂无抽检 · 本地计分不计入'))
-        for table, probes in ((self.auto_table, automatic), (self.probe_records, items)):
-            table.setVisible(bool(probes))
-            rows = [(r.finished_at or r.source.at, names.get(r.source.thread) or r.source.thread[-8:],
-                     r.reason, effort_text(r.source.effort), r.display_status, r.detail) for r in probes]
-            if self.last_rows.get(table) == rows:
-                continue
+        summary = f'{len(items)} 条' if items else '暂无抽检记录'
+        if latest:
+            summary += ' · 首行对应浮窗'
+        elif items:
+            summary += ' · 本对话暂无抽检' if not self.host.loading else ' · 读取对话中'
+        if auto.queue:
+            summary += f' · {len(auto.queue)} 排队'
+        for status in (self.auto_status, self.probe_status):
+            status.setText(auto.history_error or summary)
+        rows = [(probe_time(p.finished_at) if p.finished_at else '—', p.finished_at, p is latest,
+                 names.get(p.source.thread) or p.source.thread[-8:], p.reason,
+                 effort_text(p.source.effort), p.display_status, p.detail) for p in items]
+        if self.last_rows == rows:
+            return
+        for table in (self.auto_table, self.probe_records):
+            table.setVisible(bool(rows))
             table.clear()
-            for at, name, reason, effort, status, detail in rows:
-                item = QTreeWidgetItem([probe_time(at), name, reason, effort, status])
-                item.setToolTip(0, time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(at)))
+            for stamp, at, pinned, name, reason, effort, status, detail in rows:
+                item = QTreeWidgetItem([stamp, name, reason, effort, status])
+                if pinned:
+                    font = table.font()
+                    font.setBold(True)
+                    item.setFont(0, font)
+                    item.setForeground(0, QColor(self.palette_data['accent']))
+                item.setToolTip(0, time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(at)) if at else '等待完成')
                 item.setToolTip(1, name)
                 item.setToolTip(3, '请求推理档位 · ' + effort)
                 item.setToolTip(4, status + ('\n' + detail if detail else ''))
                 table.addTopLevelItem(item)
-            self.last_rows[table] = rows
+            table.scrollToTop()
+        self.last_rows = rows
 
     def probe_page(self):
         box, line = page()
         self.probe_status = label('', 'sub')
-        line.addLayout(horizontal(label('抽检记录', 'section'), None, self.probe_status))
+        line.addLayout(horizontal(label('全部抽检记录', 'section'), None, self.probe_status))
         self.probe_records = self.record_table()
         self.probe_records.setFixedHeight(136)
         line.addWidget(self.probe_records)
@@ -629,6 +647,7 @@ class ModelPanel(QDialog):
             return
         self.skin = key
         self.palette_data = t
+        self.last_rows = None
         self.rendered = None
         surface, tile, fg, muted = (t[k] for k in ('surface', 'tile', 'fg', 'muted'))
         accent, edge = t['accent'], t['dim']
