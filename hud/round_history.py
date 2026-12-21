@@ -9,7 +9,7 @@ QUESTION_PAGE = 160
 
 
 def effort_name(value):
-    return {'xhigh': 'Extra High', 'extra_high': 'Extra High'}.get(value, value.title()) or '未记录'
+    return {'xhigh': 'Extra High', 'extra_high': 'Extra High'}.get(value, value.title() if value else '未记录')
 
 
 def speed_name(tier):

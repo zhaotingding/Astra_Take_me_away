@@ -20,7 +20,7 @@ from composer import ComposerStrip, composer_inks, free_composer_slot
 from costs import estimate
 from hud_model import (
     HUD_NAME,
-    quota_color,
+    compact_tokens, quota_color,
     VIEW_MODES,
     build_hud_snapshot,
     cost_buttons,
@@ -73,22 +73,6 @@ def snapshot_caption(at, now):
     recorded = time.localtime(at)
     pattern = '%H:%M:%S' if recorded[:3] == time.localtime(now)[:3] else '%m-%d %H:%M:%S'
     return '本地快照 · ' + time.strftime(pattern, recorded)
-
-
-def compact(n):
-    n = n or 0
-    return f'{n/1e6:.2f}M' if n >= 1e6 else f'{n/1e3:.1f}K' if n >= 1000 else str(n)
-
-
-def clock_left(ts):
-    if not ts:
-        return '未知'
-    left = int(ts - time.time())
-    if left <= 0:
-        return '待刷新'
-    if left >= 86400:
-        return f'{left//86400}天 {(left%86400)//3600}小时'
-    return f'{left//3600:02}:{left%3600//60:02}:{left%60:02}'
 
 
 class RuntimeEngine:
@@ -275,26 +259,7 @@ class RuntimeEngine:
         try:
             # Routing should not wait for a whole-history database scan.
             self.q.put(('catalog_event', (cache, 'catalog', read_catalog(self.meter.home))))
-            self.meter.scan()
-            names = {}
-            index = self.meter.home / 'session_index.jsonl'
-            if index.exists():
-                with index.open(encoding='utf-8') as f:
-                    for line in f:
-                        try:
-                            row = json.loads(line)
-                            names[row.get('id')] = row.get('thread_name') or row.get('title')
-                        except ValueError:
-                            pass
-            grouped = {}
-            for row in self.meter.db.execute('SELECT path,state FROM files ORDER BY mtime DESC'):
-                state = json.loads(row['state'])
-                ident = state.get('session')
-                if not ident:
-                    continue
-                item = grouped.setdefault(ident, dict(id=ident, files=[], name=names.get(ident) or ident[:18]))
-                item['files'].append(row['path'])
-            sessions = read_catalog(self.meter.home, list(grouped.values()))
+            sessions = cache.history()
             self.q.put(('catalog_event', (cache, 'sessions', sessions)))
         except Exception as exc:
             self.q.put(('catalog_event', (cache, 'read_notice', '历史索引读取失败 · ' + type(exc).__name__)))
@@ -343,20 +308,16 @@ class RuntimeEngine:
         self.exact = None
         self.current_turn = None
         self.last_exact = None
+        catalog = self.catalog_cache
         self.status = '读取当前对话数据中'
         self.cost_key = self.cost = None
         self.draw()
 
         def work():
             try:
-                # 合并目录索引路径与分段续写日志（含 *<ident>.jsonl 与 *<ident>_*.jsonl），避免漏读滚动切分后的新段
-                discovered = [
-                    str(p)
-                    for folder in ('sessions', 'archived_sessions')
-                    for pattern in ('*' + ident + '.jsonl', '*' + ident + '_*.jsonl')
-                    for p in (self.meter.home / folder).rglob(pattern)
-                ]
-                files = list(dict.fromkeys([*(candidate['files'] if candidate and candidate['files'] else ()), *discovered]))
+                known = candidate.get('files', []) if candidate else []
+                discovered = catalog.segments(ident, known)
+                files = list(dict.fromkeys([*known, *discovered]))
                 if not files:
                     raise FileNotFoundError('尚无该对话的本地用量记录')
                 tail = self.tails.get(ident) or SessionTelemetry(files, ident)
@@ -1479,7 +1440,7 @@ class Widget(RuntimeEngine):
     def speed_readout(self):
         if self.loading or self.rate is None:
             return '--'
-        number = compact(self.rate) if self.rate >= 10000 else f'{self.rate:.1f}'
+        number = compact_tokens(self.rate) if self.rate >= 10000 else f'{self.rate:.1f}'
         return ('~' if self.performance.get('kind') == 'recorded_lower_bound' else '') + number
 
     def speed_status(self, feedback):
@@ -1585,7 +1546,7 @@ class Widget(RuntimeEngine):
             totals = totals or {}
             output = self.tail.observed_output if self.tail and not self.loading else None
             usage = tuple(
-                compact(n) if n is not None else '—'
+                compact_tokens(n)
                 for n in (
                     output,
                     self.total if not self.loading else None,

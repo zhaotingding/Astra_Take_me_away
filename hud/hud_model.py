@@ -177,7 +177,7 @@ def speed_label(mode):
     tier = mode['tier']
     if tier == 'mixed':
         return '混合速度档', '本轮有多种档位或倍率，点击本轮费用查看逐请求记录。'
-    name = {'standard': '标准', 'fast': '快速', 'ultrafast': '超快速'}.get(tier, tier)
+    name = speed_name(tier).removesuffix('档')
     included, payg = mode['included'], mode['payg']
     if included and payg and included != payg:
         text = f'{name} · 套餐×{included} / 额度×{payg}'
@@ -293,7 +293,7 @@ def recent_turn_history(tail, limit=10):
     completed = [
         (ident, row)
         for ident, row in turns.items()
-        if isinstance(row, dict) and row.get('complete')
+        if row.get('complete')
     ]
     completed.sort(
         key=lambda item: (

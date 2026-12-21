@@ -34,6 +34,16 @@ def legacy(total=None, last=None, ts='2026-10-23T16:30:01Z'):
 
 
 class MeterTests(unittest.TestCase):
+    def test_offline_index_is_lazy_and_commits_once_per_batch(self):
+        self.assertFalse((self.m.data/'usage.sqlite3').exists())
+        for i in range(5):
+            self.write(meta(str(i))+[record(str(i))],name=str(i))
+        trace=[]
+        self.m.db.set_trace_callback(trace.append)
+        self.assertEqual(self.m.scan()['changed_files'],5)
+        self.assertEqual(trace.count('COMMIT'),1)
+        self.assertFalse(self.m.db.in_transaction)
+
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.home=Path(self.tmp.name)/'codex'; (self.home/'sessions').mkdir(parents=True)

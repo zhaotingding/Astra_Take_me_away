@@ -51,9 +51,21 @@ class Meter:
         self.data = Path(data or os.environ.get("CODEX_USAGE_DATA", str(ROOT / ".data"))).resolve()
         self.data.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
-        self.db = sqlite3.connect(self.data / "usage.sqlite3", check_same_thread=False, timeout=30)
-        self.db.row_factory = sqlite3.Row
-        self.db.executescript("""
+        self._db = None
+        self.status = {"scanning": False, "scanned_at": None, "files": 0, "errors": []}
+
+    @property
+    def db(self):
+        # The live HUD only uses paths. Open the offline report index on first use.
+        with self.lock:
+            if self._db is None:
+                self._db = self._open_index()
+            return self._db
+
+    def _open_index(self):
+        db = sqlite3.connect(self.data / "usage.sqlite3", check_same_thread=False, timeout=30)
+        db.row_factory = sqlite3.Row
+        db.executescript("""
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, offset INTEGER, size INTEGER,
               mtime INTEGER, state TEXT, errors INTEGER DEFAULT 0);
@@ -68,15 +80,16 @@ class Meter:
             CREATE TABLE IF NOT EXISTS limits(bucket TEXT PRIMARY KEY, ts TEXT, value TEXT);
             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
         """)
-        if 'turn' not in {r[1] for r in self.db.execute('PRAGMA table_info(events)')}:
-            self.db.execute("ALTER TABLE events ADD COLUMN turn TEXT DEFAULT ''")
-        parser = self.db.execute("SELECT value FROM meta WHERE key='parser_version'").fetchone()
+        if 'turn' not in {r[1] for r in db.execute('PRAGMA table_info(events)')}:
+            db.execute("ALTER TABLE events ADD COLUMN turn TEXT DEFAULT ''")
+        parser = db.execute("SELECT value FROM meta WHERE key='parser_version'").fetchone()
         if not parser or parser[0] != '3':
             # Only invalidate our derived index; the original files are never modified.
-            self.db.executescript('DELETE FROM events; DELETE FROM event_files; DELETE FROM files;')
-            self.db.execute("INSERT OR REPLACE INTO meta VALUES('parser_version','3')")
-        self.db.commit()
-        self.status = {"scanning": False, "scanned_at": None, "files": 0, "errors": []}
+            db.executescript('DELETE FROM events; DELETE FROM event_files; DELETE FROM files;')
+            db.execute("INSERT OR REPLACE INTO meta VALUES('parser_version','3')")
+        db.commit()
+        return db
+
 
     def _consume(self, obj, state, file):
         typ, p = obj.get("type"), obj.get("payload") or {}
@@ -162,13 +175,17 @@ class Meter:
             if not paths:
                 errors.append("未发现本地会话日志；云端或其他电脑的会话不在此范围内。")
             try:
+                self.db.execute("BEGIN")
                 for path in paths:
                     key = str(path)
+                    savepoint = False
                     try:
                         stat = path.stat()
                         old = self.db.execute("SELECT * FROM files WHERE path=?", (key,)).fetchone()
                         if old and old["size"] == stat.st_size and old["mtime"] == stat.st_mtime_ns:
                             continue
+                        self.db.execute("SAVEPOINT one_file")
+                        savepoint = True
                         state = {"session": path.stem, "model": "未知模型", "project": "未知项目"}
                         offset, invalid = 0, 0
                         if old and stat.st_size >= old["size"] and stat.st_size > old["offset"]:
@@ -199,14 +216,20 @@ class Meter:
                                     invalid += 1
                         self.db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?)",
                                         (key, offset, stat.st_size, stat.st_mtime_ns, json.dumps(state), invalid))
-                        self.db.commit()
+                        self.db.execute("RELEASE one_file")
                         changed += 1
                     except OSError as exc:
+                        if savepoint:
+                            self.db.execute("ROLLBACK TO one_file")
+                            self.db.execute("RELEASE one_file")
                         errors.append(f"无法读取 {path.name}: {type(exc).__name__}")
+                self.db.commit()
                 invalid = self.db.execute("SELECT COALESCE(SUM(errors),0) FROM files").fetchone()[0]
                 self.status.update(scanned_at=now(), files=len(paths), changed_files=changed,
                                    malformed_records=invalid, errors=errors[:20])
             finally:
+                if self._db is not None and self._db.in_transaction:
+                    self._db.rollback()
                 self.status["scanning"] = False
             return dict(self.status)
 
@@ -283,18 +306,8 @@ class Meter:
 
 
 def normalize_windows(raw):
-    windows = []
-    for key in ("primary", "secondary"):
-        win = raw.get(key)
-        if not isinstance(win, dict):
-            continue
-        used = win.get("usedPercent", win.get("used_percent"))
-        minutes = win.get("windowDurationMins", win.get("window_minutes"))
-        reset = win.get("resetsAt", win.get("resets_at"))
-        windows.append({"name": key, "used_percent": used,
-                        "remaining_percent": max(0, min(100, 100-float(used))) if used is not None else None,
-                        "window_minutes": minutes, "resets_at": reset})
-    return windows
+    from accounts import windows
+    return windows(raw, keep_unknown=True)
 
 
 def find_codex():

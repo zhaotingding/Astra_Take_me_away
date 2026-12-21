@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
 from operator import itemgetter
 
-from pricing import model_key
+from rate_card import model_key
 
 
 TOKEN_FIELDS = ('input_tokens', 'cached_input_tokens', 'output_tokens')
@@ -40,7 +40,7 @@ def _context_at(history, at):
     return history[index - 1] if index else None
 
 
-def _effective_history(events):
+def effective_history(events):
     # A change to reasoning effort alone preserves the earlier speed and its timestamp.
     empty = (0, '')
     model = speed = effort = empty
@@ -58,7 +58,7 @@ def _effective_history(events):
     return history
 
 
-def _sample_identity(model, tier, effort, at, turn_contexts, thread_settings):
+def resolve_sample_identity(model, tier, effort, at, turn_contexts, thread_settings):
     contexts = [ctx for history in (turn_contexts, thread_settings) if (ctx := _context_at(history, at))]
     def latest(column, candidates):
         return max((ctx[column] for ctx in candidates if ctx[column][1]), key=itemgetter(0), default=(0, ''))[1]
@@ -241,23 +241,23 @@ def estimate(tail, state, *, request_turn=None):
     accounted = [0, 0, 0]
     models = set()
     current_speeds = set()
-    settings = _effective_history(tail.price_settings) if tail else []
+    settings = effective_history(tail.price_settings) if tail else []
     for ident, row in (tail.turns.items() if tail else ()):
         turn = _Scope()
         observed = [0, 0, 0]
-        canonical = row['requests']
+        canonical = row.requests
         requests = [] if ident == request_turn else None
         if canonical:
-            samples = ((rid, tail.requests[(ident, rid)], *meta) for rid, meta in row['price_requests'].items())
+            samples = ((rid, tail.requests[(ident, rid)], *meta) for rid, meta in row.price_requests.items())
         else:
-            samples = ((None, *sample) for sample in row['price_fallback'])
-        contexts = _effective_history(row['price_contexts'])
+            samples = ((None, *sample) for sample in row.price_fallback)
+        contexts = effective_history(row.price_contexts)
         scopes = (turn, session)
         turn_efforts = set()
         speeds = set()
         first_usage = None
         for rid, values, at, model, tier, effort, has_reasoning in samples:
-            model, tier, effort = _sample_identity(model, tier, effort, at, contexts, settings)
+            model, tier, effort = resolve_sample_identity(model, tier, effort, at, contexts, settings)
             turn_efforts.add(effort)
             if model:
                 models.add(model)
@@ -276,23 +276,23 @@ def estimate(tail, state, *, request_turn=None):
             for i, count in enumerate(tokens):
                 observed[i] += count
                 accounted[i] += count
-        unmeasured = row['unmeasured_requests']
+        unmeasured = row.unmeasured_requests
         if requests is not None:
             for rid, (at, model, tier, effort) in unmeasured.items():
-                model, tier, effort = _sample_identity(model, tier, effort, at, contexts, settings)
+                model, tier, effort = resolve_sample_identity(model, tier, effort, at, contexts, settings)
                 requests.append(_request_detail(rid, at, model, tier, effort, _speed_multiplier(model, tier, at, catalog), None))
             requests.sort(key=lambda item: item['at'] if item['at'] is not None else float('inf'))
             for index, item in enumerate(requests, 1):
                 item['number'] = index
-        partial = row['rejected_usage'] or bool(unmeasured) or (not canonical and not row['fallback_complete'])
-        if row['reported_usage'] is not None:
-            partial |= tuple(observed) != count_tokens(row['reported_usage'])
-        if canonical and row['fallback_observed'] and not covers_tokens(observed, count_tokens(row['fallback'])):
+        partial = row.rejected_usage or bool(unmeasured) or (not canonical and not row.fallback_complete)
+        if row.reported_usage is not None:
+            partial |= tuple(observed) != count_tokens(row.reported_usage)
+        if canonical and row.fallback_observed and not covers_tokens(observed, count_tokens(row.fallback)):
             partial = True
         for scope in scopes:
             scope.partial |= partial
         # Only full, single-effort turns have an attributable wall-clock duration.
-        if row['complete'] and not partial and len(turn_efforts) == 1 and '' not in turn_efforts:
+        if row.complete and not partial and len(turn_efforts) == 1 and '' not in turn_efforts:
             perf = tail.completed_performance(ident)
             if perf['kind'] == 'completed_turn' and perf['output_tokens'] == observed[2]:
                 effort_name = next(iter(turn_efforts))
@@ -304,15 +304,15 @@ def estimate(tail, state, *, request_turn=None):
         amount, detail = turn.display()
         if ident == tail.turn:
             turn_text, turn_detail = amount, detail
-        questions = row['questions']
-        stamp = row['start'] if row['start'] is not None else min(questions.values(), default=float('inf'))
+        questions = row.questions
+        stamp = row.start if row.start is not None else min(questions.values(), default=float('inf'))
         if first_usage is not None:
             stamp = min(stamp, first_usage)
         if not speeds:
             # Before the first request, show only settings in force for this turn.
-            event_times = [row['end'], row['start'], contexts[-1][0] if contexts else None, *questions.values()]
+            event_times = [row.end, row.start, contexts[-1][0] if contexts else None, *questions.values()]
             as_of = max((t for t in event_times if t is not None and t != float('inf')), default=0)
-            model, tier, effort = _sample_identity('', '', '', as_of, contexts, settings)
+            model, tier, effort = resolve_sample_identity('', '', '', as_of, contexts, settings)
             multiplier = _speed_multiplier(model, tier, as_of, catalog) if tier else None
             if ident == tail.turn:
                 current_speeds.add((model, tier, str(multiplier) if multiplier is not None else None))
@@ -320,8 +320,8 @@ def estimate(tail, state, *, request_turn=None):
             turn_efforts.add(effort)
         count = len(canonical) + len(unmeasured)
         if count:
-            coverage = 'partial' if partial or row['anonymous_requests'] else 'recorded'
-        elif row['fallback_observed'] or row['reported_usage'] is not None or partial:
+            coverage = 'partial' if partial or row.anonymous_requests else 'recorded'
+        elif row.fallback_observed or row.reported_usage is not None or partial:
             coverage = 'aggregate'
         else:
             coverage = 'waiting'
@@ -348,7 +348,11 @@ def estimate(tail, state, *, request_turn=None):
             entry['number'] = number
         ordered_rounds.append(entry)
     detail = []
-    if failed:
+    baseline = {key: entry['baseline'] for key, entry in catalog.items() if 'baseline' in entry}
+    if baseline and models:
+        label = '内置倍率' if 'prices' not in baseline else '内置美元费率'
+        detail.append(f"{label} · {min(baseline.values())}")
+    if failed and not baseline:
         if any(k in catalog for k in failed):
             detail.append('更新失败，沿用缓存')
         else:

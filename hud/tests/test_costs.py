@@ -49,6 +49,22 @@ def usage(inp=1_000_000, cache=500_000, out=100_000):
 
 
 class EstimationTests(unittest.TestCase):
+    def test_offline_seed_is_dated_and_never_supplies_unknown_models(self):
+        from pricing import _valid_entry
+        from rate_card import BASELINE_DATE
+        with tempfile.TemporaryDirectory() as d:
+            catalog = PriceCatalog(d, lambda url: (_ for _ in ()).throw(OSError('offline')))
+            catalog._update(['prices','speeds'], 123)
+            self.assertFalse(catalog.path.exists())
+            for key, entry in catalog.state[0].items():
+                self.assertTrue(_valid_entry(key, entry))
+                self.assertEqual(entry['baseline'], BASELINE_DATE)
+            self.request('a','r1',2,model='gpt-6.3-astra',service_tier='fast')
+            result = estimate(self.tail,catalog.state)
+            self.assertEqual(result['turn'],'$16.40')
+            self.assertIn(BASELINE_DATE, result['note'])
+            self.assertIsNone(price_sample((500,0,100),'unlisted','standard',0,catalog.state[0]))
+
     def setUp(self):
         self.tail = SessionTelemetry('unused', 'chat')
         self.first = usage()

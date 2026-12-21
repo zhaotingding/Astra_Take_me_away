@@ -3,7 +3,8 @@ from datetime import datetime
 import re
 import secrets
 
-from costs import _effective_history, _sample_identity
+from round_history import effort_name as effort_text
+from costs import effective_history, resolve_sample_identity
 
 
 TARGET = 'gpt-6.3-astra'
@@ -26,9 +27,9 @@ def new_question():
 
 
 def capture_answer(row, answer):
-    if not row or 'number_sample' in row or len(row['questions']) != 1:
+    if not row or row.number_sample is not None or len(row.questions) != 1:
         return False
-    question = next(iter(row['questions']))
+    question = next(iter(row.questions))
     match = QUESTION_PATTERN.fullmatch(question)
     if not match or not 290 <= int(match[1]) <= 330:
         return False
@@ -39,18 +40,21 @@ def capture_answer(row, answer):
         expected = int(match[1])
         if len(numbers) >= 80 and all(len(n) <= 3 and 1 <= int(n) <= 355 for n in numbers):
             sample = dict(text=' '.join(numbers[:expected]), expected_count=expected)
-    row['number_sample'] = sample
+    row.number_sample = sample
     return True
 
 
-def effort_text(value):
-    return {'persistent': 'Persistent', 'xhigh': 'Extra High', 'extra_high': 'Extra High'}.get(
-        value, value.title() if value else '未记录')
-
-
 def _model_text(model):
-    match = re.fullmatch(r'gpt-([0-9.]+)-([a-z]+)', model or '')
-    return f'GPT-{match[1]} {match[2].capitalize()}' if match else model or '模型未记录'
+    match = re.fullmatch(r'(gpt-[0-9.]+|o[0-9]+)(?:-([a-z0-9.-]+))?', model or '')
+    if not match:
+        return model or '模型未记录'
+    prefix, suffix = match.groups()
+    name = prefix.replace('gpt-', 'GPT-')
+    return name + (' ' + suffix.replace('-', ' ').title() if suffix else '')
+
+
+TARGET_LABEL = _model_text(TARGET)
+TARGET_SHORT_LABEL = ' '.join(reversed(TARGET_LABEL.removeprefix('GPT-').split(' ', 1)))
 
 
 def _short_effort(value):
@@ -128,15 +132,15 @@ def watch_turn(tail, ident):
         return unavailable()
 
     # 逐请求模型只认用量记录本身，档位允许引用当时生效的设置，并在明细标明来源。
-    contexts = _effective_history(row['watch_contexts'])
-    settings = _effective_history(tail.price_settings)
-    events = list(row['price_requests'].items()) + list(row['unmeasured_requests'].items())
+    contexts = effective_history(row.watch_contexts)
+    settings = effective_history(tail.price_settings)
+    events = list(row.price_requests.items()) + list(row.unmeasured_requests.items())
     events.sort(key=lambda event: event[1][0] or 0)
     samples, expected, settings_efforts = [], [], []
     mismatch = effort_diff = missing_setting = False
     for rid, meta in events:
         at, model, tier, direct = meta[:4]
-        planned, planned_tier, effort = _sample_identity('', '', '', at, contexts, settings)
+        planned, planned_tier, effort = resolve_sample_identity('', '', '', at, contexts, settings)
         if planned:
             expected.append(planned)
         if effort:
@@ -155,10 +159,10 @@ def watch_turn(tail, ident):
 
     # 保留先前请求的异常，即使同一轮最后一次请求已回到目标模型。
     latest_request = samples[-1]['at'] if samples else None
-    as_of = max(row['start'] or 0, row['end'] or 0, contexts[-1][0] if contexts else 0, latest_request or 0)
+    as_of = max(row.start or 0, row.end or 0, contexts[-1][0] if contexts else 0, latest_request or 0)
     if ident == tail.turn and tail.active and settings:
         as_of = max(as_of, settings[-1][0])
-    last, _, last_effort = _sample_identity('', '', '', as_of, contexts, settings)
+    last, _, last_effort = resolve_sample_identity('', '', '', as_of, contexts, settings)
     if last:
         expected.append(last)
     if last_effort:
@@ -167,14 +171,14 @@ def watch_turn(tail, ident):
     efforts = [s['effort'] for s in samples if s['effort']]
     all_efforts = set(efforts + settings_efforts)
     count = len(samples)
-    routes = [f'{a} → {b}' for _, a, b in row['model_routes']]
-    fps = sorted(row['fingerprints'])
-    incomplete = bool(row['rejected_usage'] or row['anonymous_requests'] or row['unmeasured_requests']
-                      or tail.read_warning or row['failed'])
+    routes = [f'{a} → {b}' for _, a, b in row.model_routes]
+    fps = sorted(row.fingerprints)
+    incomplete = bool(row.rejected_usage or row.anonymous_requests or row.unmeasured_requests
+                      or tail.read_warning or row.failed)
     model_label, effort_label = _join(models), _join(map(effort_text, efforts + settings_efforts))
-    summary = dict(turn=ident, start=row['start'], settings=_join(expected), probe_effort=probe_effort(last_effort),
+    summary = dict(turn=ident, start=row.start, settings=_join(expected), probe_effort=probe_effort(last_effort),
                    current_model=last, current_effort=last_effort,
-                   number_sample=row.get('number_sample'), setting_effort=_join(map(effort_text, settings_efforts)),
+                   number_sample=row.number_sample, setting_effort=_join(map(effort_text, settings_efforts)),
                    effort=effort_label, models=model_label, routes=routes, fingerprints=fps,
                    count=count, requests=samples)
 
@@ -184,7 +188,7 @@ def watch_turn(tail, ident):
 
     if routes:
         return result('reroute', 'danger', '发现改路', '日志记录了模型改路。请核对下方的起点和目标，改路原因及能力差异未知。')
-    if row['identity_conflict']:
+    if row.identity_conflict:
         return result('conflict', 'danger', '记录冲突', '同一请求有不同的模型或档位记录，无法确认最终值。')
     if mismatch or effort_diff:
         return result('mismatch', 'danger', '记录与设置不同', '至少一条用量记录与当时设置不同。需要结合当时的选择和客户端提示判断。')

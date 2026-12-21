@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from astra_watch import clock_text, effort_text, new_question, visible_watch, watch_turn
+from astra_watch import TARGET_LABEL, TARGET_SHORT_LABEL, clock_text, effort_text, new_question, visible_watch, watch_turn
 from dubias_local import Detection, ProbeError, pasted_samples
 from round_history import speed_name
 from auto_probe import DEFAULT_PERCENT, MAX_RETRIES, Probe, Turn, probe_time
@@ -333,7 +333,7 @@ class ModelPanel(QDialog):
         if self.stack.currentIndex() == 2:
             self.identity.setText('按触发轮次的推理档位抽检')
         else:
-            self.identity.setText('独立抽测  ·  Astra 6.3  /  ' + effort_text(effort))
+            self.identity.setText(f'独立抽测  ·  {TARGET_SHORT_LABEL}  /  ' + effort_text(effort))
         self.run_btn.setEnabled(bool(effort) and not self.task and not self.host._demo_mode)
         self.run_btn.setText(f'抽测 3 次 · {effort_text(effort)} · 使用额度' if effort else '等待本轮推理档位 · 暂不抽测')
 
@@ -448,7 +448,7 @@ class ModelPanel(QDialog):
             toggle = button('已关闭', self.save_auto, 'toggle')
             toggle.setCheckable(True)
             toggle.setAccessibleName(title)
-            toggle.setToolTip('按触发轮次的推理档位独立请求 Astra 6.3，抽检和补抽都会消耗额度。')
+            toggle.setToolTip(f'按触发轮次的推理档位独立请求 {TARGET_SHORT_LABEL}，抽检和补抽都会消耗额度。')
             toggle.setFixedSize(86, 32)
             self.toggles.append(toggle)
             grid.addWidget(label(title, 'section'), i*2, 0)
@@ -527,7 +527,7 @@ class ModelPanel(QDialog):
             self.rate.blockSignals(False)
         self.rate.setDisabled(self.host._demo_mode)
         self.retries.setCurrentIndex(auto.retries)
-        self.request_hint.setText(f'每次命中最多发起 {1+auto.retries} 次 Astra 6.3 请求。每次都消耗额度，'
+        self.request_hint.setText(f'每次命中最多发起 {1+auto.retries} 次 {TARGET_SHORT_LABEL} 请求。每次都消耗额度，'
                                   '不发送聊天正文。档位未知时跳过。')
         self.auto_mode.setText('当前模式  ·  ' + auto.mode)
         self.all_off.setEnabled(enabled)
@@ -591,7 +591,7 @@ class ModelPanel(QDialog):
         self.probe_records = self.record_table()
         self.probe_records.setFixedHeight(136)
         line.addWidget(self.probe_records)
-        line.addWidget(label('独立抽测  ·  GPT-6.3 Astra', 'section'))
+        line.addWidget(label(f'独立抽测  ·  {TARGET_LABEL}', 'section'))
         line.addWidget(label('跟随当前对话最近记录的推理档位。独立请求消耗额度，不发送聊天正文。手动抽测不自动补抽。',
                              'note', True))
         self.run_btn = button('抽测 3 次 · 使用额度', lambda: self.run_probe(False), 'primary')

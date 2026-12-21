@@ -26,6 +26,34 @@ def snapshot(seconds, size=1000):
 
 
 class ContextMixTests(unittest.TestCase):
+    def test_multiple_sources_skip_superseded_text_but_keep_history(self):
+        from test_telemetry import start, end
+        from turn_stats import turn_metrics
+        from costs import estimate
+        from astra_watch import watch_turn
+        before = [start(), obj('turn_context', dict(turn_id='t1', model='gpt-a', effort='high'),1),
+                  obj('response_item', dict(type='additional_tools',tools=[dict(name='note')]),1),
+                  obj('response_item', message('user', [], ['first question']),2),
+                  obj('response_item', dict(type='function_call',call_id='a',arguments='{}'),3),
+                  obj('response_item', dict(type='function_call_output',call_id='a',output='old '*4000),4),
+                  raw(s=5), end(ms=6000,s=6)]
+        after = [obj('compacted',dict(replacement_history=[message('developer',[],['summary'])]),7),
+                 obj('response_item',message('user',[],['new']),8),snapshot(9)]
+        reference = SessionTelemetry('unused','s1')
+        for event in before+after:
+            reference.consume(event)
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [Path(folder)/name for name in ('a.jsonl','b.jsonl')]
+            for path,events in zip(paths,(before,after)):
+                path.write_text(''.join(json.dumps(event)+'\n' for event in events))
+            with patch('telemetry.count_item',wraps=count_item) as count:
+                result = SessionTelemetry(paths,'s1').poll()
+                self.assertEqual([c.args[0]['type'] for c in count.call_args_list],['additional_tools','message'])
+            for extract in (lambda t:t.totals, lambda t:t.context_mix.snapshot, turn_metrics,
+                            lambda t:t.turns['t1']['questions'], lambda t:estimate(t,({},set())),
+                            lambda t:watch_turn(t,'t1')):
+                self.assertEqual(extract(result),extract(reference))
+
     def test_rank_colors_follow_quantity_and_small_categories_survive(self):
         counts = dict(tools=30, rules=40, system=10, messages=20, other=50)
         ctx = dict(used=150, limit=1000, free=850)

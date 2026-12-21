@@ -1,160 +1,22 @@
-"""Public Codex USD reference rates and speed rules."""
-from datetime import date, datetime, timedelta, timezone
-from html.parser import HTMLParser
+"""Refresh the independent price and speed caches off the UI thread."""
+from copy import deepcopy
 from http.client import HTTPException
 import json
 import math
 from pathlib import Path
 import re
-from local_io import write_json_atomic
 import threading
 import time
 from urllib.request import Request, urlopen
 
+from local_io import write_json_atomic
+from rate_card import (
+    BASELINE, BASELINE_CHECKED, BASELINE_DATE, NUMBER, RATE_URL, SPEED_URL,
+    model_key, parse_prices, parse_speeds,
+)
 
-RATE_URL = 'https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing'
-SPEED_URL = 'https://learn.chatgpt.com/docs/pricing.md'
+
 DAY = 86400
-NUMBER = r'(?:0|[1-9]\d{0,7})(?:\.\d{1,12})?'
-
-
-def model_key(value):
-    return re.sub(r'[\s‐‑–]+', '-', value.strip().lower()) if isinstance(value, str) else ''
-
-
-class _Article(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.section = self.tag = None
-        self.parts = []
-        self.tables = {}
-        self.row = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag in ('h1', 'h2', 'h3', 'h4', 'th', 'td'):
-            self.tag, self.parts = tag, []
-        elif tag == 'br' and self.tag:
-            self.parts.append(' ')
-        elif tag == 'tr':
-            self.row = []
-
-    def handle_data(self, data):
-        if self.tag:
-            self.parts.append(data)
-
-    def handle_endtag(self, tag):
-        if tag == self.tag:
-            value = ' '.join(''.join(self.parts).split())
-            if tag in ('th', 'td'):
-                self.row.append(value)
-            else:
-                self.section = value.casefold()
-            self.tag = None
-        elif tag == 'tr' and self.section and self.row:
-            self.tables.setdefault(self.section, []).append(self.row)
-
-
-def parse_prices(source):
-    article = _Article()
-    article.feed(source)
-    # 新费率表合并了 Chat 与 Codex，多一列适用产品，仍只接受明确的美元计价列。
-    combined = 'standard rates by model' in article.tables
-    section = 'standard rates by model' if combined else 'chatgpt work and codex models'
-    rows = article.tables.get(section, [])
-    header = ['model', 'input', 'cached input', 'output']
-    if combined:
-        header.insert(1, 'available in')
-    if not rows or [cell.casefold() for cell in rows[0]] != header:
-        raise ValueError('Unrecognized Codex USD table')
-    prose = ' '.join(re.sub('<[^>]+>', ' ', source).lower().split())
-    if not re.search(r'per (?:1 million|1m) (?:input|tokens)', prose) or 'no long-context multiplier applies' not in prose:
-        raise ValueError('Unrecognized Codex pricing units or context rules')
-    models = {}
-    for row in rows[1:]:
-        if combined:
-            if len(row) != 5 or not re.search(r'\bCodex\b|ChatGPT Enterprise', row[1]):
-                continue
-            row = [row[0], *row[2:]]
-        if len(row) != 4 or not all(re.fullmatch(r'\$' + NUMBER, cell) for cell in row[1:]):
-            continue
-        name = re.sub(r'[\s*†‡]+$', '', row[0])
-        names = [name]
-        if name.startswith('Daybreak ') and '(' in name:
-            names = re.findall(r'GPT-[\d.]+ (?:Sol|Cyber)', name)
-        elif combined:
-            names = name.split(' (')[0].split(' / ')
-        for key in map(model_key, names):
-            values = [cell[1:] for cell in row[1:]]
-            if key in models and models[key] != values:
-                raise ValueError('Conflicting Codex prices')
-            models[key] = values
-    if not models:
-        raise ValueError('Empty Codex USD table')
-    # Older models have an extra Fast rule in the USD article itself.
-    fast = {}
-    for row in article.tables.get('additional fees and multipliers', []):
-        if len(row) == 2 and 'fast and ultrafast' in row[0].lower():
-            family_rate = re.search(r'Fast costs (' + NUMBER + r')[×x] the Standard USD token rate .*?and GPT-5\.6\.', row[1])
-            if family_rate:
-                fast.update({key: family_rate[1] for key in models if key.startswith('gpt-5.6-')})
-            for family, value in re.findall(r'(GPT-[\d.]+):\s*(' + NUMBER + r')[×x] Standard rate in Fast mode', row[1], re.I):
-                fast.update({key: value for key in models if key.startswith(model_key(family) + '-')})
-    return dict(models=models, fast=fast)
-
-
-def _pacific_midnight(value):
-    # At midnight on the US transition Sundays the clock still uses the previous offset.
-    march = date(value.year, 3, 8)
-    november = date(value.year, 11, 1)
-    start = march + timedelta(days=(6-march.weekday()) % 7)
-    end = november + timedelta(days=(6-november.weekday()) % 7)
-    offset = -7 if start < value <= end else -8
-    return int(datetime(value.year, value.month, value.day, tzinfo=timezone(timedelta(hours=offset))).timestamp())
-
-
-def parse_speeds(source):
-    match = re.search(r'^## Speed multipliers\s*$(.*?)(?=^## |\Z)', source, re.M | re.S)
-    if not match or 'no separate cache-write charge' not in source.lower():
-        raise ValueError('Unrecognized Codex speed or cache-write rules')
-    section = match[1]
-    promotion = re.search(r'cost\s+(' + NUMBER + r')x the Standard rate\s+through\s+\w+ \d+, \d{4}\. Both cost\s+('
-                          + NUMBER + r')x starting (\w+ \d+, \d{4}) \(Pacific time\)', section)
-    tiers = {}
-    current = None
-    payg = included = None
-    for line in section.splitlines():
-        line = line.strip()
-        if line in ('Fast', 'Ultrafast'):
-            current, payg, included = line.lower(), None, None
-        elif current and line.startswith('|'):
-            cells = [cell.strip() for cell in line.strip('|').split('|')]
-            if cells[0] == 'Model':
-                payg = cells.index('Credits / PAYG') if 'Credits / PAYG' in cells else None
-                included = cells.index('Included usage') if 'Included usage' in cells else None
-                continue
-            if payg is None or len(cells) <= payg:
-                continue
-            cell = cells[payg]
-            if re.fullmatch(NUMBER + 'x', cell):
-                rule = [cell[:-1]]
-            elif promotion and re.fullmatch(NUMBER + r'x\\?\*\s*/\s*' + NUMBER + 'x', cell):
-                rates = re.findall('(' + NUMBER + ')x', cell)
-                if rates != list(promotion.groups()[:2]):
-                    continue
-                cutoff = datetime.strptime(promotion[3], '%B %d, %Y').date()
-                rule = [rates[0], _pacific_midnight(cutoff), rates[1]]
-            else:
-                continue
-            for name in re.split(r'<br\s*/?>', cells[0], flags=re.I):
-                model = tiers.setdefault(model_key(name), {})
-                model[current] = rule
-                if included is not None and included < len(cells) and re.fullmatch(NUMBER + 'x', cells[included]):
-                    model[current + '_included'] = [cells[included][:-1]]
-    if not tiers:
-        raise ValueError('Empty speed table')
-    return tiers
-
-
 SOURCES = {'prices': (RATE_URL, parse_prices), 'speeds': (SPEED_URL, parse_speeds)}
 
 
@@ -191,13 +53,17 @@ class PriceCatalog:
     def __init__(self, folder, fetch=_fetch):
         self.path = Path(folder) / 'codex-public-prices-v1.json'
         self.fetch = fetch
-        self.state = ({}, frozenset())
+        data = {}
         try:
             saved = json.loads(self.path.read_text(encoding='utf-8'))
             if isinstance(saved, dict):
-                self.state = ({k: v for k, v in saved.items() if k in SOURCES and _valid_entry(k, v)}, frozenset())
+                data = {k: v for k, v in saved.items() if k in SOURCES and _valid_entry(k, v)}
         except (OSError, ValueError):
             pass
+        for key in SOURCES:
+            if key not in data:
+                data[key] = dict(checked=BASELINE_CHECKED, baseline=BASELINE_DATE, data=deepcopy(BASELINE[key]))
+        self.state = (data, frozenset())
         self.busy = False
         self.active_model = ''
         self.seen_models = set()
@@ -217,7 +83,7 @@ class PriceCatalog:
         unknown = models - data.get('prices', {}).get('data', {}).get('models', {}).keys()
         for key in SOURCES:
             age = now - data.get(key, {}).get('checked', 0)
-            forced = key in self.pending
+            forced = key in self.pending or (key not in self.last_attempt and 'baseline' in data[key])
             retry = key in failed
             ttl = 3600 if unknown else DAY
             if (key not in data or forced or retry or age < 0 or age >= ttl) and now - self.last_attempt.get(key, float('-inf')) >= (300 if retry else 15):
@@ -243,9 +109,11 @@ class PriceCatalog:
                     continue
                 data[key] = entry
                 failed.discard(key)
-            if data:
+            # Keep bundled entries out of the user's downloaded cache, even on partial refresh.
+            downloaded = {k:v for k,v in data.items() if 'baseline' not in v}
+            if downloaded and len(failed.intersection(due)) < len(due):
                 try:
-                    write_json_atomic(self.path, data)
+                    write_json_atomic(self.path, downloaded)
                 except OSError:
                     # The validated response is still usable in memory.
                     pass

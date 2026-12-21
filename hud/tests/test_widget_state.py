@@ -20,6 +20,16 @@ class Root:
     def deiconify(self):pass
 
 class WidgetStateTests(unittest.TestCase):
+    def test_live_initialization_does_not_open_report_database(self):
+        from widget import RuntimeEngine
+        with tempfile.TemporaryDirectory() as folder:
+            w = RuntimeEngine()
+            root = Path(folder)
+            w._init_runtime_state(home=root/'home', data=root/'data')
+            w.initialize(w.catalog_cache)
+            self.assertFalse((w.meter.data/'usage.sqlite3').exists())
+            self.assertEqual([item[1][1] for item in w.q.queue], ['catalog', 'sessions'])
+
     def test_atomic_status_heartbeat_and_failed_replace_recovery(self):
         import json
         from local_io import StatusWriter

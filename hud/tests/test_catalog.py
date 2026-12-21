@@ -11,6 +11,24 @@ from unittest.mock import patch
 A='00000001-0000-7000-8000-000000000001'
 B='00000002-0000-7000-8000-000000000002'
 class CatalogTests(unittest.TestCase):
+    def test_history_and_binding_include_late_segments_without_recursive_rescan(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            day = home/'sessions'/'2026'/'12'/'01'
+            day.mkdir(parents=True)
+            main = day/f'rollout-original-{A}.jsonl'
+            main.touch()
+            other = day/'unusual.jsonl'
+            other.write_text(json.dumps(dict(type='session_meta',payload=dict(id=B)))+'\n')
+            cache = CatalogRefresh(home)
+            rows = {row['id']:row['files'] for row in cache.history()}
+            self.assertEqual(rows,{A:[str(main)],B:[str(other)]})
+            extra = day/f'rollout-more-{A}_{B}.jsonl'
+            extra.touch()
+            with patch('catalog.os.walk',side_effect=AssertionError('recursive rescan')):
+                self.assertEqual(set(cache.segments(A, rows[A])),{str(main),str(extra)})
+                self.assertNotIn(str(extra), cache.segments(B, rows[B]))
+
     def test_stale_foreign_index_entry_does_not_hide_real_source_errors(self):
         with tempfile.TemporaryDirectory() as folder:
             home=Path(folder)
