@@ -5,13 +5,14 @@ import time
 from PySide6.QtCore import Qt, QTimer, QRect
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+    QApplication, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
     QLabel, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget,
     QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from astra_watch import TARGET_LABEL, TARGET_SHORT_LABEL, clock_text, effort_text, new_question, visible_watch, watch_turn
-from dubias_local import BATCH_TIMEOUT, PROBE_COUNT, Detection, ProbeError, pasted_samples
+from accounts import auth_signature
+from dubias_local import BATCH_TIMEOUT, PROBE_COUNT, Detection, LinkUnavailable, ProbeError, pasted_samples
 from round_history import speed_name
 from auto_probe import DEFAULT_PERCENT, MIN_CONFIDENCE, MIN_LEAD, Probe, Turn, probe_time
 
@@ -87,6 +88,20 @@ class ModelPanel(QDialog):
         for tab in (self.live_tab, self.probe_tab, self.auto_tab):
             tab.setCheckable(True)
         body.addLayout(horizontal(self.live_tab, self.probe_tab, self.auto_tab))
+        self.compat_card = QFrame()
+        self.compat_card.setObjectName('card')
+        compat = QVBoxLayout(self.compat_card)
+        compat.setSpacing(4)
+        self.compat_error = label('', 'section', True)
+        compat.addWidget(self.compat_error)
+        compat.addWidget(label('兼容模式沿用本机登录，可能将全局 AGENTS.md 发给模型并影响排名。项目指令仍隔离。', 'sub', True))
+        self.manual_compat = QCheckBox('仅下一次手动抽测允许兼容模式')
+        self.auto_compat = QCheckBox('允许后续自动抽检使用兼容模式（重启或换号后关闭）')
+        self.auto_compat.clicked.connect(host.auto_probe.allow_auto_compat)
+        compat.addWidget(self.manual_compat)
+        compat.addWidget(self.auto_compat)
+        self.compat_card.hide()
+        body.addWidget(self.compat_card)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.live_page())
         self.stack.addWidget(self.probe_page())
@@ -214,6 +229,7 @@ class ModelPanel(QDialog):
 
     def hideEvent(self, event):
         self.poll.stop()
+        self.manual_compat.setChecked(False)
         super().hideEvent(event)
 
     def changed_turn(self):
@@ -407,6 +423,7 @@ class ModelPanel(QDialog):
             self.probe_timer.stop()
 
     def refresh_effort(self):
+        self.refresh_compat()
         current = visible_watch(self.host).get('probe_effort')
         effort = self.task.effort if self.task and not self.task.manual else current
         if self.stack.currentIndex() == 2:
@@ -419,6 +436,18 @@ class ModelPanel(QDialog):
             return
         self.run_btn.setEnabled(bool(effort) and not self.task and not self.host._demo_mode)
         self.run_btn.setText(f'并发抽测 {PROBE_COUNT} 组 · {effort_text(effort)} · 使用额度' if effort else '等待本轮推理档位 · 暂不抽测')
+
+    def refresh_compat(self):
+        auto = self.host.auto_probe
+        tab = self.stack.currentIndex()
+        visible = bool(auto.link_issue and tab and not self.host._demo_mode)
+        self.compat_card.setVisible(visible)
+        if visible:
+            self.compat_error.setText(auto.link_issue.split('。')[0])
+            self.manual_compat.setVisible(tab == 1)
+            self.manual_compat.setEnabled(not self.task)
+            self.auto_compat.setVisible(tab == 2)
+            self.auto_compat.setChecked(auto.compat_since is not None)
 
     def run_probe(self, manual):
         if self.task:
@@ -442,10 +471,18 @@ class ModelPanel(QDialog):
                 effort = watch.get('probe_effort')
                 if not effort or self.host._demo_mode:
                     raise ValueError('未读到本轮推理档位，未发起请求。')
-                self.task = Detection(effort=effort, home=self.host.meter.home)
+                auto = self.host.auto_probe
+                allow = bool(auto.link_issue and self.manual_compat.isChecked())
+                self.manual_compat.setChecked(False)
+                if allow and (not auto.login or auto.login != auth_signature(auto.home)):
+                    raise ValueError('登录状态已变化，请重新打开面板。')
+                self.task = Detection(effort=effort, home=self.host.meter.home, allow_global=allow)
                 source = Turn(self.host.thread, watch['turn'], time.time(), False, effort)
                 self.pending_probe = Probe(source, '手动三次', '抽测中', manual=True, attempts=1)
         except ValueError as exc:
+            if isinstance(exc, LinkUnavailable):
+                self.host.auto_probe.link_issue = str(exc)
+                self.refresh_compat()
             self.result_title.setText('未开始')
             self.result_msg.setText(str(exc))
             return
@@ -503,13 +540,14 @@ class ModelPanel(QDialog):
             self.finish_probe()
 
     def finish_probe(self, status='', detail=''):
+        used_compat = bool(self.task and self.task.used_compat)
         if self.task:
             self.task.close()
             self.task = None
         if self.pending_probe:
             if status:
                 self.pending_probe.status, self.pending_probe.detail = status, detail
-            self.host.auto_probe.record(self.pending_probe)
+            self.host.auto_probe.record(self.pending_probe, used_compat=used_compat)
             latest = self.host._latest_probe()
             if latest is self.pending_probe or self.host.thread != self.sample_thread:
                 self.show_samples(latest, follow=True)
@@ -620,6 +658,7 @@ class ModelPanel(QDialog):
 
     def refresh_auto(self):
         auto = self.host.auto_probe
+        self.refresh_compat()
         enabled = auto.new or auto.random
         self.auto_tab.setText('自动抽检 · ' + ('开' if enabled else '关'))
         if self.stack.currentIndex() == 0:
@@ -791,6 +830,7 @@ class ModelPanel(QDialog):
             QLabel#section {{font-size:13px; font-weight:650;}}
             QLabel#signal {{font-size:16px; font-weight:700;}}
             QLabel#sub {{color:{muted}; font-size:11px;}}
+            QCheckBox {{color:{accent}; font-weight:600;}}
             QLabel#note {{color:{muted}; font-size:12px;}}
             QLabel#field {{font-weight:500;}}
             QFrame#card {{background:{tile}; border-radius:9px;}}

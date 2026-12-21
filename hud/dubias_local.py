@@ -1,4 +1,5 @@
 """Dubias 独立抽测和手动样本的本地计分。手动与自动共用同一批次设置。"""
+import errno
 import json
 import os
 from pathlib import Path
@@ -151,25 +152,55 @@ def read_result(raw, code):
         raise ProbeError('报告异常', f'Dubias 未返回可识别的检测报告（退出码 {code}）。') from exc
 
 
-def _probe_home(home, workspace):
+class LinkUnavailable(ProbeError):
+    """仅在明确的符号链接权限或文件系统限制下允许用户选择兼容模式。"""
+
+
+def _storage_error(step, exc, *, document=None):
+    win = getattr(exc, 'winerror', None)
+    code = f'WinError {win}' if win else f'errno {exc.errno}' if exc.errno else type(exc).__name__
+    if document and (win in (1, 5, 50, 1314) or
+                     (not win and (isinstance(exc, PermissionError) or exc.errno == errno.ENOTSUP))):
+        return LinkUnavailable('隔离失败', f'检测到全局 {document}，{step}受限（{code}）。隔离失败，未发起抽检。')
+    hint = '磁盘空间不足' if win == 112 or exc.errno == errno.ENOSPC else '请检查目录权限和磁盘状态'
+    return ProbeError('隔离失败', f'{step}失败（{code}），{hint}。未发起抽检。')
+
+
+def _probe_home(home, workspace, allow_global):
     # --ignore-user-config 只跳过 config.toml。全局指令仍由 CODEX_HOME 单独发现。
-    if not any((home/name).is_file() for name in ('AGENTS.override.md', 'AGENTS.md')):
-        return home
+    try:
+        document = next((name for name in ('AGENTS.override.md', 'AGENTS.md')
+                         if (home/name).is_file() and (home/name).stat().st_size), None)
+    except OSError as exc:
+        raise _storage_error('检查全局指令文件', exc) from exc
+    if not document:
+        return home, False
     profile = workspace / 'profile'
     try:
         profile.mkdir()
+    except OSError as exc:
+        raise _storage_error('创建隔离目录', exc) from exc
+    step = '创建登录文件符号链接'
+    try:
         # 让原生 CLI 使用原登录和执行规则。浮窗不打开、复制或硬链接凭据。
         (profile/'auth.json').symlink_to(home/'auth.json')
         if (home/'rules').is_dir():
+            step = '创建执行规则符号链接'
             (profile/'rules').symlink_to(home/'rules', target_is_directory=True)
     except OSError as exc:
-        raise ProbeError('隔离失败', '无法隔离 AGENTS.md，未发起抽检。请检查符号链接权限。') from exc
-    return profile
+        problem = _storage_error(step, exc, document=document)
+        if allow_global and isinstance(problem, LinkUnavailable):
+            if (profile/'auth.json').is_symlink():
+                (profile/'auth.json').unlink()
+            return home, True
+        raise problem from exc
+    return profile, False
 
 
 class Detection:
-    def __init__(self, samples=None, *, effort='', home=None):
+    def __init__(self, samples=None, *, effort='', home=None, allow_global=False):
         self.manual = samples is not None
+        self.used_compat = False
         self.effort = probe_effort(effort)
         if not self.manual and not self.effort:
             raise ValueError('当前轮次没有可用的推理档位，未发起请求。')
@@ -179,10 +210,16 @@ class Detection:
             if not (home/'auth.json').is_file():
                 raise ProbeError('登录异常', '未检测到当前 Codex 登录，未发起抽检。')
         # 独立批次的临时目录位于用户自己的 Codex 目录内，完成或取消时一并清理。
-        self.temp = tempfile.TemporaryDirectory(prefix='astra-numbers-', dir=None if self.manual else home)
-        self.output = tempfile.TemporaryFile('w+b')
+        try:
+            self.temp = tempfile.TemporaryDirectory(prefix='astra-numbers-', dir=None if self.manual else home)
+        except OSError as exc:
+            if self.manual:
+                raise
+            raise _storage_error('创建抽检工作目录', exc) from exc
+        self.output = None
         self.job = self.proc = None
         try:
+            self.output = tempfile.TemporaryFile('w+b')
             command = [str(NODE), str(CLI), '--json', '--no-update-check']
             if self.manual:
                 path = Path(self.temp.name) / 'numbers.json'
@@ -200,7 +237,8 @@ class Detection:
                        'PROGRAMFILES', 'HOMEDRIVE', 'HOMEPATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'}
             env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
             if not self.manual:
-                env['CODEX_HOME'] = str(_probe_home(home, Path(self.temp.name)))
+                profile, self.used_compat = _probe_home(home, Path(self.temp.name), allow_global)
+                env['CODEX_HOME'] = str(profile)
                 env['ASTRA_REPLACE_REJECTED_SAMPLE'] = '1'
                 # 取消任务时，三个 CLI 的临时工作目录随批次一起回收。
                 env['TEMP'] = env['TMP'] = self.temp.name
@@ -224,7 +262,8 @@ class Detection:
         if self.proc and self.proc.poll() is None:
             self.proc.kill()
             self.proc.wait(timeout=2)
-        self.output.close()
+        if self.output:
+            self.output.close()
         # Windows 关闭 Job 后，子进程的工作目录句柄可能稍晚才释放。
         for delay in (.01, .02, .04, .08, .16):
             try:

@@ -137,16 +137,73 @@ class DetectionTests(unittest.TestCase):
             self.addCleanup(task.close)
             self.assertNotIn('CODEX_HOME', spawn.call_args.kwargs['env'])
 
+    def test_absent_or_empty_instructions_need_no_link(self):
+        with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
+                patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn, \
+                patch.object(Path, 'symlink_to', side_effect=AssertionError('must not link')) as link:
+            home = Path(folder)
+            (home/'auth.json').touch()
+            for name in (None, 'AGENTS.md', 'AGENTS.override.md'):
+                if name:
+                    (home/name).touch()
+                task = Detection(effort='high', home=home)
+                try:
+                    self.assertEqual(Path(spawn.call_args.kwargs['env']['CODEX_HOME']), home)
+                    self.assertFalse(task.used_compat)
+                finally:
+                    task.close()
+            link.assert_not_called()
+
     def test_isolation_failure_never_starts_a_paid_probe(self):
         with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
                 patch.object(Path, 'symlink_to', side_effect=PermissionError()), patch('dubias_local.subprocess.Popen') as spawn:
             home = Path(folder)
             (home/'auth.json').touch()
-            (home/'AGENTS.md').touch()
+            (home/'AGENTS.md').write_text('fixture')
             with self.assertRaisesRegex(ProbeError, '隔离'):
                 Detection(effort='max', home=home)
             spawn.assert_not_called()
             self.assertEqual({p.name for p in home.iterdir()}, {'auth.json', 'AGENTS.md'})
+
+    def test_link_denied_requires_consent_and_keeps_rules_and_login_intact(self):
+        with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
+                patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn:
+            home = Path(folder)
+            (home/'auth.json').write_text('fixture')
+            (home/'AGENTS.md').write_text('private instructions')
+            (home/'rules').mkdir()
+            denied = PermissionError()
+            denied.winerror = 1314
+            for error in ([denied], [None, denied]):
+                spawn.reset_mock()
+                with patch.object(Path, 'symlink_to', side_effect=error):
+                    with self.assertRaisesRegex(ProbeError, 'AGENTS.md.*1314'):
+                        Detection(effort='high', home=home)
+                spawn.assert_not_called()
+                with patch.object(Path, 'symlink_to', side_effect=error):
+                    task = Detection(effort='high', home=home, allow_global=True)
+                try:
+                    self.assertTrue(task.used_compat)
+                    self.assertEqual(Path(spawn.call_args.kwargs['env']['CODEX_HOME']), home)
+                    self.assertEqual(spawn.call_count, 1)
+                finally:
+                    task.close()
+            self.assertEqual((home/'auth.json').read_text(), 'fixture')
+            self.assertEqual((home/'AGENTS.md').read_text(), 'private instructions')
+            self.assertEqual({f.name for f in home.iterdir()}, {'rules','auth.json','AGENTS.md'})
+
+    def test_disk_error_does_not_fall_back_even_with_consent(self):
+        with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
+                patch('dubias_local.subprocess.Popen') as spawn:
+            home = Path(folder)
+            (home/'auth.json').touch()
+            (home/'AGENTS.override.md').write_text('override')
+            full = OSError()
+            full.winerror = 112
+            with patch.object(Path, 'symlink_to', side_effect=full):
+                with self.assertRaisesRegex(ProbeError, '112'):
+                    Detection(effort='high', home=home, allow_global=True)
+            spawn.assert_not_called()
 
     def test_no_silent_max_fallback(self):
         with patch('dubias_local.subprocess.Popen') as run:

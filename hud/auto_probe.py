@@ -16,7 +16,7 @@ from accounts import auth_signature, timestamp
 from catalog import local_rollout
 from astra_watch import TARGET, probe_effort
 from costs import price_identity
-from dubias_local import BATCH_TIMEOUT, PROBE_COUNT, Detection, ProbeError
+from dubias_local import BATCH_TIMEOUT, PROBE_COUNT, Detection, LinkUnavailable, ProbeError
 from routing import UUID
 
 DEFAULT_PERCENT = 20
@@ -232,6 +232,8 @@ class AutoProbe:
         self.demo = demo
         self.path = data / 'astra-auto.json'
         self.login = auth_signature(home)
+        self.link_issue = ''
+        self.compat_since = None
         self.new = self.random = False
         self.percent = DEFAULT_PERCENT
         self.error = ''
@@ -301,9 +303,11 @@ class AutoProbe:
             self.history.clear()
             self.history_error = '本地抽检记录读取失败。'
 
-    def record(self, probe):
+    def record(self, probe, *, used_compat=False):
         if self.login != auth_signature(self.home):
             return
+        if used_compat:
+            probe.detail = '兼容模式 · 可能包含全局 AGENTS.md 指令。\n' + probe.detail
         probe.finished_at = probe.finished_at or time.time()
         self.history.appendleft(probe)
         if not self.login:
@@ -378,6 +382,13 @@ class AutoProbe:
                 continue
             self.queue.append(Probe(t, reason))
 
+    def allow_auto_compat(self, enabled):
+        # 不持久化，也不把新授权用于之前已排队的轮次。
+        if not enabled:
+            self.compat_since = None
+        elif not self.demo and self.link_issue and self.login and self.login == auth_signature(self.home):
+            self.compat_since = time.time()
+
     def tick(self, manual_busy=False):
         if self.demo or not (self.new or self.random):
             return
@@ -398,10 +409,14 @@ class AutoProbe:
         if not self.task and not manual_busy and self.queue:
             self.running = self.queue.popleft()
             try:
-                self.task = Detection(effort=self.running.source.effort, home=self.home)
+                source = self.running.source
+                allow = self.compat_since is not None and source.at > self.compat_since
+                self.task = Detection(effort=source.effort, home=self.home, allow_global=allow)
                 self.running.attempts = 1
                 self.running.status = '抽测中'
             except ProbeError as exc:
+                if isinstance(exc, LinkUnavailable):
+                    self.link_issue = str(exc)
                 self._finish(exc.status, str(exc))
             except (OSError, ValueError):
                 self._finish('启动失败', '请检查 Codex CLI 与 Dubias 安装。')
@@ -427,7 +442,7 @@ class AutoProbe:
             self.task.close()
         self.running.status = status
         self.running.detail = detail
-        self.record(self.running)
+        self.record(self.running, used_compat=bool(self.task and self.task.used_compat))
         self.task = self.running = None
 
     def cancel(self):
@@ -442,6 +457,8 @@ class AutoProbe:
 
     def reset_login(self):
         self.cancel()
+        self.link_issue = ''
+        self.compat_since = None
         self.history.clear()
         self.history_error = ''
         self.login = auth_signature(self.home)
