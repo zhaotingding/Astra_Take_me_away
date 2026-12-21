@@ -19,6 +19,7 @@ from dubias_local import Detection, ProbeError, RejectedSample
 from routing import UUID
 
 DEFAULT_PERCENT = 20
+DEFAULT_RETRIES = 1
 MAX_RETRIES = 2
 RETRYABLE = {'样本特征异常', '样本不足', '超时', '额度或限流', '无有效排名', '报告异常', '检测异常'}
 
@@ -155,23 +156,29 @@ class Probe:
 
 
 class AutoProbe:
-    def __init__(self, home, data):
+    def __init__(self, home, data, *, demo=False):
         self.home = home
+        self.demo = demo
         self.path = data / 'astra-auto.json'
         self.login = auth_signature(home)
         self.new = self.random = False
         self.percent = DEFAULT_PERCENT
-        self.retries = 0
+        self.retries = DEFAULT_RETRIES
         self.error = ''
         self.queue = deque()
         self.history = deque(maxlen=30)
         self.history_path = data / 'astra-probe-history.json'
         self.history_error = ''
-        self._load_history()
+        if not demo:
+            self._load_history()
         self.seen = set()
         self.task = self.running = self.future = None
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='astra-turns')
         self.source = DesktopTurns(home, time.time())
+        if demo:
+            # 展示新装默认值，不修改正式配置或启动抽测。
+            self.new = self.random = True
+            return
         if self.path.exists():
             try:
                 saved = json.loads(self.path.read_text(encoding='utf-8'))
@@ -180,11 +187,17 @@ class AutoProbe:
                     rate = saved.get('percent')
                     if type(rate) is int and 1 <= rate <= 100:
                         self.percent = rate
-                    retries = saved.get('retries')
+                    # 旧配置缺少补抽字段时，沿用原先的不补抽行为。
+                    retries = saved.get('retries', 0)
                     if type(retries) is int and 0 <= retries <= MAX_RETRIES:
                         self.retries = retries
+                    else:
+                        self.retries = 0
             except (OSError, ValueError):
                 self.error = '设置读取失败，自动抽检保持关闭。'
+        elif self.login:
+            # 首次使用即绑定本次登录。之后即使重启时已换号也不沿用默认开关。
+            self.configure(True, True, DEFAULT_PERCENT, DEFAULT_RETRIES)
 
     def _load_history(self):
         if not self.login or not self.history_path.is_file():
@@ -234,6 +247,8 @@ class AutoProbe:
         return f'随机 {self.percent}%' if self.random else '关闭'
 
     def configure(self, new, random, percent=None, retries=None):
+        if self.demo:
+            return
         # 只接收生效后的新事件。关掉某一模式时，保留另一模式已经命中的请求。
         if (new or random) and (not self.login or self.login != auth_signature(self.home)):
             self.error = '登录状态不可确认，请先检查 Codex 登录。'
@@ -291,7 +306,7 @@ class AutoProbe:
             self.queue.append(Probe(t, reason, retry_limit=self.retries))
 
     def tick(self, manual_busy=False):
-        if not (self.new or self.random):
+        if self.demo or not (self.new or self.random):
             return
         if auth_signature(self.home) != self.login:
             self.reset_login()
@@ -367,7 +382,7 @@ class AutoProbe:
         self.history.clear()
         self.history_error = ''
         self.login = auth_signature(self.home)
-        self.configure(False, False, DEFAULT_PERCENT, 0)
+        self.configure(False, False, DEFAULT_PERCENT, DEFAULT_RETRIES)
         self.seen.clear()
 
     def close(self):

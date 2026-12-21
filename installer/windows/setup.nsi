@@ -31,6 +31,7 @@ Var Replacing
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE Validate
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_TEXT "安装完成。首次启动且已登录 Codex 时，默认抽检新对话首轮，后续每轮有 20% 概率抽检。样本特征异常时最多补抽 1 次。每次请求都消耗额度，可在「模型指纹 → 自动抽检」中关闭。已有设置会保留。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\app\AstraHUD.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "打开应用并进行基础设置"
 !insertmacro MUI_PAGE_FINISH

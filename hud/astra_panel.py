@@ -530,7 +530,7 @@ class ModelPanel(QDialog):
         self.request_hint.setText(f'每次命中最多发起 {1+auto.retries} 次 {TARGET_SHORT_LABEL} 请求。每次都消耗额度，'
                                   '不发送聊天正文。档位未知时跳过。')
         self.auto_mode.setText('当前模式  ·  ' + auto.mode)
-        self.all_off.setEnabled(enabled)
+        self.all_off.setEnabled(enabled and not self.host._demo_mode)
         for toggle, checked in zip(self.toggles, (auto.new, auto.random)):
             toggle.setChecked(checked)
             toggle.setText('✓ 已开启' if checked else '点击开启')

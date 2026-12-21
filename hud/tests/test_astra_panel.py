@@ -133,7 +133,25 @@ class PanelTests(unittest.TestCase):
         self.assertIn('High', panel.identity.text())
         self.assertNotIn('Max', panel.message.text())
 
-    def test_auto_tab_is_opt_in_and_independent_of_manual_probe(self):
+    def test_first_launch_auto_tab_and_disable(self):
+        from auto_probe import AutoProbe
+        win = self.win
+        win.meter.home.mkdir(parents=True, exist_ok=True)
+        (win.meter.home/'auth.json').touch()
+        win.auto_probe.close()
+        win.auto_probe = AutoProbe(win.meter.home, win.meter.data)
+        self.click_region('model-watch')
+        panel = win._watch_dialog
+        QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
+        self.assertEqual([b.isChecked() for b in panel.toggles], [True, True])
+        self.assertEqual((panel.rate.value(), panel.retries.currentIndex()), (20, 1))
+        self.assertIn('最多发起 2 次', panel.request_hint.text())
+        QTest.mouseClick(panel.all_off, Qt.LeftButton)
+        restored = AutoProbe(win.meter.home, win.meter.data)
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.mode, '关闭')
+
+    def test_auto_tab_after_login_change_is_independent_of_manual_probe(self):
         win = self.win
         (win.meter.home/'auth.json').parent.mkdir(parents=True, exist_ok=True)
         (win.meter.home/'auth.json').touch()
@@ -153,7 +171,9 @@ class PanelTests(unittest.TestCase):
             QTest.keyClicks(panel.rate, '37')
             QTest.keyClick(panel.rate, Qt.Key_Return)
             self.assertEqual(win.auto_probe.mode, '随机 37%')
-            self.assertEqual(panel.retries.currentIndex(), 0)
+            self.assertEqual(panel.retries.currentIndex(), 1)
+            QTest.keyClick(panel.retries, Qt.Key_Up)
+            self.assertEqual(win.auto_probe.retries, 0)
             QTest.keyClick(panel.retries, Qt.Key_Down)
             self.assertEqual(win.auto_probe.retries, 1)
             self.assertIn('最多发起 2 次', panel.request_hint.text())

@@ -114,6 +114,7 @@ class AutoProbeTests(unittest.TestCase):
         self.assertEqual([(t.turn, t.first) for t in reader.scan()], [(third, False)])
 
     def test_restart_does_not_replay_old_rounds(self):
+        self.auto.configure(False, False)
         self.auto.tick()
         self.assertIsNone(self.auto.future)
         self.auto.configure(True, True)
@@ -122,6 +123,45 @@ class AutoProbeTests(unittest.TestCase):
         self.addCleanup(restored.close)
         self.assertTrue(restored.new and restored.random)
         self.assertEqual(restored.source.scan(), [])
+        self.detect.assert_not_called()
+
+    def test_first_launch_defaults_and_persisted_opt_out(self):
+        self.assertEqual((self.auto.new,self.auto.random,self.auto.percent,self.auto.retries),
+                         (True,True,20,1))
+        self.assertEqual(self.auto.mode, '首轮 + 20%')
+        self.assertTrue(self.auto.path.exists())
+        self.auto.consider([Turn('new','one',time.time()+1,True,'high')])
+        self.assertEqual(self.auto.queue[0].retry_limit,1)
+        self.auto.configure(False, False, 37, 0)
+        restored = AutoProbe(self.home, self.home)
+        self.addCleanup(restored.close)
+        self.assertEqual((restored.mode, restored.percent, restored.retries), ('关闭',37,0))
+        self.detect.assert_not_called()
+
+    def test_demo_cannot_overwrite_settings_or_start_probes(self):
+        self.auto.configure(False, False, 37, 0)
+        saved = self.auto.path.read_bytes()
+        preview = AutoProbe(self.home, self.home, demo=True)
+        self.addCleanup(preview.close)
+        self.assertEqual(preview.mode, '首轮 + 20%')
+        preview.tick()
+        preview.configure(True, True)
+        self.assertIsNone(preview.future)
+        self.assertEqual(self.auto.path.read_bytes(), saved)
+        self.detect.assert_not_called()
+
+    def test_missing_login_and_broken_settings_do_not_start_probes(self):
+        self.auto.path.write_text('{', encoding='utf8')
+        damaged = AutoProbe(self.home, self.home)
+        self.addCleanup(damaged.close)
+        self.assertEqual(damaged.mode, '关闭')
+        self.assertTrue(damaged.error)
+        self.auto.path.unlink()
+        (self.home/'auth.json').unlink()
+        guest = AutoProbe(self.home, self.home)
+        self.addCleanup(guest.close)
+        self.assertEqual(guest.mode, '关闭')
+        self.assertFalse(guest.path.exists())
         self.detect.assert_not_called()
 
     def test_default_percent_once_per_turn_even_after_a_miss(self):
@@ -273,6 +313,7 @@ class AutoProbeTests(unittest.TestCase):
         other = AutoProbe(self.home, self.home)
         self.addCleanup(other.close)
         self.assertFalse(other.history)
+        self.assertEqual(other.mode, '关闭')
         restored.reset_login()
         self.assertFalse(restored.history)
 

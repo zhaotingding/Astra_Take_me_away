@@ -112,7 +112,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self.update_available = None
         self.context_open = False
         self._turn_rank = TurnRanking()
-        self.auto_probe = AutoProbe(self.meter.home, self.meter.data)
+        self.auto_probe = AutoProbe(self.meter.home, self.meter.data, demo=self._demo_mode)
         self._acrylic_key = None
         self._toast_text = ''
         self._toast_until = 0.0
