@@ -239,6 +239,44 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(len(self.win.auto_probe.history), 1)
             self.assertEqual(run.call_count, 2)
 
+    def test_legacy_results_are_history_only_in_hud_and_both_tabs(self):
+        import time
+        from auto_probe import Probe, Turn, probe_time
+        from PySide6.QtGui import QPainter
+        win = self.win
+        turn = Turn('local', 'old', time.time()-300, False, 'high')
+        old = Probe(turn, '随机 20%', TARGET, attempts=1, finished_at=time.time()-60,
+                    winner=TARGET, used=1, legacy=True)
+        win.auto_probe.history.append(old)
+        win.draw()
+        drawn = []
+        class Capture(QPainter):
+            def drawText(self, *args):
+                drawn.extend(x for x in args if isinstance(x, str))
+                return super().drawText(*args)
+        with patch('hud_qt.QPainter', Capture):
+            win.grab()
+        self.assertIn('暂无结果', drawn)
+        self.assertNotIn('指纹存疑', drawn)
+        self.assertNotIn('最近抽检 ' + probe_time(old.finished_at), drawn)
+        state = win.build_status_payload()['fingerprint']
+        self.assertEqual((state['signal'], state['last_at'], state['used']), ('idle', None, None))
+        self.click_region('model-probe')
+        panel = win._watch_dialog
+        for tab, table in ((panel.auto_tab, panel.auto_table), (panel.probe_tab, panel.probe_records)):
+            QTest.mouseClick(tab, Qt.LeftButton)
+            row = table.topLevelItem(0)
+            self.assertEqual(row.text(5), '旧版 1 组')
+            self.assertFalse(row.font(0).bold())
+            self.assertNotIn('首行对应浮窗', panel.auto_status.text())
+        fresh = Probe(turn, '手动三次', attempts=1, manual=True, finished_at=time.time()-90)
+        fresh.ranked(dict(used=3, ranked=[(TARGET,.94), ('other',.06)]))
+        win.auto_probe.history.append(fresh)
+        panel.refresh()
+        self.assertEqual(win._probe_signal(), 'match')
+        self.assertEqual(panel.auto_table.topLevelItem(0).text(5), '3/3')
+        self.assertEqual(panel.auto_table.topLevelItem(1).text(5), '旧版 1 组')
+
     def test_both_tables_pin_hud_completion_across_threads_and_pending_jobs(self):
         import time
         from auto_probe import Probe, Turn, probe_time

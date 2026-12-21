@@ -554,6 +554,8 @@ class ModelPanel(QDialog):
         summary = f'{len(items)} 条' if items else '暂无抽检记录'
         if latest:
             summary += ' · 首行对应浮窗'
+        elif not self.host.loading and any(p.legacy and p.source.thread == self.host.thread for p in auto.history):
+            summary += ' · 旧版记录仅供查看'
         elif items:
             summary += ' · 本对话暂无抽检' if not self.host.loading else ' · 读取对话中'
         if auto.queue:

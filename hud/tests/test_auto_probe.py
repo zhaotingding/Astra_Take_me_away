@@ -318,7 +318,8 @@ class AutoProbeTests(unittest.TestCase):
         self.auto.history_path.write_text(json.dumps(dict(login=self.auto.login,records=rows)))
         restored = AutoProbe(self.home, self.home)
         self.addCleanup(restored.close)
-        self.assertEqual([p.signal for p in restored.history], ['uncertain', 'uncertain'])
+        self.assertIsNone(restored.latest('chat'))
+        self.assertEqual([p.signal for p in restored.history], ['idle', 'idle'])
         self.assertEqual([p.used for p in restored.history], [1, None])
         self.assertEqual([p.samples_text for p in restored.history], ['旧版 1 组', '旧版 —'])
         current = Probe(Turn('chat', 'new', 2, False, 'high'), '随机 20%', attempts=1)
@@ -327,6 +328,7 @@ class AutoProbeTests(unittest.TestCase):
         again = AutoProbe(self.home, self.home)
         self.addCleanup(again.close)
         self.assertEqual([p.samples_text for p in again.history], ['1/3', '旧版 1 组', '旧版 —'])
+        self.assertEqual(again.latest('chat').signal, 'uncertain')
         self.detect.assert_not_called()
 
     def test_legacy_single_already_resaved_with_used_field(self):
@@ -336,8 +338,9 @@ class AutoProbeTests(unittest.TestCase):
         self.auto.history_path.write_text(json.dumps(dict(login=self.auto.login, records=[row])))
         restored = AutoProbe(self.home, self.home)
         self.addCleanup(restored.close)
-        self.assertEqual(restored.latest('chat').samples_text, '旧版 1 组')
-        self.assertNotIn('1/3', restored.latest('chat').explanation)
+        self.assertIsNone(restored.latest('chat'))
+        self.assertEqual(restored.history[0].samples_text, '旧版 1 组')
+        self.assertNotIn('1/3', restored.history[0].explanation)
         self.detect.assert_not_called()
 
     def test_history_round_trip_is_bounded_account_scoped_and_never_dispatches(self):

@@ -806,7 +806,7 @@ class HUDPainting:
             p.setPen(QColor(ink))
         p.drawText(badge, Qt.AlignCenter, title)
         self._paint_match_lamp(p, QPointF(lamp_x, bar.center().y()+1), signal, theme)
-        signal_tip = '本对话暂无独立抽检结果'
+        signal_tip = '当前对话暂无新版三组抽检结果。旧版记录只在历史中显示。'
         if latest:
             signal_tip = f'{latest.reason} · 目标 {latest.target} · {latest.status}\n{latest.explanation}'
         self._hit_regions.append((QRectF(lamp_x-15, bar.y()+2, bar.right()-lamp_x+13, 21),
@@ -816,7 +816,7 @@ class HUDPainting:
         p.drawText(QRectF(left, bar.top()+23, 54, 19), Qt.AlignLeft | Qt.AlignVCenter, '模型指纹')
         p.setFont(self._font(10.5, medium=True))
         p.setPen(QColor(theme['muted']))
-        info = '最近抽检 ' + probe_time(latest.finished_at) if latest else '本对话暂无抽检'
+        info = '最近抽检 ' + probe_time(latest.finished_at) if latest else '暂无三组抽检结果'
         caption_rect = QRectF(left+56, bar.top()+23, available-56, 19)
         p.drawText(caption_rect, Qt.AlignLeft | Qt.AlignVCenter, info)
         p.setPen(QColor(theme['accent']))

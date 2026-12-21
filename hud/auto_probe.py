@@ -141,6 +141,8 @@ class Probe:
 
     @property
     def signal(self):
+        if self.legacy:
+            return 'idle'
         if not self.winner or not self.target:
             return 'retry' if self.status in RETRYABLE else 'idle'
         # 用未舍入的库内概率判定。有效样本、校准结果或第二名缺失时不下结论。
@@ -287,8 +289,9 @@ class AutoProbe:
             self.history_error = '记录暂存于内存，无法写入本地。'
 
     def latest(self, thread):
+        """仅新版批次参与当前对话的灯色、完成时间与首行置顶。"""
         if thread:
-            return max((p for p in self.history if p.source.thread == thread and p.attempts
+            return max((p for p in self.history if not p.legacy and p.source.thread == thread and p.attempts
                         and p.finished_at and p.status != '已停止'), key=lambda p: p.finished_at, default=None)
 
     @property
