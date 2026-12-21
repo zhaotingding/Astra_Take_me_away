@@ -11,7 +11,8 @@ from unittest.mock import patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from auto_probe import AutoProbe, DesktopTurns, Turn
+from auto_probe import AutoProbe, DesktopTurns, Probe, Turn
+from astra_watch import TARGET
 from dubias_local import ProbeError, RejectedSample
 
 
@@ -232,3 +233,49 @@ class AutoProbeTests(unittest.TestCase):
         self.auto.tick()
         self.assertEqual(self.detect.call_count, 1)
         self.assertEqual(self.auto.history[0].status, '已停止')
+
+    def test_history_round_trip_is_bounded_account_scoped_and_never_dispatches(self):
+        for i in range(33):
+            probe = Probe(Turn('chat', str(i), time.time(), False, 'high'), '随机 20%', attempts=1)
+            probe.ranked({'ranked': [(TARGET, None)], 'rawText': 'NEVER_SAVE_SAMPLE'})
+            self.auto.record(probe)
+        self.assertNotIn('NEVER_SAVE_SAMPLE', self.auto.history_path.read_text(encoding='utf8'))
+        restored = AutoProbe(self.home, self.home)
+        self.addCleanup(restored.close)
+        self.assertEqual(len(restored.history), 30)
+        self.assertEqual(restored.latest('chat').source.turn, '32')
+        self.assertEqual(restored.latest('chat').signal, 'match')
+        self.assertEqual(restored.latest('chat').finished_at, self.auto.history[0].finished_at)
+        self.assertIsNone(restored.latest('another'))
+        self.assertIsNone(restored.lookup('chat', '2'))
+        self.assertFalse(restored.queue)
+        restored.tick()
+        self.detect.assert_not_called()
+        (self.home/'auth.json').write_text('different login')
+        other = AutoProbe(self.home, self.home)
+        self.addCleanup(other.close)
+        self.assertFalse(other.history)
+        restored.reset_login()
+        self.assertFalse(restored.history)
+
+    def test_last_fingerprint_uses_winner_not_log_status_or_skipped_attempts(self):
+        turn = Turn('chat','test',time.time(), False, 'high')
+        probe = Probe(turn, '手动三次', manual=True, attempts=1)
+        probe.ranked({'ranked': [('gpt-6.2-astra', .7), (TARGET, .3)]})
+        self.auto.record(probe)
+        self.assertEqual(self.auto.latest('chat').signal, 'mismatch')
+        self.assertIsNone(self.auto.lookup('chat', 'test'))
+        self.auto.record(Probe(turn, '新对话', '已跳过'))
+        self.auto.record(Probe(turn, '手动三次', '已停止', manual=True, attempts=1))
+        self.assertIs(self.auto.latest('chat'), probe)
+        self.auto.record(Probe(turn, '随机 20%', '样本特征异常', attempts=1))
+        self.assertEqual(self.auto.latest('chat').signal, 'retry')
+        self.assertEqual(Probe(turn, '随机 20%', '配置异常', attempts=1).signal, 'idle')
+
+    def test_broken_history_is_not_a_completed_probe(self):
+        self.auto.history_path.write_text('{"records":')
+        restored = AutoProbe(self.home, self.home)
+        self.addCleanup(restored.close)
+        self.assertTrue(restored.history_error)
+        self.assertFalse(restored.history)
+        self.detect.assert_not_called()

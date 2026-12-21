@@ -202,4 +202,4 @@ def watch_turn(tail, ident):
     if all_efforts == {'persistent'}:
         return result('persistent', 'accent', '持续模式', '本轮设置为 Persistent（持续工作），未见明确冲突。')
     note = '部分档位按当时设置标注。' if not all(s['direct'] for s in samples) else ''
-    return result('aligned', 'live', '记录吻合', f'用量记录与本轮设置未见冲突。{note}')
+    return result('aligned', 'live', '设置相符', f'用量记录与本轮设置未见冲突。{note}')

@@ -45,7 +45,7 @@ from PySide6.QtWidgets import (
 from composer import composer_inks
 from astra_watch import fingerprint_card, visible_watch
 from dubias_local import TurnRanking
-from auto_probe import AutoProbe
+from auto_probe import AutoProbe, probe_time
 from hud_model import QUOTA_ROW_HEIGHT, SPEED_HEIGHT, TREND_HEIGHT, compact_tokens, format_duration_ms, quota_color
 from hud_model import CONTEXT_HEIGHT, CONTEXT_EXTRA, METRICS_HEIGHT, short_duration, speed_label
 from hud_model import CONTEXT_ROW, TOP_COLORS, context_rows, context_segments, context_tooltip
@@ -1007,7 +1007,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             self._sync_pulse_timer(False)
             speed, total, waiting = snap['composer']
             self.update_composer_dots(waiting)
-            key = (self.composer_strip.logical_width, self.render_scale, self.composer_background, snap['watch']['state'],
+            key = (self.composer_strip.logical_width, self.render_scale, self.composer_background, self._probe_signal(),
                    speed, total if self.composer_strip.logical_width == self.composer_strip.wide else '')
             if key == self._strip_paint_key:
                 return
@@ -1292,8 +1292,11 @@ class QtHUDWindow(QWidget, RuntimeEngine):
     def build_status_payload(self, geometry_str=''):
         value = super().build_status_payload(geometry_str)
         auto = self.auto_probe
+        latest = self._latest_probe()
         value['auto_probe'] = dict(mode=auto.mode, retries=auto.retries, running=bool(auto.running), queued=len(auto.queue),
-                                   completed=len(auto.history), error=auto.error)
+                                   completed=sum(not p.manual for p in auto.history), error=auto.error or auto.history_error)
+        value['fingerprint'] = dict(signal=latest.signal if latest else 'idle',
+                                    last_at=latest.finished_at if latest else None)
         # 标记窗口的实际可见性，避免把“已设为展开”误当成“可见”。
         for name, surface in (('hud', self), ('model_panel', self._watch_dialog)):
             if not surface or not surface.isVisible() or surface.isMinimized():
@@ -1909,16 +1912,26 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             p.drawText(QRectF(x, y+30, width, 19), Qt.AlignVCenter, '等待最新上下文用量及窗口上限')
         p.restore()
 
+    def _latest_probe(self):
+        return None if self.loading or self.error else self.auto_probe.latest(self.thread)
+
+    def _probe_signal(self):
+        probe = self._latest_probe()
+        return probe.signal if probe else 'idle'
+
+    @staticmethod
+    def _lamp_color(state, theme):
+        colors = {'match': ('#37ff9e', '#00875b'), 'mismatch': ('#ff3148', '#d21432'),
+                  'retry': ('#ffda37', '#966900')}
+        return colors[state][0 if theme['dark'] else 1] if state in colors else theme['muted']
+
     def _paint_match_lamp(self, p, center, state, theme):
-        # 只给有明确证据的状态点亮灯泡，缺失和等待保留灰色轮廓。
-        good = state in ('aligned', 'persistent')
-        bad = state in ('mismatch', 'reroute', 'conflict')
-        color = ('#37ff9e' if theme['dark'] else '#00875b') if good else (
-            ('#ff445d' if theme['dark'] else '#d91d39') if bad else theme['muted'])
+        lit = state in ('match', 'mismatch', 'retry')
+        color = self._lamp_color(state, theme)
         p.save()
         p.translate(center)
         p.setPen(Qt.NoPen)
-        if good or bad:
+        if lit:
             halo = QRadialGradient(0, -2, 20)
             halo.setColorAt(0, _qcolor(color, 244))
             halo.setColorAt(.48, _qcolor(color, 108))
@@ -1932,7 +1945,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
                 start = QPointF(0, -3)
                 p.drawLine(start+direction*10.3, start+direction*13.3)
         p.setPen(QPen(QColor(color), 1.7, Qt.SolidLine, Qt.RoundCap))
-        p.setBrush(QColor(color) if good or bad else Qt.NoBrush)
+        p.setBrush(QColor(color) if lit else Qt.NoBrush)
         bulb = QPainterPath(QPointF(-3.7, 6))
         bulb.cubicTo(-3.7, 3.5, -7, 2.3, -7, -3)
         bulb.cubicTo(-7, -12.5, 7, -12.5, 7, -3)
@@ -1941,8 +1954,8 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.drawPath(bulb)
         p.drawLine(QPointF(-3, 9), QPointF(3, 9))
         p.drawLine(QPointF(-1.7, 12), QPointF(1.7, 12))
-        if good or bad:
-            p.setPen(QPen(QColor('#103c2a' if good else '#641125') if theme['dark'] else QColor('white'),
+        if lit:
+            p.setPen(QPen(QColor('#121a24' if theme['dark'] else 'white'),
                           1.4, Qt.SolidLine, Qt.RoundCap))
             p.drawLine(QPointF(-2.8, -2), QPointF(0, 1))
             p.drawLine(QPointF(2.8, -2), QPointF(0, 1))
@@ -2111,20 +2124,24 @@ class QtHUDWindow(QWidget, RuntimeEngine):
 
         # 点开本轮证据和独立抽测。
         monitor = snap['watch']
-        ink = theme[monitor['tone']]
+        latest = self._latest_probe()
+        signal = latest.signal if latest else 'idle'
+        ink = self._lamp_color(signal, theme)
+        title = {'match': '指纹一致', 'mismatch': '指纹不一致', 'retry': '可重试'}.get(signal, '暂无结果')
         bar = QRectF(pad, layout.header_bottom-53, w-2*pad, 45)
         hovered = self._hover_target == 'model-watch'
-        model, strength, note, tip = fingerprint_card(monitor)
+        model, strength, _, tip = fingerprint_card(monitor)
+        if model == '模型指纹':
+            model = '等待模型记录' if not strength else '模型待核对'
         self._hit_regions.append((bar, 'model-watch', tip))
         p.setFont(self._font(12, bold=True))
-        label_w = max(76, math.ceil(QFontMetricsF(p.font()).horizontalAdvance(monitor['title'])) + 14)
+        label_w = max(76, math.ceil(QFontMetricsF(p.font()).horizontalAdvance(title)) + 14)
         lamp_x = bar.right() - label_w - 27
         probe_box = QRectF(bar.right()-label_w-6, bar.top()+23, label_w, 21)
         self._hit_regions.append((probe_box, 'model-probe', '打开数字指纹面板，不会自动发起请求'))
-        lit = monitor['state'] in ('aligned', 'persistent', 'mismatch', 'conflict', 'reroute')
-        if lit:
-            ink = theme['live'] if monitor['state'] in ('aligned', 'persistent') else theme['danger']
-        self._draw_rounded_box(p, bar, 8, _qcolor(ink, 36 if hovered else 20), _qcolor(ink, 135 if lit else 55))
+        lit = signal != 'idle'
+        self._draw_rounded_box(p, bar, 8, _qcolor(ink, 50 if signal == 'mismatch' else 36 if hovered else 20),
+                               _qcolor(ink, 230 if signal == 'mismatch' else 135 if lit else 55))
         # 先留出档位空间，长模型名从中间省略，悬停可核对完整 ID。
         left = bar.left() + 10
         available = lamp_x - left - 19
@@ -2138,7 +2155,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.drawText(name_box, Qt.AlignLeft | Qt.AlignVCenter, name)
         if strength:
             tag = QRectF(name_box.right()+6, bar.top()+4, strength_w, 17)
-            accent = theme['danger'] if monitor['tone'] == 'danger' else theme['accent']
+            accent = theme['accent']
             self._draw_rounded_box(p, tag, 5, _qcolor(accent, 35))
             p.setFont(self._font(10.5, medium=True))
             p.setPen(QColor(accent))
@@ -2150,20 +2167,22 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             p.setPen(QColor('#091b19') if theme['dark'] else QColor('white'))
         else:
             p.setPen(QColor(ink))
-        p.drawText(badge, Qt.AlignCenter, monitor['title'])
-        self._paint_match_lamp(p, QPointF(lamp_x, bar.center().y()+1), monitor['state'], theme)
-        p.setFont(self._font(10.5))
+        p.drawText(badge, Qt.AlignCenter, title)
+        self._paint_match_lamp(p, QPointF(lamp_x, bar.center().y()+1), signal, theme)
+        signal_tip = '本对话暂无独立抽检结果'
+        if latest:
+            signal_tip = (f'{latest.reason} · 目标 {latest.target} · {latest.display_status}'
+                          ' · 仅比较独立样本的首选候选')
+        self._hit_regions.append((QRectF(lamp_x-15, bar.y()+2, bar.right()-lamp_x+13, 21),
+                                  'model-probe', signal_tip))
+        p.setFont(self._font(12, bold=True))
+        p.setPen(QColor(theme['fg']))
+        p.drawText(QRectF(left, bar.top()+23, 54, 19), Qt.AlignLeft | Qt.AlignVCenter, '模型指纹')
+        p.setFont(self._font(10.5, medium=True))
         p.setPen(QColor(theme['muted']))
-        ranked = self._turn_rank.current(self.thread, monitor)
-        info = '单样本 · ' + ranked.split('、')[0] if ranked else f"模型指纹 · {monitor['count']} 条记录"
-        auto = self.auto_probe
-        if auto.new or auto.random:
-            item = auto.lookup(self.thread, monitor['turn'])
-            info = '独立抽检 · ' + item.display_status if item else f"模型指纹 · {auto.mode}  /  {monitor['count']} 条"
-        info = note or info
-        caption_rect = QRectF(bar.left()+10, bar.top()+21, lamp_x-bar.left()-29, 21)
-        caption = QFontMetricsF(p.font()).elidedText(info, Qt.ElideRight, caption_rect.width())
-        p.drawText(caption_rect, Qt.AlignLeft | Qt.AlignVCenter, caption)
+        info = '最近抽检 ' + probe_time(latest.finished_at) if latest else '本对话暂无抽检'
+        caption_rect = QRectF(left+56, bar.top()+23, available-56, 19)
+        p.drawText(caption_rect, Qt.AlignLeft | Qt.AlignVCenter, info)
         p.setPen(QColor(theme['accent']))
         p.drawText(probe_box, Qt.AlignCenter, 'Dubias 抽测  ›')
 
@@ -2446,10 +2465,9 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         else:
             self._paint_expanded(p, w, h, snap, theme)
 
-        # 收起时独立标出需核对的模型记录，保留速度、用量原有的含义与配色。
-        watch = snap['watch']
-        if self._display_state != 'expanded' and watch['tone'] in ('danger', 'warn'):
-            p.setPen(QPen(QColor(theme[watch['tone']]), 2.5, Qt.SolidLine, Qt.RoundCap))
+        signal = self._probe_signal()
+        if self._display_state != 'expanded' and signal in ('mismatch', 'retry'):
+            p.setPen(QPen(QColor(self._lamp_color(signal, theme)), 2.5, Qt.SolidLine, Qt.RoundCap))
             p.drawLine(QPointF(w/2-13, h-3), QPointF(w/2+13, h-3))
 
     def bind(self, ident, manual=False):

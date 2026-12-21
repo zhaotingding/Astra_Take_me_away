@@ -2,7 +2,8 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import datetime
 import json
 from pathlib import Path
 import secrets
@@ -11,13 +12,19 @@ import time
 
 from accounts import auth_signature, timestamp
 from catalog import local_rollout
-from astra_watch import probe_effort
+from astra_watch import TARGET, probe_effort
 from costs import price_identity
 from dubias_local import Detection, ProbeError, RejectedSample
 from routing import UUID
 
 DEFAULT_PERCENT = 20
 MAX_RETRIES = 2
+RETRYABLE = {'样本特征异常', '样本不足', '超时', '额度或限流', '无有效排名', '报告异常', '检测异常'}
+
+
+def probe_time(at):
+    recorded = datetime.fromtimestamp(at)
+    return recorded.strftime('%H:%M:%S' if recorded.date() == datetime.now().date() else '%m-%d %H:%M')
 
 
 @dataclass
@@ -116,6 +123,22 @@ class Probe:
     detail: str = ''
     retry_limit: int = 0
     attempts: int = 0
+    finished_at: float = 0
+    winner: str = ''
+    target: str = TARGET
+    manual: bool = False
+
+    @property
+    def signal(self):
+        # 只有独立指纹排名能点亮红绿灯，日志字段吻合不等于完成抽检。
+        if self.winner and self.target:
+            return 'match' if self.winner == self.target else 'mismatch'
+        return 'retry' if self.status in RETRYABLE else 'idle'
+
+    def ranked(self, result):
+        names = [name if prob is None else f'{name} {prob:.1%}' for name, prob in result['ranked']]
+        self.winner = self.status = result['ranked'][0][0]
+        self.detail = ('手动抽测' if self.manual else '单样本排名') + ' · ' + ' / '.join(names)
 
     @property
     def display_status(self):
@@ -135,6 +158,9 @@ class AutoProbe:
         self.error = ''
         self.queue = deque()
         self.history = deque(maxlen=30)
+        self.history_path = data / 'astra-probe-history.json'
+        self.history_error = ''
+        self._load_history()
         self.seen = set()
         self.task = self.running = self.future = None
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='astra-turns')
@@ -152,6 +178,49 @@ class AutoProbe:
                         self.retries = retries
             except (OSError, ValueError):
                 self.error = '设置读取失败，自动抽检保持关闭。'
+
+    def _load_history(self):
+        if not self.login or not self.history_path.is_file():
+            return
+        try:
+            saved = json.loads(self.history_path.read_text(encoding='utf-8'))
+            if saved['login'] != list(self.login):
+                return
+            for row in saved['records'][:self.history.maxlen]:
+                probe = Probe(source=Turn(**row.pop('source')), **row)
+                if not all(isinstance(x, str) for x in (probe.source.thread, probe.source.turn,
+                           probe.source.effort, probe.reason, probe.status, probe.detail, probe.winner, probe.target)):
+                    raise ValueError
+                if (type(probe.attempts) is not int or not 0 <= probe.attempts <= 1+MAX_RETRIES
+                        or type(probe.finished_at) not in (int, float) or not 0 < probe.finished_at <= time.time()+5
+                        or type(probe.manual) is not bool or probe.winner and probe.status != probe.winner):
+                    raise ValueError
+                self.history.append(probe)
+        except (OSError, KeyError, TypeError, ValueError):
+            self.history.clear()
+            self.history_error = '本地抽检记录读取失败。'
+
+    def record(self, probe):
+        if self.login != auth_signature(self.home):
+            return
+        probe.finished_at = probe.finished_at or time.time()
+        self.history.appendleft(probe)
+        if not self.login:
+            return
+        # 仅保留已结束任务的关联信息和排名，不保存题目、回答、对话标题或登录内容。
+        saved = dict(login=self.login, records=[asdict(p) for p in self.history])
+        temp = self.history_path.with_suffix('.tmp')
+        try:
+            temp.write_text(json.dumps(saved, ensure_ascii=False), encoding='utf-8')
+            temp.replace(self.history_path)
+            self.history_error = ''
+        except OSError:
+            self.history_error = '记录暂存于内存，无法写入本地。'
+
+    def latest(self, thread):
+        if thread:
+            return next((p for p in self.history if p.source.thread == thread and p.attempts
+                         and p.status != '已停止'), None)
 
     @property
     def mode(self):
@@ -214,7 +283,7 @@ class AutoProbe:
             else:
                 continue
             if not t.effort:
-                self.history.appendleft(Probe(t, reason, '已跳过', '未读到本轮支持的推理档位，未发起请求。'))
+                self.record(Probe(t, reason, '已跳过', '未读到本轮支持的推理档位，未发起请求。'))
                 continue
             self.queue.append(Probe(t, reason, retry_limit=self.retries))
 
@@ -265,11 +334,11 @@ class AutoProbe:
             self._finish(exc.status, str(exc))
         except ProbeError as exc:
             self._finish(exc.status, str(exc))
-        except (ValueError, OSError) as exc:
-            self._finish('检测异常', str(exc))
+        except (ValueError, OSError):
+            self._finish('检测异常', '无法读取检测结果，可稍后重试。')
         else:
-            names = [name for name, _ in result['ranked']]
-            self._finish(names[0], '单样本排名  ' + '  /  '.join(names))
+            self.running.ranked(result)
+            self._finish(self.running.status, self.running.detail)
 
     def _finish(self, status, detail):
         if self.task:
@@ -277,7 +346,7 @@ class AutoProbe:
         self.running.status = status
         retries = max(0, self.running.attempts - 1)
         self.running.detail = (f'样本特征异常，已补抽 {retries} 次。' if retries else '') + detail
-        self.history.appendleft(self.running)
+        self.record(self.running)
         self.task = self.running = None
 
     def cancel(self):
@@ -286,15 +355,17 @@ class AutoProbe:
 
     def lookup(self, thread, turn):
         for item in (self.running, *self.queue, *self.history):
-            if item and item.source.thread == thread and item.source.turn == turn:
+            if item and not item.manual and item.source.thread == thread and item.source.turn == turn:
                 return item
         return None
 
     def reset_login(self):
+        self.cancel()
+        self.history.clear()
+        self.history_error = ''
         self.login = auth_signature(self.home)
         self.configure(False, False, DEFAULT_PERCENT, 0)
         self.seen.clear()
-        self.history.clear()
 
     def close(self):
         self.cancel()

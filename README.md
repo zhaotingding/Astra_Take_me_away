@@ -2,7 +2,7 @@
 
 [简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-**Windows x64** · Codex Desktop · v1.0.4
+**Windows x64** · Codex Desktop · v1.0.5
 
 ## 简体中文
 
@@ -13,7 +13,7 @@
 | 为什么这一轮慢了？ | 「本轮实时」显示首 Token 延迟、模型与工具耗时估算，以及最近 8 轮速度趋势。 |
 | 上下文快满了吗？ | 「上下文窗口」突出占用最多的三类内容，悬停查看 Token 数和比例。 |
 | 额度用得快吗？ | 「账户额度」比较剩余额度和剩余时间，用绿、黄、红提示使用节奏。Plus 的 5 小时窗口在上，7 天窗口在下。「费用估算」按公开单价估算美元费用。 |
-| 本轮用的是什么模型和推理档位？ | 指纹卡片直接显示日志中的模型和推理强度，星号标记取自设置的档位。点击查看逐请求记录和改路事件。 |
+| 本轮记录了什么模型和推理档位？ | 卡片第一行显示日志中的模型和推理强度。第二行显示本对话最近的独立抽检时间，灯色对照 Dubias 第一候选和抽检目标。 |
 
 ### 快速开始
 
@@ -34,7 +34,7 @@ Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it
 | Why was this turn slow? | **本轮实时** shows time to first token, estimated model and tool time, and speed across the last eight turns. |
 | What fills the context window? | **上下文窗口** highlights the three largest categories. Hover over a segment for token counts and percentages. |
 | Am I using quota too quickly? | **账户额度** compares the share of quota left with the share of time left. Green means extra capacity, yellow means on pace, and red means slow down. For Plus, the 5-hour window appears above the 7-day window. **费用估算** estimates costs in USD using public rates. |
-| What model and reasoning effort were recorded? | The fingerprint card shows the model and reasoning effort. An asterisk marks effort taken from settings. Click to inspect individual requests and routing events. |
+| What model and reasoning effort were recorded? | The card shows the logged model and effort above the last independent probe time for this chat. The light compares the top Dubias candidate with the probe target. |
 
 ### Quick start
 

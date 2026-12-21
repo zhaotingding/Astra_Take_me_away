@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 from astra_watch import clock_text, effort_text, new_question, visible_watch, watch_turn
 from dubias_local import Detection, ProbeError, pasted_samples
 from round_history import speed_name
-from auto_probe import DEFAULT_PERCENT, MAX_RETRIES
+from auto_probe import DEFAULT_PERCENT, MAX_RETRIES, Probe, Turn, probe_time
 
 
 def label(text='', name='note', wrap=False):
@@ -58,6 +58,7 @@ class ModelPanel(QDialog):
         self.keep_visible = False
         self.host = host
         self.task = None
+        self.pending_probe = None
         self.skin = None
         self.rendered = self.session = self.choices_key = None
         self.setWindowTitle('模型指纹 · Codex 用量浮窗')
@@ -89,7 +90,7 @@ class ModelPanel(QDialog):
         self.stack.addWidget(self.live_page())
         self.stack.addWidget(self.probe_page())
         self.stack.addWidget(self.auto_page())
-        scroll = QScrollArea()
+        scroll = self.scroll = QScrollArea()
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -164,6 +165,7 @@ class ModelPanel(QDialog):
 
     def select(self, index):
         self.stack.setCurrentIndex(index)
+        self.scroll.verticalScrollBar().setValue(0)
         self.live_tab.setChecked(index == 0)
         self.probe_tab.setChecked(index == 1)
         self.auto_tab.setChecked(index == 2)
@@ -313,7 +315,7 @@ class ModelPanel(QDialog):
         for item in self.inputs:
             item.clear()
         self.empty_bars()
-        self.result_title.setText('尚未检测')
+        self.result_title.setText('手动结果')
         self.result_msg.setText('仅在本机计算。请保留原始顺序，每组约 300 个 1 到 355 之间的整数。')
 
     def busy(self, running):
@@ -344,10 +346,13 @@ class ModelPanel(QDialog):
             if manual:
                 self.task = Detection(samples)
             else:
-                effort = visible_watch(self.host).get('probe_effort')
+                watch = visible_watch(self.host)
+                effort = watch.get('probe_effort')
                 if not effort or self.host._demo_mode:
                     raise ValueError('未读到本轮推理档位，未发起请求。')
                 self.task = Detection(effort=effort)
+                source = Turn(self.host.thread, watch['turn'], time.time(), False, effort)
+                self.pending_probe = Probe(source, '手动三次', '抽测中', manual=True, attempts=1)
         except ValueError as exc:
             self.result_title.setText('未开始')
             self.result_msg.setText(str(exc))
@@ -367,8 +372,9 @@ class ModelPanel(QDialog):
         elapsed = int(time.monotonic() - task.start)
         if task.proc.poll() is None:
             if elapsed > (45 if task.manual else 570):
-                self.cancel()
+                self.finish_probe('超时', '抽测超时，可重新取样。')
                 self.result_title.setText('检测超时')
+                self.result_msg.setText('已停止，未自动重试。')
             elif not task.manual:
                 self.result_title.setText(f'正在独立抽测  ·  已用 {elapsed} 秒')
             return
@@ -377,7 +383,12 @@ class ModelPanel(QDialog):
         except (ValueError, OSError) as exc:
             self.result_title.setText(exc.status if isinstance(exc, ProbeError) else '检测异常')
             self.result_msg.setText(str(exc))
+            if self.pending_probe:
+                self.pending_probe.status = self.result_title.text()
+                self.pending_probe.detail = str(exc) if isinstance(exc, ProbeError) else '无法读取检测结果。'
         else:
+            if self.pending_probe:
+                self.pending_probe.ranked(result)
             kind = '手动样本' if task.manual else '独立抽测 · ' + effort_text(task.effort)
             self.result_title.setText(f"{kind}  ·  {clock_text(time.time())}  ·  {result['used']} 组有效")
             counts = ' / '.join(str(n) if n is not None else '失败' for n in result['counts'])
@@ -393,18 +404,26 @@ class ModelPanel(QDialog):
         finally:
             self.finish_probe()
 
-    def finish_probe(self):
+    def finish_probe(self, status='', detail=''):
         if self.task:
             self.task.close()
             self.task = None
+        if self.pending_probe:
+            if status:
+                self.pending_probe.status, self.pending_probe.detail = status, detail
+            self.host.auto_probe.record(self.pending_probe)
+            self.pending_probe = None
+            self.refresh_auto()
+            self.host.draw()
         self.busy(False)
 
     def cancel(self):
-        self.finish_probe()
+        self.finish_probe('已停止', '手动抽测已停止。')
         self.result_title.setText('已停止')
         self.result_msg.setText('未自动重试。已经发送的请求仍可能占用额度。')
 
     def shutdown(self):
+        self.pending_probe = None
         self.finish_probe()
         self.hide()
         self.deleteLater()
@@ -465,22 +484,21 @@ class ModelPanel(QDialog):
         line.addWidget(self.auto_hint)
         self.stop_auto = button('停止本次', self.cancel_auto)
         self.stop_auto.setToolTip('停止当前抽检，保留开关。已发请求仍可能消耗额度。')
-        line.addLayout(horizontal(label('自动抽检记录', 'section'), None, self.stop_auto))
+        self.auto_status = label('', 'sub', True)
+        line.addLayout(horizontal(label('自动抽检记录', 'section'), self.auto_status, None, self.stop_auto))
         self.auto_table = self.record_table()
         line.addWidget(self.auto_table, 1)
-        self.auto_status = label('', 'sub', True)
-        line.addWidget(self.auto_status)
         line.addWidget(label('仅跟踪开启后桌面端新发送的用户轮次。关闭面板后仍按设置运行，'
                              '退出浮窗后停止。独立抽检不代表原对话的后台模型。', 'sub', True))
-        self.last_rows = None
+        self.last_rows = {}
         return box
 
     @staticmethod
     def record_table():
         table = QTreeWidget()
         table.setRootIsDecorated(False)
-        table.setHeaderLabels(['时间', '对话', '触发方式', '档位', '单样本首选 / 状态'])
-        for index, width in enumerate((72, 78, 81, 74)):
+        table.setHeaderLabels(['时间', '对话', '触发方式', '档位', '首选 / 状态'])
+        for index, width in enumerate((88, 77, 78, 66)):
             table.setColumnWidth(index, width)
         table.setMinimumHeight(108)
         return table
@@ -522,29 +540,39 @@ class ModelPanel(QDialog):
             hint = f'包括新对话首轮，每轮独立抽签一次，命中概率为 {auto.percent}%。'
         elif auto.new and not auto.random:
             hint = '只抽新对话首轮。重开旧对话、切换窗口不会触发。'
-        self.auto_hint.setText('演示模式不启动自动抽检。' if self.host._demo_mode else auto.error or hint)
+        self.auto_hint.setText('演示模式不启动自动抽检。' if self.host._demo_mode else auto.history_error or auto.error or hint)
         self.stop_auto.setEnabled(bool(auto.running))
         items = list(reversed(auto.queue)) + ([auto.running] if auto.running else []) + list(auto.history)
         names = {s['id']: s.get('name') for s in self.host.sessions} if items else {}
-        rows = [(r.source.at, names.get(r.source.thread) or r.source.thread[-8:],
-                 r.reason, effort_text(r.source.effort), r.display_status, r.detail) for r in items]
-        self.auto_status.setText(f'本次运行最近 {len(auto.history)} 条  ·  {len(auto.queue)} 条等待中'
-                                 if items or auto.queue else '暂无记录。开启后从下一轮开始，不补抽历史。')
-        self.probe_status.setText(f'本次运行 · {len(auto.history)} 条已结束 · {len(auto.queue)} 条排队' if items else '本次运行暂无记录')
-        self.probe_records.setVisible(bool(items))
-        if self.last_rows != rows:
-            for table in (self.auto_table, self.probe_records):
-                table.clear()
-                for at, name, reason, effort, status, detail in rows:
-                    item = QTreeWidgetItem([clock_text(at), name, reason, effort, status])
-                    item.setToolTip(1, name)
-                    item.setToolTip(3, '请求推理档位 · ' + effort)
-                    item.setToolTip(4, status + ('\n' + detail if detail else ''))
-                    table.addTopLevelItem(item)
-            self.last_rows = rows
+        automatic = [r for r in items if not r.manual]
+        if self.pending_probe:
+            items.insert(0, self.pending_probe)
+        self.auto_status.setText(f'{len(automatic)} 条 · {len(auto.queue)} 条排队' if automatic else
+                                 ('暂无记录 · 等待命中' if enabled else '未开启自动抽检'))
+        self.probe_status.setText(auto.history_error or ('手动与自动 · 最近 30 条' if items else '暂无抽检 · 本地计分不计入'))
+        for table, probes in ((self.auto_table, automatic), (self.probe_records, items)):
+            table.setVisible(bool(probes))
+            rows = [(r.finished_at or r.source.at, names.get(r.source.thread) or r.source.thread[-8:],
+                     r.reason, effort_text(r.source.effort), r.display_status, r.detail) for r in probes]
+            if self.last_rows.get(table) == rows:
+                continue
+            table.clear()
+            for at, name, reason, effort, status, detail in rows:
+                item = QTreeWidgetItem([probe_time(at), name, reason, effort, status])
+                item.setToolTip(0, time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(at)))
+                item.setToolTip(1, name)
+                item.setToolTip(3, '请求推理档位 · ' + effort)
+                item.setToolTip(4, status + ('\n' + detail if detail else ''))
+                table.addTopLevelItem(item)
+            self.last_rows[table] = rows
 
     def probe_page(self):
         box, line = page()
+        self.probe_status = label('', 'sub')
+        line.addLayout(horizontal(label('抽检记录', 'section'), None, self.probe_status))
+        self.probe_records = self.record_table()
+        self.probe_records.setFixedHeight(136)
+        line.addWidget(self.probe_records)
         line.addWidget(label('独立抽测  ·  GPT-6.3 Astra', 'section'))
         line.addWidget(label('跟随当前对话最近记录的推理档位。独立请求消耗额度，不发送聊天正文。手动抽测不自动补抽。',
                              'note', True))
@@ -572,7 +600,7 @@ class ModelPanel(QDialog):
         self.score_btn = button('本地计分', lambda: self.run_probe(True))
         self.clear_btn = button('清空', self.clear_samples)
         line.addLayout(horizontal(self.score_btn, self.clear_btn, None, label('三组才显示置信度', 'sub')))
-        self.result_title = label('尚未检测', 'section')
+        self.result_title = label('手动结果', 'section')
         self.result_msg = label('手动抽测和本地计分的结果显示在这里。', 'note', True)
         line.addWidget(self.result_title)
         line.addWidget(self.result_msg)
@@ -591,11 +619,7 @@ class ModelPanel(QDialog):
             self.bars.append((model, progress, value))
         self.empty_bars()
         line.addWidget(label('置信度只在库内候选之间分配，无法据此核实推理档位、预算或模型权重。', 'sub', True))
-        self.probe_status = label('', 'sub')
-        line.addLayout(horizontal(label('自动抽检记录', 'section'), None, self.probe_status))
-        self.probe_records = self.record_table()
-        line.addWidget(self.probe_records, 1)
-        line.setAlignment(Qt.AlignTop)
+        line.addStretch()
         return box
 
     def apply_theme(self):

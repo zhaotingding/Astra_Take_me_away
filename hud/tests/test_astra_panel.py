@@ -120,7 +120,7 @@ class PanelTests(unittest.TestCase):
         self.win.accept_tail(t)
         self.click_region('model-watch')
         panel = self.win._watch_dialog
-        self.assertEqual(panel.title.text(), '记录吻合')
+        self.assertEqual(panel.title.text(), '设置相符')
         self.assertIn('High', panel.identity.text())
         self.assertEqual(panel.table.topLevelItem(0).text(2), 'High*')
         QTest.mouseClick(panel.probe_tab, Qt.LeftButton)
@@ -186,3 +186,35 @@ class PanelTests(unittest.TestCase):
         self.assertTrue(dialog.isVisible())
         self.assertEqual(dialog.theme.currentData(), self.win.skin)
         self.assertFalse(dialog.timer.isActive())
+
+    def test_manual_probe_belongs_to_starting_conversation_and_not_auto_table(self):
+        import time
+        t = SessionTelemetry(Path('unused'), 'local')
+        t.consume(dict(type='event_msg', payload=dict(type='task_started', turn_id='t')))
+        t.consume(dict(type='turn_context', payload=dict(model=TARGET, effort='high', turn_id='t')))
+        self.win.accept_tail(t)
+        self.click_region('model-probe')
+        panel = self.win._watch_dialog
+        self.assertEqual(self.win._probe_signal(), 'idle')
+        with patch('astra_panel.Detection') as run:
+            task = run.return_value
+            task.manual = False
+            task.start = time.monotonic()
+            task.effort = 'high'
+            task.proc.poll.return_value = 0
+            task.read.return_value = dict(used=3, counts=[300]*3, bank=84, ranked=[(TARGET,.85)])
+            QTest.mouseClick(panel.run_btn, Qt.LeftButton)
+            self.win.thread = 'other'
+            panel.poll_probe()
+            self.assertEqual(self.win._probe_signal(), 'idle')
+            self.win.thread = 'local'
+            self.assertEqual(self.win._probe_signal(), 'match')
+            self.assertIn('85.0%', panel.probe_records.topLevelItem(0).toolTip(4))
+            self.assertEqual(panel.auto_table.topLevelItemCount(), 0)
+            self.assertEqual(panel.probe_records.topLevelItem(0).text(2), '手动三次')
+            task.manual = True
+            panel.inputs[0].setPlainText('1 2 3 ' * 50)
+            QTest.mouseClick(panel.score_btn, Qt.LeftButton)
+            panel.poll_probe()
+            self.assertEqual(len(self.win.auto_probe.history), 1)
+            self.assertEqual(run.call_count, 2)

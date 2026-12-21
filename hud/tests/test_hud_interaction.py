@@ -195,10 +195,11 @@ class HUDInteractionTests(unittest.TestCase):
                 finally:
                     painter.end()
                 return bitmap.pixelColor(12, 9)
-            green, red = bulb('aligned'), bulb('mismatch')
+            green, red, yellow = bulb('match'), bulb('mismatch'), bulb('retry')
             self.assertGreater(green.green(), green.red())
             self.assertGreater(red.red(), red.green())
-            for state in ('waiting', 'empty', 'partial'):
+            self.assertGreater(min(yellow.red(), yellow.green()), yellow.blue())
+            for state in ('idle', 'aligned', 'waiting', 'empty', 'partial'):
                 self.assertEqual(bulb(state).alpha(), 0)
 
     def test_hover_over_ranked_segments_on_both_sides_of_expansion(self):

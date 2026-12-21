@@ -21,6 +21,9 @@ config.json
 original-hud.json
 previous-config.json
 ui-settings.json
+astra-auto.json
+astra-probe-history.json
+astra-probe-history.tmp
 supervisor-state.json
 widget-status*.json
 *.lnk
