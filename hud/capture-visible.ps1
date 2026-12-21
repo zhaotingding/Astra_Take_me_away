@@ -59,10 +59,12 @@ $rowCache.Add([System.Windows.Automation.AutomationElement]::IsOffscreenProperty
 
 function Get-ComposerControls($root) {
     $anchors = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $permissionCondition) | Where-Object { -not $_.Current.IsOffscreen })
-    if ($anchors.Count -ne 1) { return }
-    $permission = $anchors[0].Current.BoundingRectangle
+    if ($anchors.Count -eq 0) { return }
+    # 若页面中临时出现多个同名权限按钮，优先取最靠近底部输入栏的一个
+    $anchor = if ($anchors.Count -eq 1) { $anchors[0] } else { $anchors | Sort-Object { $_.Current.BoundingRectangle.Bottom } -Descending | Select-Object -First 1 }
+    $permission = $anchor.Current.BoundingRectangle
     if ($permission.IsEmpty -or $permission.Height -le 0) { return }
-    $group = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($anchors[0])
+    $group = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($anchor)
     if ($null -eq $group) { return }
     $scope = $rowCache.Activate()
     try { $controls = $group.FindAll([System.Windows.Automation.TreeScope]::Descendants, $rowCondition) }

@@ -311,3 +311,59 @@ class ComposerWindowTests(unittest.TestCase):
             finally:
                 w.close()
                 w.meter.db.close()
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
+    def test_transient_uia_miss_and_uncovered_background_codex_keep_strip_visible(self):
+        from PySide6.QtWidgets import QApplication
+        from hud_qt import QtHUDWindow
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            w = QtHUDWindow(home=root/'home', data=root/'data', start_services=False)
+            try:
+                w.follow = False
+                good = self.frame(440)
+                with patch('widget.time.monotonic', return_value=100.0):
+                    w.accept_frames(good)
+                self.assertTrue(w.visible)
+                self.assertIsNotNone(w.composer_strip)
+
+                # 5 秒内同一窗口偶发 UIA 读空时保持显示不闪烁
+                missed = self.frame(440)
+                missed['frames'][0]['composer_controls'] = []
+                with patch('widget.time.monotonic', return_value=103.0):
+                    w.accept_frames(missed)
+                self.assertTrue(w.visible)
+                self.assertIsNotNone(w.composer_strip)
+
+                # 超过 5 秒仍持续读不到锚点时再收起
+                with patch('widget.time.monotonic', return_value=106.0):
+                    w.accept_frames(missed)
+                self.assertFalse(w.visible)
+
+                # 恢复后，在多屏场景下 Codex 失焦但未被遮挡时保持显示；被遮挡时隐藏
+                with patch('widget.time.monotonic', return_value=110.0):
+                    w.accept_frames(good)
+                self.assertTrue(w.visible)
+                bg = self.frame(440)
+                bg['foreground_hwnd'] = 99999
+                bg['foreground_pid'] = 88888
+                with patch.object(w.desktop_colors, 'is_uncovered', return_value=True), patch('widget.time.monotonic', return_value=111.0):
+                    w.accept_frames(bg)
+                self.assertTrue(w.visible)
+                with patch.object(w.desktop_colors, 'is_uncovered', return_value=False), patch('widget.time.monotonic', return_value=112.0):
+                    w.accept_frames(bg)
+                self.assertFalse(w.visible)
+
+                # Codex 重启换了新窗口句柄时，即便浮窗已可见也要重申置顶
+                with patch('widget.time.monotonic', return_value=115.0):
+                    w.accept_frames(good)
+                self.assertTrue(w.visible)
+                restarted = self.frame(440)
+                restarted['foreground_hwnd'] = 88
+                restarted['frames'][0]['hwnd'] = 88
+                with patch.object(w, '_ui_show', wraps=w._ui_show) as reshow, patch('widget.time.monotonic', return_value=116.0):
+                    w.accept_frames(restarted)
+                reshow.assert_called_once()
+            finally:
+                self.close_qt_window(app, w)

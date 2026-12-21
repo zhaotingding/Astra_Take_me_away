@@ -107,8 +107,12 @@ def show_hwnd_noactivate(handle):
     hwnd = configure_hwnd(handle)
     api = ctypes.WinDLL('user32', use_last_error=True)
     api.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-    # SW_SHOWNOACTIVATE = 4
+    api.SetWindowPos.argtypes = [
+        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT
+    ]
+    # SW_SHOWNOACTIVATE = 4；随后重申 HWND_TOPMOST(-1) 防止被宿主窗口压到下层
     api.ShowWindow(hwnd, 4)
+    api.SetWindowPos(hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x0013)
     return hwnd
 
 

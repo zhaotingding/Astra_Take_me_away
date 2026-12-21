@@ -546,6 +546,9 @@ class QtHUDWindow(QWidget, RuntimeEngine):
                 self.native_handle = show_hwnd_noactivate(int(self.winId()))
             else:
                 self.show()
+        elif os.name == 'nt':
+            # 窗口已可见但宿主句柄变化时，重新置顶防止被新开的 Codex 窗口压在后面
+            self.native_handle = show_hwnd_noactivate(int(self.winId()))
         self.visible = True
         self._refresh_acrylic()
         self.draw()

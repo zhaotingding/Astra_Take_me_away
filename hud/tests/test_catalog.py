@@ -77,4 +77,18 @@ class CatalogTests(unittest.TestCase):
             rows=read_catalog(home);self.assertEqual(len(rows),1)
             self.assertEqual(set(rows[0]['aliases']),{'sample topic','Clarify sample topic'})
 
+    def test_windows_verbatim_path_and_continuation_rollout_are_accepted(self):
+        from catalog import foreign_rollout_name, local_rollout
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            (home / 'sessions').mkdir()
+            cont = home / 'sessions' / f'rollout-2026-12-02T10-50-54-{A}_{B}.jsonl'
+            cont.write_text('', encoding='utf-8')
+            self.assertFalse(foreign_rollout_name(cont, A))
+            self.assertTrue(foreign_rollout_name(home / 'sessions' / f'rollout-2026-12-02T10-50-54-{B}.jsonl', A))
+            verbatim = '\\\\?\\' + str(cont.resolve())
+            resolved = local_rollout(home, verbatim)
+            self.assertIsNotNone(resolved)
+            self.assertTrue(cont.samefile(resolved))
+
 if __name__=='__main__':unittest.main()

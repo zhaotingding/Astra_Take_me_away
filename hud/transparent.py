@@ -72,6 +72,17 @@ class DesktopColors:
     def foreground(self):
         return int(self.u.GetForegroundWindow() or 0) if self.available else None
 
+    def is_uncovered(self, points, allowed):
+        # 检查目标坐标是否未被其他窗口遮挡（用于多屏场景下 Codex 失焦但仍可见时保持显示）
+        if not self.available or not points or not allowed:
+            return False
+        for x, y in points:
+            hit = self.u.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+            root = int(self.u.GetAncestor(hit, 2) or 0)
+            if root in allowed:
+                return True
+        return False
+
     def sample(self,points,allowed):
         if not self.available or self.foreground() not in allowed:return []
         dc=self.u.GetDC(None)

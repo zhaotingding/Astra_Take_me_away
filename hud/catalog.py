@@ -38,20 +38,37 @@ class CatalogRefresh:
         return rows
 
 
+def _strip_win_verbatim(value):
+    if not isinstance(value, str):
+        return value
+    if value.startswith('\\\\?\\UNC\\'):
+        return '\\\\' + value[8:]
+    if value.startswith('\\\\?\\'):
+        return value[4:]
+    return value
+
+
 def local_rollout(home,value,*,roots=None):
     if not value:return None
     try:
         if roots is None:roots=[(home/folder).resolve() for folder in ('sessions','archived_sessions')]
-        p=Path(value).resolve()
+        p=Path(_strip_win_verbatim(value)).resolve()
         if p.suffix=='.jsonl' and any(p.is_relative_to(root) for root in roots):return str(p)
     except (OSError,ValueError):pass
     return None
 
 def foreign_rollout_name(path, thread_id):
-    suffix = path.stem[-36:]
-    return (isinstance(thread_id,str) and UUID.fullmatch(thread_id) is not None
-            and path.name.startswith('rollout-') and UUID.fullmatch(suffix) is not None
-            and suffix.casefold() != thread_id.casefold())
+    stem = path.stem
+    suffix = stem[-36:]
+    if not (isinstance(thread_id,str) and UUID.fullmatch(thread_id) is not None
+            and path.name.startswith('rollout-') and UUID.fullmatch(suffix) is not None):
+        return False
+    if suffix.casefold() == thread_id.casefold():
+        return False
+    # 长对话滚动切分生成的续写日志形如 rollout-<ts>-<thread_id>_<rollout_id>.jsonl，属于同一对话
+    if len(stem) >= 74 and stem[-37] == '_' and stem[-74] == '-' and stem[-73:-37].casefold() == thread_id.casefold():
+        return False
+    return True
 
 def stale_foreign_rollout(filename, thread_id):
     """A missing file indexed under a replayed parent cannot supply that chat."""

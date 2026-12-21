@@ -156,6 +156,8 @@ class RuntimeEngine:
         self.ipc = {'connected': False, 'ids': []}
         self.host = None
         self.composer_strip = None
+        self._last_composer_slot = None
+        self._last_composer_slot_meta = None
         self.composer_background = '#2e2e2e'
         self.last_composer_reading = None
         self.reconnecting_thread = None
@@ -342,15 +344,14 @@ class RuntimeEngine:
 
         def work():
             try:
-                files = (
-                    candidate['files']
-                    if candidate and candidate['files']
-                    else [
-                        str(p)
-                        for folder in ('sessions', 'archived_sessions')
-                        for p in (self.meter.home / folder).rglob('*' + ident + '.jsonl')
-                    ]
-                )
+                # 合并目录索引路径与分段续写日志（含 *<ident>.jsonl 与 *<ident>_*.jsonl），避免漏读滚动切分后的新段
+                discovered = [
+                    str(p)
+                    for folder in ('sessions', 'archived_sessions')
+                    for pattern in ('*' + ident + '.jsonl', '*' + ident + '_*.jsonl')
+                    for p in (self.meter.home / folder).rglob(pattern)
+                ]
+                files = list(dict.fromkeys([*(candidate['files'] if candidate and candidate['files'] else ()), *discovered]))
                 if not files:
                     raise FileNotFoundError('尚无该对话的本地用量记录')
                 tail = self.tails.get(ident) or SessionTelemetry(files, ident)
@@ -508,6 +509,21 @@ class RuntimeEngine:
                 if len(frames) == 1
                 else []
             )
+        if len(active) != 1 and len(frames) == 1:
+            # 多屏或切到其他窗口时，若 Codex 未被遮挡且可见，则继续保持浮窗显示
+            candidate = frames[0]
+            hwnd = candidate.get('hwnd')
+            if hwnd and all(k in candidate for k in ('x', 'y', 'width', 'height')):
+                probe_slot = free_composer_slot(candidate.get('composer_controls'))
+                if probe_slot:
+                    pts = [((probe_slot[0] + probe_slot[2]) // 2, (probe_slot[1] + probe_slot[3]) // 2)]
+                else:
+                    pts = [(candidate['x'] + candidate['width'] // 2, candidate['y'] + max(20, candidate['height'] - 56))]
+                allowed = {int(hwnd)}
+                if getattr(self, 'native_handle', None):
+                    allowed.add(int(self.native_handle))
+                if hasattr(self.desktop_colors, 'is_uncovered') and self.desktop_colors.is_uncovered(pts, allowed):
+                    active = [candidate]
         if len(active) != 1:
             self.drag_end()
             self.app_active = False
@@ -518,7 +534,18 @@ class RuntimeEngine:
             return
         frame = active[0]
         if 'composer_controls' in frame:
-            frame = dict(frame, composer_slot=free_composer_slot(frame['composer_controls']))
+            slot = free_composer_slot(frame['composer_controls'])
+            now = time.monotonic()
+            host_key = (frame.get('hwnd'), frame.get('x'), frame.get('y'), frame.get('width'), frame.get('height'))
+            if slot:
+                self._last_composer_slot = slot
+                self._last_composer_slot_meta = (host_key, now)
+            elif (self._last_composer_slot is not None and self._last_composer_slot_meta is not None
+                  and self._last_composer_slot_meta[0] == host_key
+                  and now - self._last_composer_slot_meta[1] <= 5.0):
+                # Chromium 流式刷新期间 UIA 偶发短暂读不到锚点，窗口未变时短时沿用上次有效位置防闪烁
+                slot = self._last_composer_slot
+            frame = dict(frame, composer_slot=slot)
             if frame['composer_slot'] and self.view_mode == 'auto':
                 left, top, right, bottom = frame['composer_slot']
                 points = sample_points(left, top, right-left, 0, bottom-top)
@@ -526,7 +553,8 @@ class RuntimeEngine:
                 if background:
                     self.composer_background = background
         frame = self._ui_frame(frame)
-        if self.host and self.host.get('hwnd') != frame.get('hwnd'):
+        host_changed = bool(self.host and self.host.get('hwnd') != frame.get('hwnd'))
+        if host_changed:
             self.drag_end()
             self.manual = False
             if self.follow:
@@ -543,13 +571,13 @@ class RuntimeEngine:
             self.manual = False
             if self.composer_strip:
                 self.draw()
-                if not self.visible:
+                if not self.visible or host_changed:
                     self._ui_show()
             elif self.visible:
                 self._ui_hide()
         else:
             self.position(frame)
-            if not self.visible:
+            if not self.visible or host_changed:
                 self._ui_show()
 
     def _confirm_background_target(self, frames, data):
