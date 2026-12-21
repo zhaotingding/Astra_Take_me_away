@@ -1952,7 +1952,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             p.drawLine(QPointF(-3.8, -4.8), QPointF(-2.3, -6.4))
         p.restore()
 
-    def _paint_reset_clock(self, p, box, percent, text, theme):
+    def _paint_reset_clock(self, p, box, percent, text, theme, ticks):
         """从十二点顺时针显示至重置的剩余时间。"""
         p.save()
         p.setBrush(Qt.NoBrush)
@@ -1961,11 +1961,11 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.setPen(QPen(QColor(theme['accent']), 2.7, Qt.SolidLine, Qt.RoundCap))
         if percent is not None and percent > 0:
             p.drawArc(box, 90 * 16, -round(percent * 3.6 * 16))
-        # 从正上方起每隔 1/7 圈切一道短刻度。7 天周期每格对应一天。
+        # 5 小时周期每格一小时，7 天周期每格一天。
         center = box.center()
         radius = box.width()/2
-        for i in range(7):
-            angle = math.tau*i/7
+        for i in range(ticks):
+            angle = math.tau*i/ticks
             direction = QPointF(math.sin(angle), -math.cos(angle))
             p.setPen(QPen(QColor(theme['surface']), 1.7, Qt.SolidLine, Qt.FlatCap))
             p.drawLine(center+direction*(radius-2.3), center+direction*(radius+2.3))
@@ -2292,8 +2292,10 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         else:
             for i, q in enumerate(quotas):
                 box = QRectF(pad+3, y+3, 38, 38)
-                self._paint_reset_clock(p, box, q.get('time_left_percent'), q.get('clock_text', '—'), theme)
-                self._hit_regions.append((box, f'clock-{i}', '距重置的剩余时间 · 圆环每格为周期的 1/7'))
+                ticks = 5 if q.get('window_minutes') == 300 else 7
+                self._paint_reset_clock(p, box, q.get('time_left_percent'), q.get('clock_text', '—'), theme, ticks)
+                unit = {300: '1 小时', 10080: '1 天'}.get(q.get('window_minutes'), '周期的 1/7')
+                self._hit_regions.append((box, f'clock-{i}', f"距{q['label']}重置的剩余时间 · 圆环每格为{unit}"))
                 left = pad + 51
                 qcolor = quota_color(q['remaining_percent'], theme['dark'])
                 p.setFont(self._font(11))

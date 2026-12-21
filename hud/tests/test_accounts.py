@@ -6,11 +6,44 @@ import tempfile
 import unittest
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from accounts import AccountBoundary,read_local_limits,snapshot
+from accounts import AccountBoundary,display_windows,read_local_limits,snapshot
+from hud_model import build_hud_snapshot
 from meter import read_official
 
 RAW=dict(limit_id='codex',primary=dict(used_percent=20,window_minutes=300,resets_at=10000),secondary=dict(used_percent=30,window_minutes=10080,resets_at=20000))
 class AccountTests(unittest.TestCase):
+    def test_plus_clock_order_follows_period_not_primary(self):
+        raw = dict(planType='Plus', primary=RAW['secondary'], secondary=RAW['primary'])
+        bucket = snapshot(raw, 9000, 0, 9100)['limits'][0]
+        rows = display_windows(bucket)
+        quotas = build_hud_snapshot(windows=rows, now_wall=9100)['quotas']
+        self.assertEqual([q['label'] for q in quotas], ['5 小时额度', '7 天额度'])
+        self.assertEqual([q['remaining_percent'] for q in quotas], [80, 70])
+        self.assertEqual([q['clock_text'] for q in quotas], ['15m0s', '3h1m'])
+        self.assertEqual(quotas[0]['time_left_percent'], 5)
+        self.assertAlmostEqual(quotas[1]['time_left_percent'], 10900/604800*100)
+
+    def test_plus_partial_snapshot_only_valid_quota_affects_alerts(self):
+        raw = dict(RAW, plan_type='plus')
+        bucket = snapshot(raw, 9999, 0, 10001, allow_last_observation=True)['limits'][0]
+        snap = build_hud_snapshot(windows=display_windows(bucket), now_wall=10001)
+        missing, weekly = snap['quotas']
+        self.assertEqual(len(bucket['windows']), 1)
+        self.assertEqual((missing['reset_text'], missing['clock_text'], missing['remaining_text']), ('待刷新','—','未知'))
+        self.assertIsNone(missing['time_left_percent'])
+        self.assertEqual(snap['lowest_quota'], weekly)
+        self.assertEqual(weekly['remaining_percent'], 70)
+        short = dict(plan_type='plus', primary=RAW['primary'])
+        rows = display_windows(snapshot(short, 9000, 0, 9100)['limits'][0])
+        self.assertEqual([w['remaining_percent'] for w in rows], [80, None])
+        self.assertEqual(display_windows(None), [])
+
+    def test_pro_and_other_buckets_do_not_gain_an_extra_clock(self):
+        for plan, limit in [('pro','codex'), ('plus','other'), (None,'codex')]:
+            raw = dict(plan_type=plan, limit_id=limit, primary=RAW['secondary'])
+            bucket = snapshot(raw, 9000, 0, 9100)['limits'][0]
+            self.assertEqual([w['window_minutes'] for w in display_windows(bucket)], [10080])
+
     def test_detail_panel_can_show_a_dated_reading_only_for_unexpired_windows_of_this_login(self):
         recent = snapshot(RAW, 9999, 0, 10001, allow_last_observation=True)
         self.assertEqual([w['window_minutes'] for w in recent['limits'][0]['windows']], [10080])

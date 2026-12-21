@@ -11,7 +11,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-from accounts import AccountBoundary, snapshot, windows as quota_windows
+from accounts import AccountBoundary, display_windows, snapshot, windows as quota_windows
 from astra_watch import visible_watch, watch_turn
 from catalog import CatalogRefresh, read_catalog
 from composer import ComposerStrip, composer_inks, free_composer_slot
@@ -784,7 +784,7 @@ class RuntimeEngine:
                 self.last_quota_observation = (raw, at)
         raw, at = self.last_quota_observation or (None, None)
         value = snapshot(raw, at, self.account_boundary.not_before, now, allow_last_observation=True)
-        self.windows = value['limits'][0]['windows'] if value else []
+        self.windows = display_windows(value['limits'][0] if value else None)
         self.official_at = value['observed_at'] if value else None
         self.quota_caption = ('上次记录 ' + time.strftime('%m-%d %H:%M', time.localtime(at))
                               if value and now-at > 600 else '本地快照')
@@ -939,7 +939,7 @@ class RuntimeEngine:
             elif kind == 'official':
                 buckets = value.get('limits') or []
                 bucket = next((b for b in buckets if b['bucket'] == 'codex'), buckets[0] if buckets else None)
-                self.windows = bucket['windows'] if bucket else []
+                self.windows = display_windows(bucket)
                 self.official_at = value.get('observed_at')
         if frames is not None:
             self.accept_frames(frames)

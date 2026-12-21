@@ -517,7 +517,7 @@ def build_hud_snapshot(
                     window_minutes=minutes,
                     remaining_percent=rem,
                     remaining_text=rem_text,
-                    reset_text=format_reset_countdown(resets_at, now=now_wall),
+                    reset_text='待刷新' if row.get('pending') else format_reset_countdown(resets_at, now=now_wall),
                     clock_text=reset_clock_text(resets_at, now_wall),
                     time_left_percent=reset_percent(resets_at, minutes, now_wall),
                     alert_level=alert,

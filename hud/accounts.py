@@ -51,7 +51,26 @@ def snapshot(raw,at,not_before,now,*,allow_last_observation=False):
     elif now-at>600 or any(isinstance(w['resets_at'],(int,float)) and w['resets_at']<=now for w in parsed):
         return None
     return dict(observed_at=datetime.fromtimestamp(at,timezone.utc).isoformat(),source='local_session_rate_limit_snapshot',
-                live=False,limits=[dict(bucket=raw.get('limit_id') or 'codex',plan=raw.get('plan_type'),windows=parsed)],usage=None,errors={})
+                live=False,limits=[dict(bucket=raw.get('limit_id') or 'codex',plan=raw.get('plan_type') or raw.get('planType'),windows=parsed)],usage=None,errors={})
+
+
+def display_windows(bucket):
+    """Plus 的两行按周期定位，不依赖 primary 和 secondary 的顺序。"""
+    if not bucket:
+        return []
+    rows = bucket['windows']
+    by_period = {row.get('window_minutes'): row for row in rows}
+    periods = (300, 10080)
+    # 同时记录两个周期时，即使快照缺少套餐名也能正确排序。
+    if all(minutes in by_period for minutes in periods):
+        return [by_period[minutes] for minutes in periods]
+    if (str(bucket.get('plan')).strip().lower() != 'plus'
+            or bucket.get('bucket', 'codex') != 'codex'
+            or any(minutes not in periods for minutes in by_period)):
+        return rows
+    # 缺失的时间窗只在界面中占位，不写回快照或借用其他周期的读数。
+    return [by_period.get(minutes, dict(window_minutes=minutes, remaining_percent=None,
+                                        resets_at=None, pending=True)) for minutes in periods]
 
 def read_local_limits(home,now=None):
     import time

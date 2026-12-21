@@ -3,6 +3,8 @@ import importlib.util
 from pathlib import Path
 import sys
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -100,6 +102,35 @@ class HUDInteractionTests(unittest.TestCase):
                 self.mouse(QEvent.MouseMove, self.hit(action))
                 self.assertEqual(w._hover_target, action)
                 self.assertFalse(w.grab().isNull())
+
+    def test_plus_dual_clocks_are_independent_and_clear_on_pro(self):
+        w = self.w
+        now = time.time()
+        w.loading = False
+        w.account_boundary.not_before = now - 60
+        week = dict(window_minutes=10080, used_percent=12, resets_at=now+5*86400)
+        short = dict(window_minutes=300, used_percent=77, resets_at=now+7200)
+
+        def refresh(plan, at):
+            raw = dict(plan_type=plan, primary=week)
+            if plan == 'plus':
+                raw['secondary'] = short
+            w.tail = SimpleNamespace(rate_limits=raw, rate_limits_at=at)
+            w.refresh_official()
+            w.tail = None
+
+        refresh('plus', now-2)
+        self.expand()
+        self.assertLess(self.hit('clock-0').y(), self.hit('clock-1').y())
+        for action, expected in [('clock-0','5 小时额度'), ('quota-0','余 23%'),
+                                 ('clock-1','7 天额度'), ('quota-1','余 88%')]:
+            self.mouse(QEvent.MouseMove, self.hit(action))
+            self.assertIn(expected, w._tooltip._text)
+        refresh('pro', now-1)
+        w.draw()
+        w.repaint()
+        self.assertEqual([q['window_minutes'] for q in w.hud_snapshot()['quotas']], [10080])
+        self.assertNotIn('clock-1', [key for _,key,_ in w._hit_regions])
 
     def test_model_lamp_distinguishes_match_conflict_and_no_data(self):
         w = self.w

@@ -2,7 +2,7 @@
 
 [简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-**Windows x64** · Codex Desktop · v1.0.1
+**Windows x64** · Codex Desktop · v1.0.2
 
 ## 简体中文
 
@@ -12,7 +12,7 @@
 | --- | --- |
 | 为什么这一轮慢了？ | 「本轮实时」显示首 Token 延迟、模型与工具耗时估算，以及最近 8 轮速度趋势。 |
 | 上下文快满了吗？ | 「上下文窗口」突出占用最多的三类内容，悬停查看 Token 数和比例。 |
-| 还能用多久？ | 「账户额度」显示剩余额度与重置倒计时。「费用估算」按公开单价折算美元，实际扣费以账单为准。 |
+| 还能用多久？ | 「账户额度」显示余量和重置倒计时。Plus 的 5 小时窗口在上，7 天窗口在下。「费用估算」按公开单价估算美元费用。 |
 | 模型记录有变化吗？ | 「模型指纹」逐轮核对设置、模型记录和改路事件。还可以使用 Dubias 对数字样本进行候选排名。 |
 
 ### 快速开始
@@ -33,7 +33,7 @@ Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it
 | --- | --- |
 | Why was this turn slow? | **本轮实时** shows time to first token, estimated model and tool time, and speed across the last eight turns. |
 | What fills the context window? | **上下文窗口** highlights the three largest categories. Hover over a segment for token counts and percentages. |
-| How much quota is left? | **账户额度** shows remaining quota and time until reset. **费用估算** estimates costs in USD using public rates. Your actual bill may differ. |
+| How much quota is left? | **账户额度** shows remaining quota and time until reset. For Plus, the 5-hour window appears above the 7-day window. **费用估算** estimates costs in USD using public rates. |
 | Did the model record change? | **模型指纹** compares settings with logged model names and routing events. Optional Dubias probes rank candidate models from numeric samples. |
 
 ### Quick start
