@@ -150,11 +150,36 @@ class HUDInteractionTests(unittest.TestCase):
                                  ('clock-1','7 天额度'), ('quota-1','余 88%')]:
             self.mouse(QEvent.MouseMove, self.hit(action))
             self.assertIn(expected, w._tooltip._text)
+            if action.startswith('quota-'):
+                self.assertIn('时间余', w._tooltip._text)
+                self.assertIn('个百分点', w._tooltip._text)
         refresh('pro', now-1)
         w.draw()
         w.repaint()
         self.assertEqual([q['window_minutes'] for q in w.hud_snapshot()['quotas']], [10080])
         self.assertNotIn('clock-1', [key for _,key,_ in w._hit_regions])
+
+    def test_brand_replaces_chat_and_model_names_in_both_headers(self):
+        w = self.w
+        snap = w.hud_snapshot()
+        snap['header'].update(model='hidden-model', chat_title='hidden-chat', full_title='hidden-chat' * 20)
+        texts = []
+        class TextPainter(QPainter):
+            def drawText(self, *args):
+                texts.extend(x for x in args if isinstance(x, str))
+                return super().drawText(*args)
+
+        with patch.object(w, 'hud_snapshot', return_value=snap):
+            for mode in ('expanded', 'compact'):
+                w.set_view_mode(mode)
+                w._morph_anim.stop()
+                w._sync_size_immediate(snap)
+                texts.clear()
+                with patch('hud_qt.QPainter', TextPainter):
+                    w.grab()
+                self.assertIn('Astra-Take-me-away', texts)
+                self.assertNotIn('hidden-model', ''.join(texts))
+                self.assertNotIn('hidden-chat', ''.join(texts))
 
     def test_model_lamp_distinguishes_match_conflict_and_no_data(self):
         w = self.w
@@ -259,6 +284,16 @@ class HUDInteractionTests(unittest.TestCase):
             return dict(categories=[dict(tokens=count, amount='$2.00') for _ in range(3)], speeds=[], efforts=[])
         snap['cost'] = dict(turn='$6.00', session='$12.00', note='', currency='USD',
                             breakdown=dict(turn=detail(100), session=detail(200)))
+        def basis_count():
+            labels = []
+            class CostPainter(QPainter):
+                def drawText(self, *args):
+                    labels.extend(x for x in args if isinstance(x, str))
+                    return super().drawText(*args)
+            with patch('hud_qt.QPainter', CostPainter):
+                w.grab()
+            return labels.count('按 Codex 企业公开价估算 · 非实际账单')
+
         def click(action):
             point = self.hit(action)
             self.mouse(QEvent.MouseButtonPress, point)
@@ -268,11 +303,15 @@ class HUDInteractionTests(unittest.TestCase):
             w._trigger_action('expand-pill')
             self.finish_animation()
             collapsed = w.logical_height
+            self.assertEqual(basis_count(), 0)
+            self.assertEqual(collapsed, w._detail_layout(snap, w.logical_width).detail_top + 14)
             click('cost-turn')
             self.assertEqual(w.cost_scope, 'turn')
+            self.assertEqual(basis_count(), 1)
             self.assertGreater(w.logical_height, collapsed)
             click('cost-session')
             self.assertEqual(w.cost_scope, 'session')
+            self.assertEqual(basis_count(), 1)
             snap['cost']['breakdown']['session']['categories'][1]['tokens'] = 123456789
             w.draw()
             w.repaint()
@@ -286,6 +325,7 @@ class HUDInteractionTests(unittest.TestCase):
             self.mouse(QEvent.MouseButtonRelease, point)
             self.assertIsNone(w.cost_scope)
             self.assertEqual(w.logical_height, collapsed)
+            self.assertEqual(basis_count(), 0)
 
     def test_click_through_session_to_an_older_round_and_back(self):
         w = self.w

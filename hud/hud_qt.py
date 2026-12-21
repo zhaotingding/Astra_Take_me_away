@@ -49,7 +49,7 @@ from auto_probe import AutoProbe
 from hud_model import QUOTA_ROW_HEIGHT, SPEED_HEIGHT, TREND_HEIGHT, compact_tokens, format_duration_ms, quota_color
 from hud_model import CONTEXT_HEIGHT, CONTEXT_EXTRA, METRICS_HEIGHT, short_duration, speed_label
 from hud_model import CONTEXT_ROW, TOP_COLORS, context_rows, context_segments, context_tooltip
-from hud_model import DETAIL_WIDTH, VIEW_MODES, cost_buttons, cost_detail_layout, cycle_view_mode, detail_layout, hud_dimensions
+from hud_model import HUD_NAME, DETAIL_WIDTH, VIEW_MODES, cost_buttons, cost_detail_layout, cycle_view_mode, detail_layout, hud_dimensions
 from native_window import apply_acrylic, configure_hwnd, show_hwnd_noactivate
 from pixel import GLYPHS, digit_cells
 from placement import OverlayPlacement
@@ -675,18 +675,15 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             bounds = QFontMetricsF(font).boundingRect(QRectF(0, 0, max(1, space), 100000), WRAPPED_TEXT, text)
             return max(minimum, math.ceil(bounds.height()))
 
-        header, cost = snap['header'], snap['cost']
-        title = ('' if header['follow'] else '固定 · ') + header['full_title']
+        cost = snap['cost']
         col_width = (width - 32) / 2 - 3
         amounts = cost_buttons(cost, self.cost_scope)
         if breakdown is None:
             breakdown = self._cost_detail(cost, width)
         return detail_layout(
             len(snap['quotas']), snap['feedback']['visible'], len(snap['turn']['sparkline']) >= 2,
-            model_height=text_height(self._font(9.5, medium=True, mono=True), header['model'], width-238, 14),
-            title_height=text_height(self._font(12, medium=True), title, width-34, 18) + 53,
             amount_height=max(text_height(self._font(11, medium=True), value, col_width-8, 22) for _, value in amounts),
-            note_height=text_height(self._font(9.5), cost['note'], width-34, 14),
+            note_height=text_height(self._font(9.5), cost['note'], width-34, 14) if cost['note'] else 0,
             breakdown_height=breakdown.height,
             context_open=self.context_open and bool(snap.get('context_window')),
             context_rows=len(context_rows(snap)) if self.context_open else 0,
@@ -1717,7 +1714,8 @@ class QtHUDWindow(QWidget, RuntimeEngine):
 
         # Smart secondary pill chip
         sec = snap['pill_secondary']
-        sec_color = self._tone_color(theme, sec['tone'])
+        sec_color = (quota_color(sec['pace_gap'], theme['dark']) if 'pace_gap' in sec
+                     else self._tone_color(theme, sec['tone']))
         chip_rect = QRectF(sep_x + 8.0, 8.0, w - sep_x - 35.0, h - 16.0)
         if sec.get('action'):
             self._hit_regions.append((chip_rect, sec['action'], '点击处理异常'))
@@ -1735,6 +1733,12 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.drawLine(QPointF(cx - 3.2, cy2 + 1.5), QPointF(cx, cy2 - 1.8))
         p.drawLine(QPointF(cx, cy2 - 1.8), QPointF(cx + 3.2, cy2 + 1.5))
 
+    def _paint_brand(self, p, rect, theme):
+        self._hit_regions.append((rect, 'chat-title', '单击切换对话，解锁后可拖动'))
+        p.setFont(self._font(11, bold=True))
+        p.setPen(QColor(theme['accent'] if self._hover_target == 'chat-title' else theme['fg']))
+        p.drawText(rect, Qt.AlignVCenter | Qt.AlignLeft, HUD_NAME)
+
     # --- State 2: Compact Card ---
     def _paint_compact(self, p: QPainter, w: float, h: float, snap: dict, theme: dict):
         self._draw_card_shell(p, w, h, 14.0, theme)
@@ -1743,13 +1747,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         self._draw_status_dot(p, 18.0, 22.0, dot_color, snap['header']['pulse'])
         tb_left = self._draw_toolbar(p, w, 11.0, theme, show_all=True)
 
-        title_rect = QRectF(29.0, 11.0, max(50.0, tb_left - 35.0), 22.0)
-        self._hit_regions.append((title_rect, 'chat-title', '单击切换对话，解锁后可拖动'))
-        p.setFont(self._font(11.5, medium=True))
-        p.setPen(QColor(theme['fg']))
-        prefix = '' if snap['header']['follow'] else '固定 · '
-        elided = QFontMetricsF(p.font()).elidedText(prefix + snap['header']['chat_title'], Qt.ElideRight, title_rect.width())
-        p.drawText(title_rect, Qt.AlignVCenter | Qt.AlignLeft, elided)
+        self._paint_brand(p, QRectF(29, 11, tb_left-35, 22), theme)
 
         # Hero Speed + Status/Duration badge
         speed = snap['turn']['speed_value']
@@ -1787,15 +1785,16 @@ class QtHUDWindow(QWidget, RuntimeEngine):
 
         lq = snap['lowest_quota']
         if lq:
-            qcol = self._tone_color(theme, {'critical': 'danger', 'warn': 'warn'}.get(lq['alert_level'], 'muted'))
+            qcol = quota_color(lq['pace_gap'], theme['dark'])
             qtxt = f"{lq['short_label']} {lq['remaining_text']}"
-            p.setFont(self._font(10.5, medium=lq['alert_level'] != 'ok', mono=True))
-            qw = QFontMetricsF(p.font()).horizontalAdvance(qtxt) + (12.0 if lq['alert_level'] in ('warn', 'critical') else 2.0)
+            urgent = lq['alert_level'] == 'critical'
+            p.setFont(self._font(10.5, medium=urgent, mono=True))
+            qw = QFontMetricsF(p.font()).horizontalAdvance(qtxt) + (12.0 if urgent else 2.0)
             qrect = QRectF(w - 16.0 - qw, 84.0, qw, 20.0)
-            if lq['alert_level'] in ('warn', 'critical'):
+            if urgent:
                 self._draw_rounded_box(p, qrect, 6.0, _qcolor(qcol, 34))
             p.setPen(QColor(qcol))
-            p.drawText(qrect, Qt.AlignCenter if lq['alert_level'] in ('warn', 'critical') else (Qt.AlignVCenter | Qt.AlignRight), qtxt)
+            p.drawText(qrect, Qt.AlignCenter if urgent else (Qt.AlignVCenter | Qt.AlignRight), qtxt)
 
         if snap['feedback']['visible']:
             self._draw_feedback_banner(p, w, 112.0, snap, theme)
@@ -2089,22 +2088,14 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         tile_fill = _qcolor(theme['tile'], theme['tile_alpha'])
         tile_border = _qcolor(theme['border'], max(16, theme['border_alpha'] - 8))
 
-        # 1) Header Bar: Live dot + Chat title + Model pill + Vector icon toolbar
+        # 1) Header bar: status, app name, version and controls.
         dot_color = self._tone_color(theme, snap['header']['status_tone'])
         self._draw_status_dot(p, pad + 4.0, 23.0, dot_color, snap['header']['pulse'])
         self._draw_toolbar(p, w, 12.0, theme, show_all=True)
         breakdown = self._cost_detail(snap['cost'], DETAIL_WIDTH)
         layout = self._detail_layout(snap, DETAIL_WIDTH, breakdown)
-        model = snap['header']['model']
-        if model:
-            p.setFont(self._font(9.5, medium=True, mono=True))
-            mw = max(12.0, min(w-226, math.ceil(QFontMetricsF(p.font()).horizontalAdvance(model)) + 12))
-            mrect = QRectF(pad + 14, 12, mw, layout.title_top-16)
-            self._draw_rounded_box(p, mrect, 5.5, tile_fill, tile_border, 0.8)
-            p.setPen(QColor(theme['muted']))
-            p.drawText(mrect.adjusted(5, 0, -5, 0), WRAPPED_TEXT, model)
-
         version_box = QRectF(w-191, 12, 52, 22)
+        self._paint_brand(p, QRectF(30, 12, version_box.left()-35, 22), theme)
         ink = theme['accent']
         self._draw_rounded_box(p, version_box, 6, _qcolor(ink, 40 if self._hover_target == 'version' else 22),
                                _qcolor(ink, 68), .8)
@@ -2117,14 +2108,8 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             p.drawEllipse(version_box.topRight(), 4, 4)
         tip = f"可更新至 v{self.update_available['version']}" if self.update_available else '基础设置与检查更新'
         self._hit_regions.append((version_box, 'version', tip))
-        title_rect = QRectF(pad, layout.title_top, w-2*pad, layout.header_bottom-layout.title_top-61)
-        self._hit_regions.append((title_rect, 'chat-title', '单击切换对话，解锁后可拖动'))
-        p.setFont(self._font(12, medium=True))
-        p.setPen(QColor(theme['accent'] if self._hover_target == 'chat-title' else theme['fg']))
-        prefix = '' if snap['header']['follow'] else '固定 · '
-        p.drawText(title_rect, WRAPPED_TEXT, prefix + snap['header']['full_title'])
 
-        # 点开本轮证据和独立抽测，原有标题区仍可用于切换对话。
+        # 点开本轮证据和独立抽测。
         monitor = snap['watch']
         ink = theme[monitor['tone']]
         bar = QRectF(pad, layout.header_bottom-53, w-2*pad, 45)
@@ -2280,7 +2265,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.drawText(QRectF(pad, y, 80.0, 16.0), Qt.AlignVCenter | Qt.AlignLeft, '账户额度')
         p.setFont(self._font(9.5))
         p.setPen(QColor(theme['faint']))
-        p.drawText(QRectF(w-pad-156, y, 156, 16), Qt.AlignVCenter | Qt.AlignRight, snap['quota_caption'])
+        p.drawText(QRectF(pad+80, y, w-2*pad-80, 16), Qt.AlignVCenter | Qt.AlignRight, snap['quota_caption'])
         y += 22.0
 
         quotas = snap['quotas']
@@ -2297,15 +2282,29 @@ class QtHUDWindow(QWidget, RuntimeEngine):
                 unit = {300: '1 小时', 10080: '1 天'}.get(q.get('window_minutes'), '周期的 1/7')
                 self._hit_regions.append((box, f'clock-{i}', f"距{q['label']}重置的剩余时间 · 圆环每格为{unit}"))
                 left = pad + 51
-                qcolor = quota_color(q['remaining_percent'], theme['dark'])
+                gap = q['pace_gap']
+                qcolor = quota_color(gap, theme['dark'])
+                tip = f"额度{q['remaining_text']} · 每格为总额度的 1/{segments}"
+                if gap is not None:
+                    difference = f'{gap:+.1f}'
+                    if 10 < abs(gap) < 10.05:
+                        difference = '>+10' if gap > 0 else '<−10'
+                    tip += f" · 时间余 {q['time_left_percent']:.1f}% · 差值 {difference} 个百分点"
                 p.setFont(self._font(11))
                 p.setPen(QColor(theme['fg']))
                 p.drawText(QRectF(left, y+2, 76, 16), Qt.AlignVCenter | Qt.AlignLeft, q['label'])
-
+                start = left + QFontMetricsF(p.font()).horizontalAdvance(q['label']) + 7
+                if q['pace_label']:
+                    p.setFont(self._font(10, medium=True))
+                    badge = QRectF(start, y+2, QFontMetricsF(p.font()).horizontalAdvance(q['pace_label']) + 10, 16)
+                    self._draw_rounded_box(p, badge, 5, _qcolor(qcolor, 30))
+                    p.setPen(QColor(qcolor))
+                    p.drawText(badge, Qt.AlignCenter, q['pace_label'])
+                    start = badge.right() + 4
                 if q['reset_text']:
                     p.setFont(self._font(9.5))
                     p.setPen(QColor(theme['faint']))
-                    p.drawText(QRectF(left+78, y+2, w-pad-left-138, 16), Qt.AlignVCenter | Qt.AlignRight, q['reset_text'])
+                    p.drawText(QRectF(start, y+2, w-pad-start-60, 16), Qt.AlignVCenter | Qt.AlignRight, q['reset_text'])
 
                 p.setFont(self._font(11, medium=True, mono=True))
                 p.setPen(QColor(qcolor))
@@ -2332,8 +2331,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
                     color = '#101820' if rem and fraction * 100 <= rem else theme['fg']
                     p.setPen(QPen(_qcolor(color, 155), 1.1))
                     p.drawLine(QPointF(x, track_y+.4), QPointF(x, track_y+5.1))
-                self._hit_regions.append((QRectF(left, track_y-4, track_w, 14), f'quota-{i}',
-                                          f"剩余额度 · {q['remaining_text']} · 每格为总额度的 1/{segments}"))
+                self._hit_regions.append((QRectF(left, y+1, track_w, 33), f'quota-{i}', tip))
                 p.restore()
                 y += QUOTA_ROW_HEIGHT
 
@@ -2383,8 +2381,9 @@ class QtHUDWindow(QWidget, RuntimeEngine):
                 line_y += height
         p.setFont(self._font(9.5))
         p.setPen(QColor(theme['muted']))
-        basis = '按 Codex 企业公开价估算 · 非实际账单'
-        p.drawText(QRectF(pad, layout.basis_top, w-2*pad, 14), Qt.AlignVCenter, basis)
+        if breakdown.height:
+            basis = '按 Codex 企业公开价估算 · 非实际账单'
+            p.drawText(QRectF(pad, layout.basis_top, w-2*pad, 14), Qt.AlignVCenter, basis)
         if cost['note']:
             note_rect = QRectF(pad, layout.note_top, w-2*pad, layout.feedback_top-6-layout.note_top)
             p.drawText(note_rect, WRAPPED_TEXT, cost['note'])

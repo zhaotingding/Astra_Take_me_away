@@ -11,12 +11,13 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-from accounts import AccountBoundary, display_windows, snapshot, windows as quota_windows
+from accounts import AccountBoundary, display_windows, snapshot, timestamp, windows as quota_windows
 from astra_watch import visible_watch, watch_turn
 from catalog import CatalogRefresh, read_catalog
 from composer import ComposerStrip, composer_inks, free_composer_slot
 from costs import estimate
 from hud_model import (
+    HUD_NAME,
     quota_color,
     VIEW_MODES,
     build_hud_snapshot,
@@ -62,6 +63,14 @@ from transparent import (
     palette,
     sample_points,
 )
+
+
+def snapshot_caption(at, now):
+    if at is None:
+        return '等待快照'
+    recorded = time.localtime(at)
+    pattern = '%H:%M:%S' if recorded[:3] == time.localtime(now)[:3] else '%m-%d %H:%M:%S'
+    return '本地快照 · ' + time.strftime(pattern, recorded)
 
 
 def compact(n):
@@ -134,7 +143,7 @@ class RuntimeEngine:
         self.windows = []
         self.official_at = None
         self.last_quota_observation = None
-        self.quota_caption = '本地快照'
+        self.quota_caption = '等待快照'
         self.tail = None
         self.current_turn = None
         self.last_exact = None
@@ -786,8 +795,7 @@ class RuntimeEngine:
         value = snapshot(raw, at, self.account_boundary.not_before, now, allow_last_observation=True)
         self.windows = display_windows(value['limits'][0] if value else None)
         self.official_at = value['observed_at'] if value else None
-        self.quota_caption = ('上次记录 ' + time.strftime('%m-%d %H:%M', time.localtime(at))
-                              if value and now-at > 600 else '本地快照')
+        self.quota_caption = snapshot_caption(at if value else None, now)
 
     def reset_account(self):
         self.epoch += 1
@@ -809,7 +817,7 @@ class RuntimeEngine:
         self.windows = []
         self.official_at = None
         self.last_quota_observation = None
-        self.quota_caption = '本地快照'
+        self.quota_caption = '等待快照'
         self.error = None
         self.loading = True
         self.last_composer_reading = None
@@ -941,6 +949,7 @@ class RuntimeEngine:
                 bucket = next((b for b in buckets if b['bucket'] == 'codex'), buckets[0] if buckets else None)
                 self.windows = display_windows(bucket)
                 self.official_at = value.get('observed_at')
+                self.quota_caption = snapshot_caption(timestamp(self.official_at) if bucket else None, time.time())
         if frames is not None:
             self.accept_frames(frames)
         if changed:
@@ -1601,17 +1610,16 @@ class Widget(RuntimeEngine):
         base_height = 100 if minimal else 120
         if full:
             available = self.logical_width - 32
-            title = snap['header']['full_title']
-            model = snap['header']['model']
-            self.detail_heading = f'{title} · {model}' if model else title
+            self.detail_heading = HUD_NAME
             self.detail_heading_height = self._text_height(self.detail_heading, 11, available, bold=True) + 4
             cost = snap['cost']
             self.amount_height = max(18, *(self._text_height(text, 12, available//2-6)
                                           for _, text in cost_buttons(cost, self.cost_scope)))
             self.cost_detail = cost_detail_layout(cost, self.cost_scope, available,
                                                  lambda text, space: self._text_height(text, 11, space), self.round_browser)
-            note_height = max(14, self._text_height(cost['note'], 10, available))
-            base_height = 236 + 24*len(windows) + self.detail_heading_height + 17 + self.amount_height + 2 + self.cost_detail.height + 14 + note_height + 14
+            note_height = max(14, self._text_height(cost['note'], 10, available)) if cost['note'] else 0
+            footer_height = 14 if self.cost_detail.height else 0
+            base_height = 236 + 24*len(windows) + self.detail_heading_height + 17 + self.amount_height + 2 + self.cost_detail.height + footer_height + note_height + 14
         self.logical_height = base_height + self.feedback_height
         self.render_scale = effective_scale(self.scale, self.logical_width, self.logical_height, self.host)
         if strip:
@@ -1619,7 +1627,8 @@ class Widget(RuntimeEngine):
             width, height = round(self.logical_width*self.render_scale), round(self.logical_height*self.render_scale)
             self._place_composer(strip.panel_position(width, height), width, height)
         active = bool(self.tail and self.tail.active)
-        quota = tuple((row.get('window_minutes'), row.get('remaining_percent'), row.get('resets_at')) for row in windows)
+        quota = tuple((row['window_minutes'], row['remaining_percent'], row['alert_level'], row['reset_text'])
+                      for row in snap['quotas']) if full else ()
         paint = (
             self.render_scale,
             self.skin,
@@ -1725,10 +1734,7 @@ class Widget(RuntimeEngine):
         elif self.detail_heading_height:
             self.text(16, 28, self.detail_heading, 11, ink['fg'], bold=True, width=w-32)
         elif not minimal:
-            title = snap['header']['chat_title']
-            model = snap['header']['model']
-            heading = f'{title} · {model}' if (model and not self.hover) else title
-            self.text(left + 20, 7, heading[:16], 11, ink['fg'], bold=True)
+            self.text(left + 20, 7, HUD_NAME, 11, ink['fg'], bold=True)
 
     def draw_readout(self, value, average, snap, minimal):
         ink = self.themes['speed']
@@ -1770,13 +1776,13 @@ class Widget(RuntimeEngine):
         self.text(w - 28, 214 + dy, snap['quota_caption'] if quota else snap['quota_empty_text'], 11, ink['muted'], anchor='ne')
         for i, q in enumerate(snap['quotas']):
             y = 235 + dy + 24 * i
-            bar_color = quota_color(q['remaining_percent'], hud_theme(self.skin)['dark'])
+            bar_color = quota_color(q['pace_gap'], hud_theme(self.skin)['dark'])
             self.text(16, y, q['label'], 11, ink['muted'])
             self.canvas.create_rectangle(96, y + 7, 192, y + 11, fill=ink['dim'], outline='')
             rem = q['remaining_percent']
             if rem is not None and rem > 0:
                 self.canvas.create_rectangle(96, y + 7, 96 + round(min(100, rem) * 0.96), y + 11, fill=bar_color, outline='')
-            self.text(w - 28, y, q['remaining_text'], 11, bar_color if q['alert_level'] != 'ok' else ink['fg'], anchor='ne')
+            self.text(w - 28, y, (q['pace_label'] + ' ' + q['remaining_text']).strip(), 11, bar_color, anchor='ne')
 
         cost = snap['cost']
         y = 236 + dy + 24 * len(quota)
@@ -1814,9 +1820,10 @@ class Widget(RuntimeEngine):
                 self.text(16, line_y, text, 11, ink['muted'], width=w-36)
                 line_y += height
             basis_y += self.cost_detail.height
-        self.text(16, basis_y, basis, 10, ink['muted'])
+            self.text(16, basis_y, basis, 10, ink['muted'])
+            basis_y += 14
         if cost['note']:
-            self.text(16, basis_y+14, cost['note'], 10, ink['muted'], width=w-32)
+            self.text(16, basis_y, cost['note'], 10, ink['muted'], width=w-32)
 
     def drag_start(self, event):
         tags = self.canvas.gettags('current')

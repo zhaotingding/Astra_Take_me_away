@@ -20,6 +20,7 @@ VIEW_MODES = {
     'expanded': '常驻完整面板',
 }
 
+HUD_NAME = 'Astra-Take-me-away'
 DETAIL_WIDTH = 348
 SPEED_HEIGHT = 59
 TREND_HEIGHT = 108
@@ -246,31 +247,41 @@ def resolve_chat_title(thread, sessions, follow=True, limit=22):
     return '自动跟随对话' if follow else '未选择对话'
 
 
-def quota_alert_level(remaining_percent):
-    if remaining_percent is None or isinstance(remaining_percent, bool):
+PACE_LABELS = {'surplus': '可以猛用', 'normal': '正常', 'critical': '慢点用', 'unknown': ''}
+
+
+def quota_gap(remaining, time_left):
+    """两者都以完整周期为 100%，直接相减得到百分点差。"""
+    if any(type(x) not in (float, int) or not 0 <= x <= 100 for x in (remaining, time_left)):
+        return None
+    if time_left == 0:  # 等待重置后的新快照
+        return None
+    return round(remaining - time_left, 10)
+
+
+def quota_alert_level(gap):
+    if gap is None:
         return 'unknown'
-    try:
-        val = float(remaining_percent)
-    except (TypeError, ValueError):
-        return 'unknown'
-    if not math.isfinite(val):
-        return 'unknown'
-    if val < 15:
+    if gap > 10:
+        return 'surplus'
+    if gap < -10:
         return 'critical'
-    if val < 30:
-        return 'warn'
-    return 'ok'
+    return 'normal'
 
 
-def quota_color(remaining, dark=True):
-    """剩余量越少，颜色连续从绿过渡到橙、红。"""
-    red, orange, green = (('#ff5364', '#ffa333', '#30d897') if dark
-                          else ('#d82d43', '#d57108', '#079763'))
-    if remaining is None:
+def quota_color(gap, dark=True):
+    """在每个区间内渐变，越过 ±10 个百分点才切换色系。"""
+    level = quota_alert_level(gap)
+    if level == 'unknown':
         return '#8993a3'
-    if remaining <= 30:
-        return mix(orange, red, max(0, (remaining - 5) / 25))
-    return mix(green, orange, min(1, (remaining - 30) / 40))
+    if level == 'normal':
+        colors = ('#ffe879', '#ffce39') if dark else ('#957700', '#936000')
+        return mix(*colors, (gap + 10) / 20)
+    if level == 'surplus':
+        colors = ('#24e78d', '#64d7a1') if dark else ('#007347', '#078855')
+    else:
+        colors = ('#ff4058', '#ff8585') if dark else ('#bf1734', '#d34246')
+    return mix(*colors, min(1, (abs(gap) - 10) / 30))
 
 
 def recent_turn_history(tail, limit=8):
@@ -419,7 +430,7 @@ def build_hud_snapshot(
     recent=None,
     total=None,
     windows=None,
-    quota_caption='本地快照',
+    quota_caption='等待快照',
     cost=None,
     now_wall=None,
     now_mono=None,
@@ -508,7 +519,9 @@ def build_hud_snapshot(
             else:
                 win_label = '账户额度'
                 short_label = '额度'
-            alert = quota_alert_level(rem)
+            time_left = reset_percent(resets_at, minutes, now_wall)
+            gap = quota_gap(rem, time_left)
+            alert = quota_alert_level(gap)
             rem_text = '未知' if rem is None else f'余 {rem:g}%'
             quota_items.append(
                 dict(
@@ -519,13 +532,18 @@ def build_hud_snapshot(
                     remaining_text=rem_text,
                     reset_text='待刷新' if row.get('pending') else format_reset_countdown(resets_at, now=now_wall),
                     clock_text=reset_clock_text(resets_at, now_wall),
-                    time_left_percent=reset_percent(resets_at, minutes, now_wall),
+                    time_left_percent=time_left,
+                    pace_gap=gap,
+                    pace_label=PACE_LABELS[alert],
                     alert_level=alert,
                 )
             )
 
     valid_quotas = [q for q in quota_items if q['remaining_percent'] is not None]
-    lowest_quota = min(valid_quotas, key=lambda q: q['remaining_percent']) if valid_quotas else None
+    # 精简视图优先提醒消耗最快的周期，避免另一个临近重置的低余量窗口掩盖它。
+    measured = [q for q in valid_quotas if q['pace_gap'] is not None]
+    lowest_quota = (min(measured, key=lambda q: q['pace_gap']) if measured
+                    else min(valid_quotas, key=lambda q: q['remaining_percent'], default=None))
 
     # Smart secondary chip for the ultra-compact Pill HUD
     if feedback['visible'] and feedback['level'] in ('error', 'timeout'):
@@ -537,16 +555,17 @@ def build_hud_snapshot(
     elif active and duration_text != '—':
         extra = f' · {compact_tokens(turn_output)}' if turn_output is not None else ''
         pill_secondary = dict(text=f'{duration_text}{extra}', tone='live', action=None)
-    elif lowest_quota and lowest_quota['alert_level'] in ('critical', 'warn'):
+    elif lowest_quota and lowest_quota['alert_level'] == 'critical':
         pill_secondary = dict(
             text=f"{lowest_quota['short_label']} 余{lowest_quota['remaining_percent']:g}%",
-            tone='danger' if lowest_quota['alert_level'] == 'critical' else 'warn',
+            tone='danger', pace_gap=lowest_quota['pace_gap'],
             action=None,
         )
     elif avg_short not in ('—', '--') and not avg_short.endswith('轮'):
         pill_secondary = dict(text=f'均 {avg_short}', tone='muted', action=None)
     elif lowest_quota:
-        pill_secondary = dict(text=lowest_quota['remaining_text'], tone='muted', action=None)
+        pill_secondary = dict(text=lowest_quota['remaining_text'], tone='quota',
+                              pace_gap=lowest_quota['pace_gap'], action=None)
     else:
         pill_secondary = dict(text=status_label, tone=status_tone, action=None)
 
@@ -702,7 +721,6 @@ def cost_detail_layout(cost, scope, width, measure, browser=None):
 
 @dataclass(frozen=True)
 class DetailLayout:
-    title_top: int
     header_bottom: int
     session_divider: int
     quota_heading: int
@@ -714,11 +732,11 @@ class DetailLayout:
     height: int
 
 
-def detail_layout(quota_count, has_feedback, has_sparkline, *, model_height=14, title_height=18,
-                  amount_height=18, note_height=14, breakdown_height=0, context_open=False, has_context=False,
+def detail_layout(quota_count, has_feedback, has_sparkline, *,
+                  amount_height=18, note_height=0, breakdown_height=0, context_open=False, has_context=False,
                   metrics_height=METRICS_HEIGHT, context_rows=0):
-    title_top = 12 + max(22, model_height + 6) + 4
-    header_bottom = title_top + title_height + 8
+    # One toolbar row and the fingerprint card. Chat names never change the height.
+    header_bottom = 12 + 22 + 8 + 45 + 8
     # Heading, speed, metric tiles, optional history, and spacing to the divider.
     session_divider = header_bottom + 10 + 23 + SPEED_HEIGHT + metrics_height + (TREND_HEIGHT if has_sparkline else 0) + 11
     extra = CONTEXT_EXTRA + context_rows * CONTEXT_ROW if context_open else 0
@@ -727,11 +745,11 @@ def detail_layout(quota_count, has_feedback, has_sparkline, *, model_height=14, 
     cost_heading = quota_heading + 22 + (QUOTA_ROW_HEIGHT * quota_count if quota_count else 22)
     detail_top = cost_heading + 19 + amount_height + 2
     basis_top = detail_top + breakdown_height
-    note_top = basis_top + 14
+    note_top = basis_top + (14 if breakdown_height else 0)
     content_bottom = note_top + note_height
     feedback_top = content_bottom + 6
     height = (feedback_top + 28 if has_feedback else content_bottom) + 14
-    return DetailLayout(title_top, header_bottom, session_divider, quota_heading, cost_heading,
+    return DetailLayout(header_bottom, session_divider, quota_heading, cost_heading,
                         detail_top, basis_top, note_top, feedback_top, height)
 
 

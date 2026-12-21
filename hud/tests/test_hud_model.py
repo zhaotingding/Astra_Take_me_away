@@ -22,6 +22,7 @@ from hud_model import (
     hud_dimensions,
     quota_alert_level,
     quota_color,
+    quota_gap,
     reset_percent,
     reset_clock_text,
     recent_turn_history,
@@ -51,20 +52,44 @@ class HUDModelTests(unittest.TestCase):
         self.assertEqual(clean_model_name('gpt-5.4'), 'gpt-5.4')
 
     def test_quota_alert_levels(self):
-        self.assertEqual(quota_alert_level(None), 'unknown')
-        self.assertEqual(quota_alert_level(68), 'ok')
-        self.assertEqual(quota_alert_level(25), 'warn')
-        self.assertEqual(quota_alert_level(14.9), 'critical')
-        self.assertEqual(quota_alert_level(0), 'critical')
+        for rem, left, level in [(60, 49.99, 'surplus'), (60, 50, 'normal'), (60, 60, 'normal'),
+                                 (60, 70, 'normal'), (60, 70.01, 'critical'), (18, 5, 'surplus'),
+                                 (80, 95, 'critical'), (0, 10, 'normal'), (100, 100, 'normal')]:
+            with self.subTest(rem=rem, left=left):
+                self.assertEqual(quota_alert_level(quota_gap(rem, left)), level)
+        for bad in (None, True, float('nan'), -1, 101):
+            self.assertIsNone(quota_gap(bad, 50))
+            self.assertIsNone(quota_gap(50, bad))
+        self.assertEqual(quota_alert_level(quota_gap(80, 0)), 'unknown')
 
-    def test_quota_interpolates_from_full_to_empty(self):
-        self.assertEqual(quota_color(90), '#30d897')
-        self.assertEqual(quota_color(30), '#ffa333')
-        self.assertEqual(quota_color(3), '#ff5364')
+    def test_quota_colors_keep_each_band_distinct(self):
         for dark in (True, False):
-            steps = [quota_color(rem, dark) for rem in (70, 50, 30, 15, 5)]
-            self.assertEqual(len(set(steps)), 5)
-            self.assertNotIn(quota_color(None, dark), steps)
+            for gap in (-40, -10.01, -10, 0, 10, 10.01, 40):
+                color = quota_color(gap, dark)
+                r,g,b = bytes.fromhex(color[1:])
+                if gap < -10:
+                    self.assertGreater(r, max(g, b))
+                elif gap > 10:
+                    self.assertGreater(g, max(r, b))
+                else:
+                    self.assertGreater(min(r, g), b)
+                    self.assertGreater(r, g)
+            self.assertEqual(len({quota_color(g, dark) for g in (-30, -15, 0, 15, 30, None)}), 6)
+
+    def test_quota_pace_tracks_time_and_prioritizes_tightest_window(self):
+        now = 1_700_000_000
+        windows = [dict(window_minutes=300, remaining_percent=25, resets_at=now+1800),
+                   dict(window_minutes=10080, remaining_percent=60, resets_at=now+483840)]
+        snap = build_hud_snapshot(windows=windows, now_wall=now)
+        self.assertEqual([q['pace_label'] for q in snap['quotas']], ['可以猛用', '慢点用'])
+        self.assertEqual(snap['lowest_quota']['pace_gap'], -20)
+        self.assertEqual(snap['pill_secondary']['tone'], 'danger')
+        later = build_hud_snapshot(windows=windows[1:], now_wall=now+60480)
+        self.assertEqual(later['quotas'][0]['pace_label'], '正常')
+        self.assertEqual(later['quotas'][0]['remaining_percent'], 60)
+        missing = build_hud_snapshot(windows=[dict(window_minutes=300, remaining_percent=95)])
+        self.assertEqual(missing['quotas'][0]['pace_label'], '')
+        self.assertIsNone(missing['quotas'][0]['pace_gap'])
 
     def test_reset_ring_is_independent_of_remaining_allowance(self):
         now = 1_700_000_000
@@ -144,10 +169,10 @@ class HUDModelTests(unittest.TestCase):
         self.assertEqual(summary('session'), ['总计 1.30M  ·  总输入 1.26M  ·  总输出 42.0K'])
 
         # Group 3: Account quotas with reset countdown & alert levels
-        self.assertEqual(snapshot['quotas'][0]['alert_level'], 'warn')
+        self.assertEqual(snapshot['quotas'][0]['alert_level'], 'critical')
         self.assertIn('小时', snapshot['quotas'][0]['reset_text'])
-        self.assertEqual(snapshot['quotas'][1]['alert_level'], 'ok')
-        self.assertEqual(snapshot['pill_secondary']['tone'], 'warn')
+        self.assertEqual(snapshot['quotas'][1]['alert_level'], 'surplus')
+        self.assertEqual(snapshot['pill_secondary']['tone'], 'danger')
         self.assertIn('22%', snapshot['pill_secondary']['text'])
 
     def test_failed_turn_is_never_fabricated_in_sparkline(self):
@@ -240,7 +265,8 @@ class QtHUDSmokeTests(unittest.TestCase):
                 snap = w.hud_snapshot()
                 note = '更新失败，沿用缓存 · 128 条待定价 · 用量记录不完整 · 未记速度按标准档' * 3
                 snap['cost'] = dict(turn='$119.29', session='$123,456,789.99（部分）', currency='USD', note=note)
-                quota = dict(label='7 天额度', reset_text='', alert_level='ok', remaining_text='余 72%', remaining_percent=72)
+                quota = build_hud_snapshot(windows=[dict(window_minutes=10080, remaining_percent=72,
+                                                         resets_at=302500)], now_wall=100)['quotas'][0]
                 for count in (0, 1, 2):
                     for spark in ([], [dict(valid=True, rate=42)]*3):
                         for feedback in (False, True):
@@ -261,7 +287,11 @@ class QtHUDSmokeTests(unittest.TestCase):
                             self.assertGreaterEqual(w.logical_height-last.bottom(), 12)
                             title = snap['header']['full_title']
                             self.assertNotIn('…', title)
-                            self.assertGreater(regions['chat-title'].width(), 300)
+                            brand = regions['chat-title']
+                            self.assertGreaterEqual(brand.width(), QFontMetricsF(w._font(11, bold=True)).horizontalAdvance('Astra-Take-me-away'))
+                            self.assertLess(brand.right(), regions['version'].left())
+                            self.assertEqual(brand.top(), regions['version'].top())
+                            self.assertEqual(regions['model-watch'].top() - brand.bottom(), 8)
             finally:
                 w.close()
                 w.meter.db.close()

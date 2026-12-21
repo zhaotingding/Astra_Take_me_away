@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock,patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from widget import Widget
+from widget import Widget, snapshot_caption
 from widget_control import WidgetRequests
 
 A='00000001-0000-7000-8000-000000000001'
@@ -20,6 +20,26 @@ class Root:
     def deiconify(self):pass
 
 class WidgetStateTests(unittest.TestCase):
+    def test_snapshot_caption_stays_at_last_valid_observation(self):
+        from datetime import datetime
+        at = datetime(2026, 12, 21, 14, 9, 14).timestamp()
+        w = self.widget()
+        w.account_boundary = SimpleNamespace(not_before=at-60)
+        w.last_quota_observation = None
+        w.tail = SimpleNamespace(rate_limits_at=at, rate_limits=dict(
+            primary=dict(window_minutes=10080, used_percent=18, resets_at=at+86400)))
+        with patch('widget.time.time', return_value=at+25):
+            w.refresh_official()
+            self.assertEqual(w.quota_caption, '本地快照 · 14:09:14')
+        w.tail.rate_limits_at = at-10
+        with patch('widget.time.time', return_value=at+3600):
+            w.refresh_official()
+            self.assertEqual(w.quota_caption, '本地快照 · 14:09:14')
+        self.assertEqual(snapshot_caption(at, at+86400), '本地快照 · 12-21 14:09:14')
+        with patch('widget.time.time', return_value=at+86401):
+            w.refresh_official()
+            self.assertEqual(w.quota_caption, '等待快照')
+
     def test_reconnect_without_a_new_chat_keeps_verified_readings_visible(self):
         w = self.widget()
         w.thread = w.load_target = w.confirmed_thread = A
