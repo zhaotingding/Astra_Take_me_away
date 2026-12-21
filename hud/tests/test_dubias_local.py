@@ -44,7 +44,7 @@ class DetectionTests(unittest.TestCase):
             self.addCleanup(task.close)
             argv = spawn.call_args.args[0]
             for key, value in (('--model', 'gpt-6.3-astra'), ('--effort', 'high'),
-                               ('--count', '3'), ('--repeat', '1'), ('--retries', '0')):
+                               ('--count', '3'), ('--parallel', '1'), ('--repeat', '1'), ('--retries', '0')):
                 self.assertEqual(argv[argv.index(key) + 1], value)
             self.assertTrue(env.keys().isdisjoint(spawn.call_args.kwargs['env']))
             self.assertNotIn('--tokenizer', argv)
@@ -69,6 +69,21 @@ class DetectionTests(unittest.TestCase):
         result = read_result(json.dumps(report), 0)
         self.assertEqual(result['counts'], [302, None, 299])
         self.assertEqual(result['ranked'], [('test', None)])
+
+    def test_only_full_calibrated_scores_reach_the_lamp(self):
+        analysis = dict(used_outputs=3, results=[dict(model='a', probability=.95),
+                                                dict(model='b', probability=.04)])
+        report = dict(bank=dict(models=84), scored_rounds=1, rounds=[dict(analysis=analysis)])
+        for status in ('unavailable', 'reference_calibrated'):
+            analysis['probability_status'] = status
+            ranked = read_result(json.dumps(report), 0)['ranked']
+            self.assertEqual(ranked[0][1], .95 if status == 'reference_calibrated' else None)
+        analysis['decision'] = 'partial'
+        self.assertIsNone(read_result(json.dumps(report), 0)['ranked'][0][1])
+        del analysis['decision']
+        analysis['results'][0]['probability'] = float('nan')
+        with self.assertRaisesRegex(ValueError, '报告'):
+            read_result(json.dumps(report), 0)
 
     def test_local_scoring_rejects_an_ordered_sequence(self):
         samples = pasted_samples([' '.join(map(str, range(1, 301)))])

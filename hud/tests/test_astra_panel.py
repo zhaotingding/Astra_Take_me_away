@@ -144,8 +144,8 @@ class PanelTests(unittest.TestCase):
         panel = win._watch_dialog
         QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
         self.assertEqual([b.isChecked() for b in panel.toggles], [True, True])
-        self.assertEqual((panel.rate.value(), panel.retries.currentIndex()), (20, 1))
-        self.assertIn('最多发起 2 次', panel.request_hint.text())
+        self.assertEqual(panel.rate.value(), 20)
+        self.assertIn('串行请求 3 次', panel.request_hint.text())
         QTest.mouseClick(panel.all_off, Qt.LeftButton)
         restored = AutoProbe(win.meter.home, win.meter.data)
         self.addCleanup(restored.close)
@@ -171,12 +171,7 @@ class PanelTests(unittest.TestCase):
             QTest.keyClicks(panel.rate, '37')
             QTest.keyClick(panel.rate, Qt.Key_Return)
             self.assertEqual(win.auto_probe.mode, '随机 37%')
-            self.assertEqual(panel.retries.currentIndex(), 1)
-            QTest.keyClick(panel.retries, Qt.Key_Up)
-            self.assertEqual(win.auto_probe.retries, 0)
-            QTest.keyClick(panel.retries, Qt.Key_Down)
-            self.assertEqual(win.auto_probe.retries, 1)
-            self.assertIn('最多发起 2 次', panel.request_hint.text())
+            self.assertIn('串行请求 3 次', panel.request_hint.text())
             QTest.mouseClick(panel.all_off, Qt.LeftButton)
             self.assertFalse(any(btn.isChecked() for btn in panel.toggles))
             self.assertFalse(win.auto_probe.new or win.auto_probe.random)
@@ -222,18 +217,20 @@ class PanelTests(unittest.TestCase):
             task.start = time.monotonic()
             task.effort = 'high'
             task.proc.poll.return_value = 0
-            task.read.return_value = dict(used=3, counts=[300]*3, bank=84, ranked=[(TARGET,.85)])
+            task.read.return_value = dict(used=3, counts=[300]*3, bank=84, ranked=[(TARGET,.85), ("other", .14)])
             QTest.mouseClick(panel.run_btn, Qt.LeftButton)
             self.win.thread = 'other'
             panel.poll_probe()
             self.assertEqual(self.win._probe_signal(), 'idle')
             self.win.thread = 'local'
-            self.assertEqual(self.win._probe_signal(), 'match')
+            self.assertEqual(self.win._probe_signal(), 'uncertain')
             self.assertIn('85.0%', panel.probe_records.topLevelItem(0).toolTip(4))
             panel.refresh()
             for table in (panel.auto_table, panel.probe_records):
                 self.assertEqual(table.topLevelItemCount(), 1)
-                self.assertEqual(table.topLevelItem(0).text(2), '手动三次')
+                row = table.topLevelItem(0)
+                self.assertEqual(row.text(2), '手动三次')
+                self.assertEqual([row.text(i) for i in (5,6,7)], ['3/3','85.0%','存疑'])
                 self.assertTrue(table.topLevelItem(0).font(0).bold())
             task.manual = True
             panel.inputs[0].setPlainText('1 2 3 ' * 50)

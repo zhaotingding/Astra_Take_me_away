@@ -1,4 +1,4 @@
-"""Dubias 独立抽测和手动样本的本地计分。仅在用户操作后启动。"""
+"""Dubias 独立抽测和手动样本的本地计分。手动与自动共用同一批次设置。"""
 import json
 import os
 from pathlib import Path
@@ -15,6 +15,9 @@ from lifecycle import KillJob
 TOOLS = Path(__file__).resolve().parent.parent / 'dubias'
 CLI = TOOLS / 'node_modules' / 'lmfpd' / 'bin' / 'fpd.js'
 NODE = TOOLS / 'node.exe'
+PROBE_COUNT = 3
+REQUEST_TIMEOUT = 180
+BATCH_TIMEOUT = PROBE_COUNT * REQUEST_TIMEOUT + 30
 
 
 def pasted_samples(blocks):
@@ -73,20 +76,28 @@ def read_result(raw, code):
                 raise ProbeError('配置异常', 'Codex CLI 配置检查失败。请检查当前客户端与 Dubias 的兼容性。')
             raise ProbeError('无有效排名', '未获得有效排名。请检查样本完整性或 Codex CLI，未自动重试。')
         used = result['used_outputs']
+        if type(used) is not int or not 1 <= used <= PROBE_COUNT:
+            raise ValueError
+        calibrated = (used == PROBE_COUNT and result.get('probability_status') == 'reference_calibrated'
+                      and result.get('decision') != 'partial')
         ranked = []
         for entry in rows[:3]:
-            prob = entry.get('probability') if used == 3 else None
+            prob = entry.get('probability') if calibrated else None
+            if prob is not None and (type(prob) not in (int, float) or not 0 <= prob <= 1):
+                raise ValueError
             ranked.append((entry['model'], prob))
         # 只向界面公开数量和状态，不输出原始提示、答案、会话标识或命令行错误。
         samples = [s['count'] if s.get('state') in ('complete', 'truncated') else None
                    for s in one.get('samples', [])]
         return dict(used=used, ranked=ranked, bank=report['bank']['models'], counts=samples)
-    except (json.JSONDecodeError, KeyError, IndexError, TypeError, AttributeError, UnicodeError) as exc:
+    except ProbeError:
+        raise
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ProbeError('报告异常', f'Dubias 未返回可识别的检测报告（退出码 {code}）。') from exc
 
 
 class Detection:
-    def __init__(self, samples=None, *, count=3, effort=''):
+    def __init__(self, samples=None, *, effort=''):
         self.manual = samples is not None
         self.effort = probe_effort(effort)
         if not self.manual and not self.effort:
@@ -104,8 +115,8 @@ class Detection:
             else:
                 # 每个挑战单独发给已登录的本机 Codex。禁止额外重试、分词探测和自动更新。
                 command.extend(['--codex-cli-path', str(native_codex()), '--model', TARGET,
-                                '--effort', self.effort, '--count', str(count), '--repeat', '1',
-                                '--parallel', '1', '--retries', '0', '--timeout', '180'])
+                                '--effort', self.effort, '--count', str(PROBE_COUNT), '--repeat', '1',
+                                '--parallel', '1', '--retries', '0', '--timeout', str(REQUEST_TIMEOUT)])
             # 只传 Windows 启动与网络环境，不传 API 密钥、工作目录或当前对话标识。
             allowed = {'SYSTEMROOT', 'WINDIR', 'PATH', 'PATHEXT', 'COMSPEC', 'USERPROFILE',
                        'USERNAME', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'PROGRAMDATA',

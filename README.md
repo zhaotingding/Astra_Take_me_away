@@ -2,20 +2,20 @@
 
 [简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-**Windows x64** · Codex Desktop · v1.1.0
+**Windows x64** · Codex Desktop · v1.1.1
 
 ## 简体中文
 
 在 Codex 对话旁查看生成速度、上下文占用和剩余额度。展开浮窗，可以追踪一轮对话的时间花在哪里、哪些内容占用了上下文，以及用量日志里的模型是否与当时的设置一致。
 
-**v1.1.0** 浮窗启动时只索引会话文件，离线报表按需建库。首次启动无法联网时，使用 2026-12-21 核对的美元基准费率并显示日期。未知型号或缺少对应倍率时显示「待定价」。Windows 安装版仅包含 Qt 界面，源码仍支持 Tk。
+**v1.1.1** 自动和手动抽检均取 3 组数字。历史记录显示有效组数、第一候选的库内置信度和判定。样本不全、缺少校准概率或候选接近时亮黄灯，避免把不确定的排名当成模型切换。
 
 | 想了解什么 | 在浮窗里看哪里 |
 | --- | --- |
 | 为什么这一轮慢了？ | 「本轮实时」显示首 Token 延迟、模型与工具耗时估算，以及最近 10 轮速度趋势。 |
 | 上下文快满了吗？ | 「上下文窗口」突出占用最多的三类内容，悬停查看 Token 数和比例。 |
 | 额度用得快吗？ | 「账户额度」比较剩余额度和剩余时间，用绿、黄、红提示使用节奏。Plus 的 5 小时窗口在上，7 天窗口在下。「费用估算」按公开单价估算美元费用。 |
-| 本轮记录了什么模型和推理档位？ | 卡片第一行显示日志中的模型和推理强度。第二行显示本对话最近的独立抽检时间，灯色对照 Dubias 第一候选和抽检目标。 |
+| 本轮记录了什么模型和推理档位？ | 卡片第一行显示日志中的模型和推理强度。第二行显示本对话最近的独立抽检时间，有足够证据时，灯色对照 Dubias 第一候选和抽检目标。 |
 
 ### 快速开始
 
@@ -23,7 +23,7 @@
 2. 运行安装包，选择安装位置和主题。安装版已包含所需的 Python 和 Node.js 运行环境。
 3. 进入 Codex 桌面版的对话，展开浮窗查看详情。点击顶部版本号可以检查更新。
 
-**自动抽检会消耗额度。** 首次启动时，已登录且没有保存过设置的用户默认抽检每个新对话的首轮，后续每轮独立抽检概率为 20%。仅样本特征异常时默认最多补抽 1 次。已有设置会保留。只需本地监测时，在「模型指纹 → 自动抽检」点「全部关闭」。抽检按该轮记录的推理档位独立请求 Astra 6.3，不携带聊天正文，结果无法证明原回答使用的模型或算力。
+**自动抽检会消耗额度。** 首次启动时，已登录且没有保存过设置的用户默认抽检每个新对话的首轮，后续每轮独立抽检概率为 20%。每次命中串行请求 3 次，不自动补抽。升级保留开关和概率，旧版补抽设置不再生效。只需本地监测时，在「模型指纹 → 自动抽检」点「全部关闭」。抽检按该轮记录的推理档位独立请求 Astra 6.3，不携带聊天正文，结果无法证明原回答使用的模型或算力。
 
 **[AntTrail · 蚁径](https://github.com/zhaotingding/anttrail)**　第一次跑通测试，Agent 把步骤写成 Skill。换个对话或客户端，再说一句「跑测试」，下一位 Agent 就能按需自动加载这份经验。点击浮窗费用标题右侧的 AntTrail 查看介绍和项目链接。
 
@@ -33,14 +33,14 @@
 
 Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it beside a conversation to see where time went, what fills the context window, and whether local usage records match the model settings for each turn.
 
-**v1.1.0** indexes session files at startup and builds the report database on demand. A first launch offline can use the bundled USD rates checked on 2026-12-21. Missing models or multipliers stay unpriced. The Windows installer ships the Qt interface only. The source launcher still supports Tk.
+**v1.1.1** Automatic and manual probes both collect three samples. History shows the valid sample count, confidence within the reference bank and the verdict. A yellow light flags incomplete samples, missing calibration or inconclusive rankings.
 
 | Question | Where to look in the Chinese interface |
 | --- | --- |
 | Why was this turn slow? | **本轮实时** shows time to first token, estimated model and tool time, and speed across the last ten turns. |
 | What fills the context window? | **上下文窗口** highlights the three largest categories. Hover over a segment for token counts and percentages. |
 | Am I using quota too quickly? | **账户额度** compares the share of quota left with the share of time left. Green means extra capacity, yellow means on pace, and red means slow down. For Plus, the 5-hour window appears above the 7-day window. **费用估算** estimates costs in USD using public rates. |
-| What model and reasoning effort were recorded? | The card shows the logged model and effort above the last independent probe time for this chat. The light compares the top Dubias candidate with the probe target. |
+| What model and reasoning effort were recorded? | The card shows the logged model and effort above the last independent probe time for this chat. The light compares the leading candidate with the probe target when evidence is sufficient. |
 
 ### Quick start
 
@@ -48,7 +48,7 @@ Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it
 2. Run the installer, choose a folder, and select a theme. Python and Node.js are bundled.
 3. Open a conversation in Codex Desktop and expand the overlay. Click the version number to check for updates.
 
-**Automatic probes consume quota.** On first launch, signed-in users with no saved settings get one probe on the first turn of each new chat and a 20% chance on each later turn. By default, the detector retries once only if it rejects the sample’s numeric pattern. Existing settings are preserved. For local monitoring only, choose 模型指纹 → 自动抽检 → 全部关闭 (disable all). Each probe requests Astra 6.3 at the logged reasoning effort without sending chat text. It cannot establish which model or compute budget served the original response.
+**Automatic probes consume quota.** On first launch, signed-in users with no saved settings get one probe on the first turn of each new chat and a 20% chance on each later turn. Each hit sends three requests in sequence, with no automatic retries. Existing switches and probabilities are preserved. The previous retry setting no longer applies. For local monitoring only, choose 模型指纹 → 自动抽检 → 全部关闭 (disable all). Each probe requests Astra 6.3 at the logged reasoning effort without sending chat text. It cannot establish which model or compute budget served the original response.
 
 **[AntTrail](https://github.com/zhaotingding/anttrail)** lets an agent save a working setup as a project skill. An agent in a new chat or another client can load the steps when needed, cite the source, and update them as the project changes. Click AntTrail beside the cost heading for details and a link to the project.
 

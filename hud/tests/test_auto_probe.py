@@ -126,20 +126,17 @@ class AutoProbeTests(unittest.TestCase):
         self.detect.assert_not_called()
 
     def test_first_launch_defaults_and_persisted_opt_out(self):
-        self.assertEqual((self.auto.new,self.auto.random,self.auto.percent,self.auto.retries),
-                         (True,True,20,1))
+        self.assertEqual((self.auto.new, self.auto.random, self.auto.percent), (True, True, 20))
         self.assertEqual(self.auto.mode, '首轮 + 20%')
         self.assertTrue(self.auto.path.exists())
-        self.auto.consider([Turn('new','one',time.time()+1,True,'high')])
-        self.assertEqual(self.auto.queue[0].retry_limit,1)
-        self.auto.configure(False, False, 37, 0)
+        self.auto.configure(False, False, 37)
         restored = AutoProbe(self.home, self.home)
         self.addCleanup(restored.close)
-        self.assertEqual((restored.mode, restored.percent, restored.retries), ('关闭',37,0))
+        self.assertEqual((restored.mode, restored.percent), ('关闭', 37))
         self.detect.assert_not_called()
 
     def test_demo_cannot_overwrite_settings_or_start_probes(self):
-        self.auto.configure(False, False, 37, 0)
+        self.auto.configure(False, False, 37)
         saved = self.auto.path.read_bytes()
         preview = AutoProbe(self.home, self.home, demo=True)
         self.addCleanup(preview.close)
@@ -183,12 +180,17 @@ class AutoProbeTests(unittest.TestCase):
             self.assertEqual(len(restored.queue), percent)
         old = json.loads(self.auto.path.read_text())
         del old['percent']
-        del old['retries']
+        old['retries'] = 2  # v1.1.0 设置不得触发额外批次
         self.auto.path.write_text(json.dumps(old))
         restored = AutoProbe(self.home, self.home)
         self.addCleanup(restored.close)
         self.assertEqual(restored.mode, '首轮 + 20%')
-        self.assertEqual(restored.retries, 0)
+        restored.consider([Turn('t', 'old', time.time()+1, True, 'high')])
+        self.detect.return_value.proc.poll.return_value = 0
+        self.detect.return_value.read.side_effect = RejectedSample()
+        for _ in range(4):
+            restored.tick()
+        self.detect.assert_called_once_with(effort='high')
 
     def test_new_only_and_mixed_never_double_charge(self):
         self.auto.configure(True, False)
@@ -216,10 +218,10 @@ class AutoProbeTests(unittest.TestCase):
         self.auto.tick(manual_busy=True)
         self.detect.assert_not_called()
         self.auto.tick()
-        self.detect.assert_called_once_with(count=1, effort='high')
+        self.detect.assert_called_once_with(effort='high')
         task = self.detect.return_value
         task.proc.poll.return_value = 0
-        task.read.return_value = {'ranked': [('gpt-6.3-astra', None)]}
+        task.read.return_value = {'used': 3, 'ranked': [(TARGET, .96), ('other', .04)]}
         self.auto.tick()
         self.assertEqual(self.auto.lookup(thread, turn).status, 'gpt-6.3-astra')
         self.assertIsNone(self.auto.lookup('another', turn))
@@ -245,57 +247,85 @@ class AutoProbeTests(unittest.TestCase):
         self.auto.consider([event])
         self.auto.tick()
         self.assertEqual(self.auto.lookup('a', '1').status, '启动失败')
-        self.detect.assert_called_once_with(count=1, effort='high')
+        self.detect.assert_called_once_with(effort='high')
 
-    def test_reject_then_success_stays_on_same_turn_and_effort(self):
-        self.auto.configure(True, False, retries=2)
-        restored = AutoProbe(self.home, self.home)
-        self.addCleanup(restored.close)
-        self.assertEqual(restored.retries, 2)
+    def test_first_and_random_use_same_three_sample_batch_and_keep_effort(self):
+        self.auto.configure(True, True, 100)
         task = self.detect.return_value
         task.proc.poll.return_value = 0
-        task.read.side_effect = [RejectedSample(), {'ranked': [('winner', None)]}]
-        self.auto.consider([Turn('a','1',time.time()+1,True,'high'), Turn('b','2',time.time()+1,True,'max')])
-        for _ in range(3):
+        task.read.side_effect = [RejectedSample(), {'used': 2, 'ranked': [('winner', None)]}]
+        self.auto.consider([Turn('a','1',time.time()+1,True,'high'), Turn('b','2',time.time()+1,False,'max')])
+        for _ in range(4):
             self.auto.tick()
-        self.assertEqual([c.kwargs['effort'] for c in self.detect.call_args_list], ['high','high','max'])
-        self.assertEqual(self.auto.lookup('a','1').display_status, 'winner · 补1')
-        self.assertEqual(len(self.auto.history), 1)
-        self.assertEqual(self.auto.running.source.thread, 'b')
+        self.assertEqual([c.kwargs for c in self.detect.call_args_list], [{'effort':'high'}, {'effort':'max'}])
+        self.assertEqual(self.auto.lookup('a','1').status, '样本特征异常')
+        self.assertEqual(self.auto.lookup('b','2').signal, 'uncertain')
+        self.assertEqual(len(self.auto.history), 2)
 
-    def test_retry_cap_and_other_failures(self):
+    def test_failed_batch_never_dispatches_another(self):
         task = self.detect.return_value
         task.proc.poll.return_value = 0
-        for limit, error, count in [(0,RejectedSample(),1), (1,RejectedSample(),2), (2,RejectedSample(),3),
-                                    (2,ProbeError('额度或限流','限制'),1), (2,ValueError('invalid'),1)]:
+        for error in (RejectedSample(), ProbeError('额度或限流','限制'), ValueError('invalid')):
             self.detect.reset_mock()
-            self.auto.configure(True, False, retries=limit)
             task.read.side_effect = error
             self.auto.consider([Turn('a',str(uuid4()),time.time()+1,True,'high')])
             for _ in range(5):
                 self.auto.tick()
-            self.assertEqual(self.detect.call_count, count)
-            self.assertEqual(self.auto.history[0].attempts, count)
+            self.detect.assert_called_once_with(effort='high')
+            self.assertEqual(self.auto.history[0].attempts, 1)
             self.assertEqual(self.auto.history[0].status, getattr(error, 'status', '检测异常'))
 
-    def test_cancel_waiting_retry(self):
-        self.auto.configure(True, False, retries=2)
-        self.auto.consider([Turn('a', '1', time.time()+1, True, 'high')])
+    def test_three_sample_timeout_and_cancel(self):
         task = self.detect.return_value
-        task.proc.poll.return_value = 0
-        task.read.side_effect = RejectedSample()
-        self.auto.tick()
-        self.auto.tick(manual_busy=True)
-        self.assertEqual(self.auto.running.status, '等待补抽')
-        self.auto.cancel()
-        self.auto.tick()
-        self.assertEqual(self.detect.call_count, 1)
-        self.assertEqual(self.auto.history[0].status, '已停止')
+        task.proc.poll.return_value = None
+        for action in ('已停止', '超时'):
+            self.auto.consider([Turn('a',str(uuid4()),time.time()+1,True,'high')])
+            self.auto.tick()
+            task.start = time.monotonic()-400
+            self.auto.tick()
+            self.assertIsNotNone(self.auto.running)
+            if action == '已停止':
+                self.auto.cancel()
+            else:
+                task.start -= 171
+            self.auto.tick()
+            self.assertEqual(self.auto.history[0].status, action)
+            self.assertIsNone(self.auto.running)
+        self.assertEqual(self.detect.call_count, 2)
+
+    def test_thresholds_apply_to_both_paths_before_rounding(self):
+        for manual in (True, False):
+            for used, first, second, expected in (
+                    (1, .99, .01, 'uncertain'), (2, .98, .02, 'uncertain'),
+                    (3, None, None, 'uncertain'), (3, .99, None, 'uncertain'),
+                    (3, .503, .492, 'uncertain'), (3, .698, .297, 'uncertain'),
+                    (3, .89999, .1, 'uncertain'), (3, .90, .10, 'match'),
+                    (3, .95, .05, 'match')):
+                for winner in (TARGET, 'gpt-6.2-astra'):
+                    p = Probe(Turn('a','1',1,True,'high'), 'test', manual=manual)
+                    p.ranked(dict(used=used, ranked=[(winner, first), ('next', second)]))
+                    wanted = 'mismatch' if expected == 'match' and winner != TARGET else expected
+                    self.assertEqual(p.signal, wanted)
+                    if used < 3:
+                        self.assertIsNone(p.confidence)
+
+    def test_legacy_winners_have_no_verified_triple(self):
+        rows = []
+        for manual in (False, True):
+            rows.append(dict(source=dict(thread='chat', turn='id', at=1, first=False, effort='high'),
+                             reason='旧抽检', winner=TARGET, status=TARGET, retry_limit=1,
+                             manual=manual, attempts=1, finished_at=time.time()))
+        self.auto.history_path.write_text(json.dumps(dict(login=self.auto.login,records=rows)))
+        restored = AutoProbe(self.home, self.home)
+        self.addCleanup(restored.close)
+        self.assertEqual([p.signal for p in restored.history], ['uncertain', 'uncertain'])
+        self.assertEqual([p.used for p in restored.history], [1, None])
+        self.detect.assert_not_called()
 
     def test_history_round_trip_is_bounded_account_scoped_and_never_dispatches(self):
         for i in range(33):
             probe = Probe(Turn('chat', str(i), time.time(), False, 'high'), '随机 20%', attempts=1)
-            probe.ranked({'ranked': [(TARGET, None)], 'rawText': 'NEVER_SAVE_SAMPLE'})
+            probe.ranked({'used': 3, 'ranked': [(TARGET, .98), ('next', .01)], 'rawText': 'NEVER_SAVE_SAMPLE'})
             self.auto.record(probe)
         self.assertNotIn('NEVER_SAVE_SAMPLE', self.auto.history_path.read_text(encoding='utf8'))
         restored = AutoProbe(self.home, self.home)
@@ -320,7 +350,7 @@ class AutoProbeTests(unittest.TestCase):
     def test_last_fingerprint_uses_winner_not_log_status_or_skipped_attempts(self):
         turn = Turn('chat','test',time.time(), False, 'high')
         probe = Probe(turn, '手动三次', manual=True, attempts=1)
-        probe.ranked({'ranked': [('gpt-6.2-astra', .7), (TARGET, .3)]})
+        probe.ranked({'used': 3, 'ranked': [('gpt-6.2-astra', .95), (TARGET, .04)]})
         self.auto.record(probe)
         self.assertEqual(self.auto.latest('chat').signal, 'mismatch')
         self.assertIsNone(self.auto.lookup('chat', 'test'))

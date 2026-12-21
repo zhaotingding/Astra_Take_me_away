@@ -550,10 +550,12 @@ class HUDPainting:
     def _lamp_color(state, theme):
         colors = {'match': ('#37ff9e', '#00875b'), 'mismatch': ('#ff3148', '#d21432'),
                   'retry': ('#ffda37', '#966900')}
+        if state == 'uncertain':
+            state = 'retry'
         return colors[state][0 if theme['dark'] else 1] if state in colors else theme['muted']
 
     def _paint_match_lamp(self, p, center, state, theme):
-        lit = state in ('match', 'mismatch', 'retry')
+        lit = state in ('match', 'mismatch', 'retry', 'uncertain')
         color = self._lamp_color(state, theme)
         p.save()
         p.translate(center)
@@ -761,7 +763,8 @@ class HUDPainting:
         latest = self._latest_probe()
         signal = latest.signal if latest else 'idle'
         ink = self._lamp_color(signal, theme)
-        title = {'match': '指纹一致', 'mismatch': '指纹不一致', 'retry': '可重试'}.get(signal, '暂无结果')
+        title = {'match': '指纹一致', 'mismatch': '指纹不一致', 'retry': '可重试',
+                 'uncertain': '指纹存疑'}.get(signal, '暂无结果')
         bar = QRectF(pad, layout.fingerprint.top, w-2*pad, layout.fingerprint.height)
         hovered = self._hover_target == 'model-watch'
         model, strength, _, tip = fingerprint_card(monitor)
@@ -805,8 +808,7 @@ class HUDPainting:
         self._paint_match_lamp(p, QPointF(lamp_x, bar.center().y()+1), signal, theme)
         signal_tip = '本对话暂无独立抽检结果'
         if latest:
-            signal_tip = (f'{latest.reason} · 目标 {latest.target} · {latest.display_status}'
-                          ' · 仅比较独立样本的首选候选')
+            signal_tip = f'{latest.reason} · 目标 {latest.target} · {latest.status}\n{latest.explanation}'
         self._hit_regions.append((QRectF(lamp_x-15, bar.y()+2, bar.right()-lamp_x+13, 21),
                                   'model-probe', signal_tip))
         p.setFont(self._font(12, bold=True))

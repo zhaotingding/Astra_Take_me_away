@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from astra_watch import visible_watch
-from dubias_local import TurnRanking
+from dubias_local import PROBE_COUNT, TurnRanking
 from auto_probe import AutoProbe
 from hud_model import (
     DETAIL_WIDTH, METRICS_HEIGHT, VIEW_MODES, context_rows, cost_buttons, cost_detail_layout,
@@ -925,10 +925,13 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         value = super().build_status_payload(geometry_str)
         auto = self.auto_probe
         latest = self._latest_probe()
-        value['auto_probe'] = dict(mode=auto.mode, retries=auto.retries, running=bool(auto.running), queued=len(auto.queue),
+        value['auto_probe'] = dict(mode=auto.mode, retries=0, samples_per_probe=PROBE_COUNT,
+                                   running=bool(auto.running), queued=len(auto.queue),
                                    completed=sum(not p.manual for p in auto.history), error=auto.error or auto.history_error)
         value['fingerprint'] = dict(signal=latest.signal if latest else 'idle',
-                                    last_at=latest.finished_at if latest else None)
+                                    last_at=latest.finished_at if latest else None,
+                                    used=latest.used if latest else None,
+                                    confidence=latest.confidence if latest else None)
         # 标记窗口的实际可见性，避免把“已设为展开”误当成“可见”。
         for name, surface in (('hud', self), ('model_panel', self._watch_dialog)):
             if not surface or not surface.isVisible() or surface.isMinimized():
@@ -986,7 +989,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._paint_expanded(p, w, h, snap, theme)
 
         signal = self._probe_signal()
-        if self._display_state != 'expanded' and signal in ('mismatch', 'retry'):
+        if self._display_state != 'expanded' and signal in ('mismatch', 'retry', 'uncertain'):
             p.setPen(QPen(QColor(self._lamp_color(signal, theme)), 2.5, Qt.SolidLine, Qt.RoundCap))
             p.drawLine(QPointF(w/2-13, h-3), QPointF(w/2+13, h-3))
 

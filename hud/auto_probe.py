@@ -1,4 +1,4 @@
-"""只观察桌面用户新发起的轮次，按选择串行发起独立的单样本抽测。"""
+"""只观察桌面用户新发起的轮次，每次命中串行采集三组独立样本。"""
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -15,12 +15,12 @@ from accounts import auth_signature, timestamp
 from catalog import local_rollout
 from astra_watch import TARGET, probe_effort
 from costs import price_identity
-from dubias_local import Detection, ProbeError, RejectedSample
+from dubias_local import BATCH_TIMEOUT, PROBE_COUNT, Detection, ProbeError
 from routing import UUID
 
 DEFAULT_PERCENT = 20
-DEFAULT_RETRIES = 1
-MAX_RETRIES = 2
+MIN_CONFIDENCE = .90
+MIN_LEAD = .30
 RETRYABLE = {'样本特征异常', '样本不足', '超时', '额度或限流', '无有效排名', '报告异常', '检测异常'}
 
 
@@ -129,30 +129,69 @@ class Probe:
     reason: str
     status: str = '排队中'
     detail: str = ''
-    retry_limit: int = 0
     attempts: int = 0
     finished_at: float = 0
     winner: str = ''
     target: str = TARGET
     manual: bool = False
+    used: int | None = None
+    confidence: float | None = None
+    runner_up: float | None = None
 
     @property
     def signal(self):
-        # 只有独立指纹排名能点亮红绿灯，日志字段吻合不等于完成抽检。
-        if self.winner and self.target:
-            return 'match' if self.winner == self.target else 'mismatch'
-        return 'retry' if self.status in RETRYABLE else 'idle'
+        if not self.winner or not self.target:
+            return 'retry' if self.status in RETRYABLE else 'idle'
+        # 用未舍入的库内概率判定。有效样本、校准结果或第二名缺失时不下结论。
+        if (self.used != PROBE_COUNT or self.confidence is None or self.runner_up is None
+                or self.confidence < MIN_CONFIDENCE or self.confidence - self.runner_up < MIN_LEAD):
+            return 'uncertain'
+        return 'match' if self.winner == self.target else 'mismatch'
+
+    @property
+    def verdict(self):
+        return {'match': '一致', 'mismatch': '不一致', 'uncertain': '存疑',
+                'retry': '可重试'}.get(self.signal, '—')
+
+    @property
+    def samples_text(self):
+        return f'{self.used}/{PROBE_COUNT}' if self.used is not None else '—'
+
+    @property
+    def confidence_text(self):
+        return f'{self.confidence:.1%}' if self.confidence is not None else '—'
+
+    @property
+    def explanation(self):
+        if not self.winner:
+            return self.detail
+        if self.used is None:
+            note = '旧记录缺少有效组数或置信度，无法复核'
+        elif self.used != PROBE_COUNT:
+            note = '有效样本不足，只显示候选排名'
+        elif self.confidence is None or self.runner_up is None:
+            note = '未获得完整的库内校准概率'
+        else:
+            note = f'首选领先 {(self.confidence-self.runner_up)*100:.1f} 个百分点'
+            if self.signal == 'uncertain':
+                note += '，未达到判定门槛'
+        return f'有效 {self.samples_text} · 库内置信度 {self.confidence_text} · {self.verdict}\n{note}\n{self.detail}'
 
     def ranked(self, result):
-        names = [name if prob is None else f'{name} {prob:.1%}' for name, prob in result['ranked']]
-        self.winner = self.status = result['ranked'][0][0]
-        self.detail = ('手动抽测' if self.manual else '单样本排名') + ' · ' + ' / '.join(names)
+        ranked = result['ranked']
+        self.used = result['used']
+        self.winner = self.status = ranked[0][0]
+        if self.used == PROBE_COUNT:
+            self.confidence = ranked[0][1]
+            self.runner_up = ranked[1][1] if len(ranked) > 1 else None
+        names = [name if prob is None else f'{name} {prob:.1%}' for name, prob in ranked]
+        self.detail = ' / '.join(names)
 
     @property
     def display_status(self):
-        if self.status == '补抽中':
-            return f'补抽中 · {self.attempts-1}/{self.retry_limit}'
-        return f'{self.status} · 补{self.attempts-1}' if self.attempts > 1 else self.status
+        if self.winner:
+            return f'{self.winner} · {self.samples_text} · {self.verdict}'
+        return self.status
 
 
 class AutoProbe:
@@ -163,7 +202,6 @@ class AutoProbe:
         self.login = auth_signature(home)
         self.new = self.random = False
         self.percent = DEFAULT_PERCENT
-        self.retries = DEFAULT_RETRIES
         self.error = ''
         self.queue = deque()
         self.history = deque(maxlen=30)
@@ -187,17 +225,11 @@ class AutoProbe:
                     rate = saved.get('percent')
                     if type(rate) is int and 1 <= rate <= 100:
                         self.percent = rate
-                    # 旧配置缺少补抽字段时，沿用原先的不补抽行为。
-                    retries = saved.get('retries', 0)
-                    if type(retries) is int and 0 <= retries <= MAX_RETRIES:
-                        self.retries = retries
-                    else:
-                        self.retries = 0
             except (OSError, ValueError):
                 self.error = '设置读取失败，自动抽检保持关闭。'
         elif self.login:
             # 首次使用即绑定本次登录。之后即使重启时已换号也不沿用默认开关。
-            self.configure(True, True, DEFAULT_PERCENT, DEFAULT_RETRIES)
+            self.configure(True, True, DEFAULT_PERCENT)
 
     def _load_history(self):
         if not self.login or not self.history_path.is_file():
@@ -207,11 +239,18 @@ class AutoProbe:
             if saved['login'] != list(self.login):
                 return
             for row in saved['records'][:self.history.maxlen]:
+                # 旧自动抽检每次只排名一个样本，旧手动记录可能只有部分成功。
+                row.pop('retry_limit', None)
+                if 'used' not in row and row.get('winner') and not row.get('manual'):
+                    row['used'] = 1
                 probe = Probe(source=Turn(**row.pop('source')), **row)
                 if not all(isinstance(x, str) for x in (probe.source.thread, probe.source.turn,
                            probe.source.effort, probe.reason, probe.status, probe.detail, probe.winner, probe.target)):
                     raise ValueError
-                if (type(probe.attempts) is not int or not 0 <= probe.attempts <= 1+MAX_RETRIES
+                if (type(probe.attempts) is not int or not 0 <= probe.attempts <= 3
+                        or probe.used is not None and (type(probe.used) is not int or not 0 <= probe.used <= PROBE_COUNT)
+                        or any(v is not None and (type(v) not in (int, float) or not 0 <= v <= 1)
+                               for v in (probe.confidence, probe.runner_up))
                         or type(probe.finished_at) not in (int, float) or not 0 < probe.finished_at <= time.time()+5
                         or type(probe.manual) is not bool or probe.winner and probe.status != probe.winner):
                     raise ValueError
@@ -246,7 +285,7 @@ class AutoProbe:
             return f'首轮 + {self.percent}%' if self.random else '新对话'
         return f'随机 {self.percent}%' if self.random else '关闭'
 
-    def configure(self, new, random, percent=None, retries=None):
+    def configure(self, new, random, percent=None):
         if self.demo:
             return
         # 只接收生效后的新事件。关掉某一模式时，保留另一模式已经命中的请求。
@@ -257,15 +296,10 @@ class AutoProbe:
             percent = self.percent
         if type(percent) is not int or not 1 <= percent <= 100:
             raise ValueError('抽检概率须为 1 到 100 的整数')
-        if retries is None:
-            retries = self.retries
-        if type(retries) is not int or not 0 <= retries <= MAX_RETRIES:
-            raise ValueError('补抽次数须为 0、1 或 2')
-        settings = dict(new=new, random=random, login=self.login, percent=percent, retries=retries)
+        settings = dict(new=new, random=random, login=self.login, percent=percent)
         try:
             write_json_atomic(self.path, settings)
             self.percent = percent
-            self.retries = retries
             self.error = ''
         except OSError:
             self.error = '保存失败，本次运行已停用。重启前请检查数据目录。'
@@ -280,12 +314,8 @@ class AutoProbe:
             return new if item.reason == '新对话' else random
 
         self.queue = deque(item for item in self.queue if enabled(item))
-        for item in self.queue:
-            item.retry_limit = min(item.retry_limit, self.retries)
         if self.running and not enabled(self.running):
             self.cancel()
-        elif self.running:
-            self.running.retry_limit = min(self.running.retry_limit, self.retries)
 
     def consider(self, turns):
         for t in turns:
@@ -303,7 +333,7 @@ class AutoProbe:
             if not t.effort:
                 self.record(Probe(t, reason, '已跳过', '未读到本轮支持的推理档位，未发起请求。'))
                 continue
-            self.queue.append(Probe(t, reason, retry_limit=self.retries))
+            self.queue.append(Probe(t, reason))
 
     def tick(self, manual_busy=False):
         if self.demo or not (self.new or self.random):
@@ -322,34 +352,22 @@ class AutoProbe:
             self.future = self.pool.submit(self.source.scan)
         if self.task:
             self._poll_result()
-        if not self.task and not manual_busy and (self.running or self.queue):
-            probe = self.running or self.queue.popleft()
-            self.running = probe
-            if probe.attempts > probe.retry_limit:
-                self._finish('样本特征异常', '补抽次数已调低，未继续请求。')
-                return
+        if not self.task and not manual_busy and self.queue:
+            self.running = self.queue.popleft()
             try:
-                self.task = Detection(count=1, effort=probe.source.effort)
-                probe.attempts += 1
-                probe.status = '抽测中' if probe.attempts == 1 else '补抽中'
+                self.task = Detection(effort=self.running.source.effort)
+                self.running.attempts = 1
+                self.running.status = '抽测中'
             except (OSError, ValueError):
                 self._finish('启动失败', '请检查 Codex CLI 与 Dubias 安装。')
 
     def _poll_result(self):
         if self.task.proc.poll() is None:
-            if time.monotonic() - self.task.start > 200:
+            if time.monotonic() - self.task.start > BATCH_TIMEOUT:
                 self._finish('超时', '已停止，未自动重试。')
             return
         try:
             result = self.task.read()
-        except RejectedSample as exc:
-            if self.running.attempts <= self.running.retry_limit:
-                self.task.close()
-                self.task = None
-                self.running.status = '等待补抽'
-                self.running.detail = str(exc)
-                return
-            self._finish(exc.status, str(exc))
         except ProbeError as exc:
             self._finish(exc.status, str(exc))
         except (ValueError, OSError):
@@ -362,8 +380,7 @@ class AutoProbe:
         if self.task:
             self.task.close()
         self.running.status = status
-        retries = max(0, self.running.attempts - 1)
-        self.running.detail = (f'样本特征异常，已补抽 {retries} 次。' if retries else '') + detail
+        self.running.detail = detail
         self.record(self.running)
         self.task = self.running = None
 
@@ -382,7 +399,7 @@ class AutoProbe:
         self.history.clear()
         self.history_error = ''
         self.login = auth_signature(self.home)
-        self.configure(False, False, DEFAULT_PERCENT, DEFAULT_RETRIES)
+        self.configure(False, False, DEFAULT_PERCENT)
         self.seen.clear()
 
     def close(self):
