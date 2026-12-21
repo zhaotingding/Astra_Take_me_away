@@ -63,7 +63,7 @@ class ContextMixTests(unittest.TestCase):
             self.assertEqual([r[0] for r in rows], ['other','rules','tools','messages','system','free'])
             self.assertEqual(len({r[2] for r in rows}), 5)
             self.assertEqual(rows[3][2], rows[4][2])
-            segments = context_segments(rows, ctx, False, 'used', 'free')
+            segments = context_segments(rows, ctx, 'used', 'free')
             self.assertEqual([(r[0], r[3]) for r in segments],
                              [('other',50), ('rules',40), ('tools',30), ('rest',30), ('free',850)])
             self.assertEqual(sum(r[3] for r in segments), ctx['limit'])
@@ -77,12 +77,25 @@ class ContextMixTests(unittest.TestCase):
         ctx = dict(used=60, limit=100, free=40)
         mix = dict(counts=dict(tools=30, messages=30), overflow=False)
         rows = context_rows(dict(context_window=ctx, context_mix=mix))
-        self.assertEqual([x[0] for x in context_segments(rows, ctx, False, 'u', 'f')],
+        self.assertEqual([x[0] for x in context_segments(rows, ctx, 'u', 'f')],
                          ['messages', 'tools', 'free'])
-        for parts, overflow in (([], False), (rows, True)):
-            self.assertEqual(context_segments(parts, ctx, overflow, 'u', 'f'),
-                             [('used','已使用','u',60), ('free','剩余空间','f',40)])
+        self.assertEqual(context_segments([], ctx, 'u', 'f'),
+                         [('used','已使用','u',60), ('free','剩余空间','f',40)])
         self.assertIn('<0.01%', context_tooltip('rules', '规则', 1, 828400))
+
+    def test_overflow_keeps_top_categories_and_raw_estimates(self):
+        ctx = dict(used=55722, limit=258400, free=202678)
+        counts = dict(exchange=30000, messages=16800, tools=6600, system=4800, skills=1800)
+        raw = counts.copy()
+        snap = dict(context_window=ctx, context_mix=dict(counts=counts, overflow=True))
+        for dark in (True, False):
+            rows = context_rows(snap, dark)
+            self.assertEqual([r[-1] for r in rows], [27861, 15602, 6129, 4458, 1672, 202678])
+            segments = context_segments(rows, ctx, 'used', 'free')
+            self.assertEqual([r[0] for r in segments], ['exchange', 'messages', 'tools', 'rest', 'free'])
+            self.assertEqual(sum(r[-1] for r in segments[:-1]), ctx['used'])
+            self.assertEqual(segments[-1][-1], ctx['free'])
+            self.assertEqual(counts, raw)
 
     def test_each_fragment_is_classified_by_its_recorded_kind(self):
         self.assertIsNotNone(local_encoder())

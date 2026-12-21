@@ -419,6 +419,26 @@ class HUDInteractionTests(unittest.TestCase):
                 w.repaint()
             self.assertFalse(w.context_open)
 
+    def test_context_overflow_hover_shows_scaled_and_original_counts(self):
+        w = self.w
+        snap = w.hud_snapshot()
+        snap['context_window'] = dict(used=55722, limit=258400, free=202678, percent=21.56)
+        snap['context_mix'] = dict(counts=dict(exchange=30000, system=20000, tools=10000), overflow=True)
+        with patch.object(w, 'hud_snapshot', return_value=snap):
+            self.expand()
+            point = self.hit('context-bar-exchange')
+            self.mouse(QEvent.MouseMove, point)
+            for text in ('工具交互', '27,861 Token', '10.78%', '按快照比例折算'):
+                self.assertIn(text, w._tooltip._text)
+            self.mouse(QEvent.MouseButtonPress, point)
+            self.mouse(QEvent.MouseButtonRelease, point)
+            self.mouse(QEvent.MouseMove, self.hit('context-part-exchange'))
+            self.assertIn('原估 30,000 Token', w._tooltip._text)
+            self.assertIn('27,861 Token', w._tooltip._text)
+            self.mouse(QEvent.MouseMove, self.hit('context-bar-free'))
+            self.assertIn('202,678 Token', w._tooltip._text)
+            self.assertNotIn('折算', w._tooltip._text)
+
     def test_context_opens_inline_without_overlapping_costs(self):
         w = self.w
         snap = w.hud_snapshot()

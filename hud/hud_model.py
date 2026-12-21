@@ -58,6 +58,16 @@ def context_rows(snapshot, dark=True):
     counts = mix['counts']
     ranked = sorted((part for part in CONTEXT_PARTS if counts.get(part[0], 0) > 0),
                     key=lambda part: -counts[part[0]])
+    if not ranked:
+        return []
+    if mix['overflow']:
+        # 只折算展示值。按最大余数法分配整数 Token，同余时保留原排名。
+        total = sum(counts[key] for key, *_ in ranked)
+        shares = {key: divmod(counts[key] * ctx['used'], total) for key, *_ in ranked}
+        counts = {key: whole for key, (whole, _) in shares.items()}
+        extra = ctx['used'] - sum(counts.values())
+        for key in sorted(shares, key=lambda k: -shares[k][1])[:extra]:
+            counts[key] += 1
     colors = TOP_COLORS if dark else ('#0079c5', '#e88100', '#a13fcd')
     small = SMALL_COLOR if dark else '#728197'
     rows = [(key, name, colors[i] if i < len(colors) else small, note, counts[key])
@@ -67,9 +77,9 @@ def context_rows(snapshot, dark=True):
     return rows
 
 
-def context_segments(rows, ctx, overflow, used_color, free_color):
+def context_segments(rows, ctx, used_color, free_color):
     """只合并条形图的小项，保留明细和原始总量。"""
-    if not rows or overflow:
+    if not rows:
         return [('used', '已使用', used_color, ctx['used']), ('free', '剩余空间', free_color, ctx['free'])]
     k = len(TOP_COLORS)
     segments = [(key, name, color, value) for key, name, color, _, value in rows[:-1][:k]]

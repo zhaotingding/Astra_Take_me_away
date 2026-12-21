@@ -470,7 +470,8 @@ class HUDPainting:
             amount = f"{compact_tokens(ctx['used'])} / {compact_tokens(ctx['limit'])}"
             p.drawText(QRectF(x+130, y+4, width-130, 19), Qt.AlignRight | Qt.AlignVCenter, amount)
             # 同一组累计边界同时用于绘制、鼠标命中和明细高亮，不放大小项。
-            segments = context_segments(rows, ctx, bool(mix and mix['overflow']), color, theme['dim'])
+            scaled = bool(rows and mix['overflow'])
+            segments = context_segments(rows, ctx, color, theme['dim'])
             p.save()
             mask = QPainterPath()
             mask.addRoundedRect(QRectF(x, y+26, width, 10), 5, 5)
@@ -485,6 +486,10 @@ class HUDPainting:
                 action = 'context-bar-'+key
                 area = QRectF(cursor, y+23, stop-cursor, 16)
                 tip = context_tooltip(key, name, count, ctx['limit'])
+                if scaled and key != 'free':
+                    tip += ' · 按快照比例折算'
+                elif key == 'used':
+                    tip += ' · 暂无可用分项'
                 self._hit_regions.append((area, action, tip))
                 active = self._hover_target in (action, 'context-part-'+key)
                 if key == 'rest':
@@ -512,7 +517,7 @@ class HUDPainting:
                 p.setFont(self._font(11, medium=True))
                 p.setPen(QColor(theme['muted']))
                 if rows:
-                    note = '分项估算超出快照 · 未叠加' if mix['overflow'] else '本地估算 · 前 3 项分色'
+                    note = '估算超出快照 · 已按比例折算' if scaled else '本地估算 · 前 3 项分色'
                     p.drawText(QRectF(x,y+65,width-120,17), Qt.AlignVCenter, note)
                     p.drawText(QRectF(x+width-130,y+65,66,17), Qt.AlignVCenter | Qt.AlignRight, 'Token')
                     p.drawText(QRectF(x+width-62,y+65,62,17), Qt.AlignVCenter | Qt.AlignRight, '占窗口')
@@ -522,6 +527,8 @@ class HUDPainting:
                 for idx, (key, title, tint, tip, value) in enumerate(rows):
                     region = QRectF(x-4, pos, width+8, CONTEXT_ROW)
                     action = 'context-part-'+key
+                    if scaled and key != 'free':
+                        tip = f"按快照比例折算 · 原估 {mix['counts'][key]:,} Token · {tip}"
                     self._hit_regions.append((region, action, context_tooltip(key, title, value, ctx['limit']) + ' · ' + tip))
                     group = 'rest' if idx >= len(TOP_COLORS) and key != 'free' else key
                     if self._hover_target in (action, 'context-bar-'+group):
