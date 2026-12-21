@@ -1,6 +1,5 @@
 """Logical-to-pixel overlay sizing without changing pointer events or item tags."""
 import math
-import tkinter as tk
 
 
 def _finite_number(value):
@@ -31,43 +30,16 @@ def effective_scale(preferred,base_width,base_height,frame=None):
     return min(scale,available_width/width,available_height/height)
 
 
-class ScaledCanvas(tk.Canvas):
-    """Scale drawing commands only; Tk still reports pointer positions in pixels."""
-    def __init__(self,*args,ui_scale=1.0,**kwargs):
-        self.ui_scale=ui_scale
-        super().__init__(*args,**kwargs)
+def compute_drag_resize(state, x, y):
+    """Project the pointer delta onto the fixed aspect-ratio diagonal."""
+    w, h = state['base']
+    x0, y0 = state['pointer']
+    sign = -1 if state['corner'] == 'nw' else 1
+    return normalize_scale(state['scale'] + sign * ((x-x0)*w + (y-y0)*h) / (w*w + h*h))
 
-    def _scale(self):
-        value=_finite_number(self.ui_scale)
-        return value if value is not None and value>0 else 1.0
 
-    def _coords(self,coords):
-        scale=self._scale()
-        return tuple(round(value*scale) for value in coords)
-
-    def _width(self,options):
-        if 'width' in options:
-            value=_finite_number(options['width'])
-            if value is not None and value!=0:
-                options['width']=max(1,round(value*self._scale()))
-        return options
-
-    def create_rectangle(self,*coords,**options):
-        return super().create_rectangle(*self._coords(coords),**self._width(options))
-
-    def create_oval(self,*coords,**options):
-        return super().create_oval(*self._coords(coords),**self._width(options))
-
-    def create_arc(self,*coords,**options):
-        return super().create_arc(*self._coords(coords),**self._width(options))
-
-    def create_line(self,*coords,**options):
-        return super().create_line(*self._coords(coords),**self._width(options))
-
-    def create_text(self,*coords,**options):
-        font=options.get('font')
-        if isinstance(font,tuple) and len(font)>=2:
-            size=_finite_number(font[1])
-            if size is not None and size<0:
-                options['font']=(font[0],-max(1,round(-size*self._scale())),*font[2:])
-        return super().create_text(*self._coords(coords),**self._width(options))
+def __getattr__(name):
+    if name == 'ScaledCanvas':
+        from tk_hud import ScaledCanvas
+        return ScaledCanvas
+    raise AttributeError(name)

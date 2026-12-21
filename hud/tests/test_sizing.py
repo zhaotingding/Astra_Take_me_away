@@ -1,15 +1,30 @@
 """Scaling regressions; mocked Canvas methods never create a desktop window."""
 from pathlib import Path
 import sys
+import subprocess
 import tkinter as tk
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from sizing import ScaledCanvas,effective_scale,normalize_scale
+from sizing import ScaledCanvas,compute_drag_resize,effective_scale,normalize_scale
 
 
 class ScaleTests(unittest.TestCase):
+    def test_drag_resize_uses_same_projection_from_either_corner(self):
+        state = dict(base=(300,400), pointer=(20,20), scale=1, corner='se')
+        self.assertAlmostEqual(compute_drag_resize(state,50,60),1.1)
+        state['corner'] = 'nw'
+        self.assertAlmostEqual(compute_drag_resize(state,-10,-20),1.1)
+        self.assertEqual(compute_drag_resize(state,500,500),.75)
+
+    def test_core_and_qt_entrypoints_do_not_import_tk(self):
+        check = ("import sys, runtime, sizing, widget; "
+                 "assert 'tkinter' not in sys.modules and 'PySide6' not in sys.modules; "
+                 "import hud_qt, desktop; assert 'tkinter' not in sys.modules; "
+                 "assert widget.RuntimeEngine is runtime.RuntimeEngine")
+        subprocess.run([sys.executable, '-c', check], cwd=Path(__file__).resolve().parents[1], check=True)
+
     def test_preference_limits_and_numeric_values(self):
         for value,expected in ((.5,.75),(.75,.75),(1,1.0),(1.25,1.25),(2,2.0),(20,2.0),(-1,.75)):
             with self.subTest(value=value):self.assertEqual(normalize_scale(value),expected)

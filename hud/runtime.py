@@ -1,0 +1,1152 @@
+"""UI-independent session routing, telemetry, and shared preferences."""
+import json
+import os
+from pathlib import Path
+import queue
+import subprocess
+import threading
+import time
+
+from local_io import StatusWriter
+from native_window import create_mutex, windows_dll
+from accounts import AccountBoundary, display_windows, snapshot, timestamp, windows as quota_windows
+from astra_watch import visible_watch, watch_turn
+from catalog import CatalogRefresh, read_catalog
+from composer import ComposerStrip, free_composer_slot
+from costs import estimate
+from hud_model import (
+    VIEW_MODES,
+    build_hud_snapshot,
+    normalize_view_mode,
+)
+from live import visible_reply
+from meter import Meter, ROOT
+from placement import OverlayPlacement
+from pricing import PriceCatalog
+from rate_filter import StableRate
+from round_history import RoundBrowser
+from routing import IPCMonitor, chat_document_title, current_title_matches, needs_chat_selection, resolve_thread
+from sizing import normalize_scale
+from skins import (
+    SKINS,
+    read_preferences,
+    write_preferences,
+)
+from telemetry import SessionTelemetry
+from turn_stats import turn_metrics
+from widget_control import WidgetRequests, instance_name
+from transparent import (
+    DEFAULT_BG,
+    KEY,
+    DesktopColors,
+    background_color,
+    palette,
+    sample_points,
+)
+
+
+def snapshot_caption(at, now):
+    if at is None:
+        return '等待快照'
+    recorded = time.localtime(at)
+    pattern = '%H:%M:%S' if recorded[:3] == time.localtime(now)[:3] else '%m-%d %H:%M:%S'
+    return '本地快照 · ' + time.strftime(pattern, recorded)
+
+
+class RuntimeEngine:
+    """Backend-agnostic telemetry, routing, lifecycle, and preference controller."""
+
+    def _init_runtime_state(self, thread=None, home=None, data=None):
+        self.meter = Meter(home, data)
+        self.status_writer = StatusWriter(self.meter.data / 'widget-status.json')
+        self.preferences_path = self.meter.data / 'ui-settings.json'
+        prefs = read_preferences(self.preferences_path)
+        self.skin = prefs['skin']
+        self.minimal = prefs['minimal']
+        self.compact = prefs['compact']
+        self.view_mode = normalize_view_mode(prefs.get('view_mode'), self.minimal, self.compact)
+        self.hover_opens_panel = prefs['hover_opens_panel']
+        self.panel_open = False
+        self._hold_pill = False
+        self.price_catalog = PriceCatalog(self.meter.data)
+        self.fetch_prices = False
+        self.cost_key = self.cost = None
+        self.model_watch = self.watch_key = None
+        self.cost_scope = None
+        self.round_browser = RoundBrowser()
+        self.pin = prefs['pin']
+        self.scale = prefs['scale']
+        self.render_scale = self.scale
+        self.resize_state = None
+        self.logical_width = 344
+        self.logical_height = 338
+        self.width = 344
+        self.height = 338
+        self.feedback_height = 0
+        self.thread = thread
+        self.notice = None
+        self.loading_since = None
+        self.catalog_busy = False
+        self.catalog_cache = CatalogRefresh(self.meter.home)
+        self.attached = False
+        self.manual = False
+        self.ever_matched = False
+        self.placement = OverlayPlacement(prefs['position'], prefs.get('position_size'))
+        self.auto_position = None
+        self.last_position = None
+        self.rate = None
+        self.performance = {}
+        self.recent = {}
+        self.status = '正在准备本地索引…'
+        self.route_status = ''
+        self.rate_filter = StableRate()
+        self.history = []
+        self.last_render = None
+        self.exact = None
+        self.total = None
+        self.today = 0
+        self.windows = []
+        self.official_at = None
+        self.last_quota_observation = None
+        self.quota_caption = '等待快照'
+        self.tail = None
+        self.current_turn = None
+        self.last_exact = None
+        self.last_body = None
+        self.q = queue.Queue()
+        self.capture = None
+        self.capture_info = []
+        self.misses = 0
+        self.capture_diagnostic = {}
+        self.capture_stop = threading.Event()
+        self.sessions = []
+        self.mutex = None
+        self.selector = None
+        self.closed = False
+        self.exit_code = 0
+        self.official_busy = False
+        self.count_busy = False
+        self.follow = True
+        self.loading = True
+        self.epoch = 0
+        self.tails = {}
+        self.load_target = None
+        self.ipc = {'connected': False, 'ids': []}
+        self.host = None
+        self.composer_strip = None
+        self._last_composer_slot = None
+        self._last_composer_slot_meta = None
+        self.composer_background = '#2e2e2e'
+        self.last_composer_reading = None
+        self.reconnecting_thread = None
+        self.composer_dots_started = None
+        self.composer_dots = ''
+        self.app_active = False
+        self.route_source = '等待窗口'
+        self.error = None
+        self.visible = False
+        self.read_locks = {}
+        self.proposed = None
+        self.proposed_at = 0
+        self.proposed_samples = 0
+        self.confirmed_thread = None
+        self.retry_at = 0
+        self.views = {}
+        self.current_view = None
+        self.no_hosts_since = None
+        self.desktop_colors = DesktopColors()
+        self.hover = False
+        self.drag_offset = None
+        self.themes = {name: palette(DEFAULT_BG) for name in ('header', 'speed', 'usage', 'quota')}
+        self.color_sample_at = 0
+        self.sample_valid = False
+        self.native_handle = None
+        self.sample_count = 0
+        self.account_boundary = AccountBoundary(self.meter.home)
+        self.monitor = None
+        self.open_requests = None
+        self.ui_backend = 'runtime'
+
+    # --- Backend hooks (overridden by Tk Widget & QtHUDWindow) ---
+    def _ui_set_title(self, title):
+        pass
+
+    def _ui_show(self):
+        self.visible = True
+
+    def _ui_hide(self):
+        self.visible = False
+
+    def _ui_pos(self):
+        return (0, 0)
+
+    def _ui_move(self, x, y):
+        pass
+
+    def _ui_frame(self, frame):
+        return frame
+
+    def _ui_close_selector(self):
+        if self.selector:
+            try:
+                self.selector.destroy()
+            except Exception:
+                pass
+            self.selector = None
+
+    def _ui_draw(self):
+        self.draw()
+
+    def _ui_schedule(self, ms, callback):
+        pass
+
+    def start_background_services(self):
+        if not self.lock_instance():
+            self._ui_schedule(100, self.close)
+            return False
+        if os.name == 'nt':
+            self.open_requests = WidgetRequests(self.meter.home)
+        self.monitor = IPCMonitor(lambda value: self.q.put(('ipc', value)))
+        self.monitor.start()
+        self.fetch_prices = True
+        if os.name == 'nt':
+            threading.Thread(target=self.capture_loop, daemon=True).start()
+        threading.Thread(target=self.initialize, args=(self.catalog_cache,), daemon=True).start()
+        return True
+
+    def start_catalog_refresh(self):
+        if self.catalog_busy:
+            return
+        self.catalog_busy = True
+        cache, existing = self.catalog_cache, self.sessions
+        max_age = 4 if self.loading and self.app_active else 30
+
+        def work():
+            try:
+                rows = cache.poll(existing, max_age)
+                if rows is not None:
+                    self.q.put(('catalog_event', (cache, 'catalog', rows)))
+            except Exception as exc:
+                self.q.put(('catalog_event', (cache, 'read_notice', '目录读取失败 · ' + type(exc).__name__)))
+            finally:
+                self.q.put(('catalog_event', (cache, 'catalog_done', None)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def initialize(self, cache):
+        try:
+            # Routing should not wait for a whole-history database scan.
+            self.q.put(('catalog_event', (cache, 'catalog', read_catalog(self.meter.home))))
+            sessions = cache.history()
+            self.q.put(('catalog_event', (cache, 'sessions', sessions)))
+        except Exception as exc:
+            self.q.put(('catalog_event', (cache, 'read_notice', '历史索引读取失败 · ' + type(exc).__name__)))
+
+    def lock_instance(self):
+        if os.name != 'nt':
+            return True
+        handle = create_mutex(instance_name(self.meter.home))
+        if not handle:
+            return False
+        if self.mutex:
+            windows_dll('kernel32').CloseHandle(self.mutex)
+        self.mutex = handle
+        return True
+
+    def bind(self, ident, manual=False):
+        if manual:
+            self.follow = False
+            self.reconnecting_thread = None
+        # A manual choice must dismiss the selector even if this thread is already loaded.
+        self._ui_close_selector()
+        if ident == self.load_target and (self.loading or self.tail) and not self.error:
+            if manual and self.tail:
+                self.loading = False
+            self.draw()
+            return
+        candidate = next((s for s in self.sessions if s['id'] == ident), None)
+        if ident != self.thread:
+            self.cost_scope = None
+            self.round_browser = RoundBrowser()
+            self.last_composer_reading = None
+            self.reconnecting_thread = None
+            self.composer_dots_started = None
+        self.epoch += 1
+        generation = self.epoch
+        self.load_target = ident
+        self.thread = ident
+        self._ui_set_title('Codex 用量浮窗 · ' + ident[:8])
+        self.loading = True
+        self.error = None
+        self.tail = None
+        self.total = None
+        self.rate = None
+        self.performance = {}
+        self.recent = {}
+        self.exact = None
+        self.current_turn = None
+        self.last_exact = None
+        catalog = self.catalog_cache
+        self.status = '读取当前对话数据中'
+        self.cost_key = self.cost = None
+        self.draw()
+
+        def work():
+            try:
+                known = candidate.get('files', []) if candidate else []
+                discovered = catalog.segments(ident, known)
+                files = list(dict.fromkeys([*known, *discovered]))
+                if not files:
+                    raise FileNotFoundError('尚无该对话的本地用量记录')
+                tail = self.tails.get(ident) or SessionTelemetry(files, ident)
+                with self.read_locks.setdefault(ident, threading.Lock()):
+                    tail.paths = list(dict.fromkeys([*tail.paths, *map(Path, files)]))
+                    tail.poll()
+                self.q.put(('loaded', (generation, ident, tail)))
+            except Exception as exc:
+                self.q.put(('load_error', (generation, '日志读取失败 · ' + type(exc).__name__)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def enable_follow(self):
+        self.follow = True
+        self.reconnecting_thread = None
+        self.route_status = '正在识别当前对话'
+        self.loading = True
+        self.load_target = None
+
+    def open_requested_thread(self, ident):
+        if self.follow and self.load_target == ident and not self.error:
+            return
+        self.enable_follow()
+        self.confirmed_thread = None
+        self.proposed = None
+        self.bind(ident)
+
+    def redock(self):
+        if self.composer_strip:
+            self.set_view_mode('floating')
+        self.manual = False
+        self.placement.reset(self.host)
+        if self.host:
+            self.position(self.host)
+        self.save_preferences()
+
+    def position(self, frame):
+        if self.drag_offset or self.resize_state:
+            return
+        x, y = self._position_for_size(frame, self.width, self.height)
+        self.auto_position = (x, y)
+        self.manual = self.placement.is_manual(frame)
+        if self._ui_pos() != (x, y):
+            self._ui_move(x, y)
+
+    def _position_for_size(self, frame, width, height):
+        return self.placement.position(frame, width, height)
+
+    def refresh_composer_strip(self):
+        self.composer_strip = (ComposerStrip.fit(self.host)
+                               if self.host and self.host.get('composer_slot') and self.view_mode == 'auto' else None)
+
+    def capture_loop(self):
+        delay = 1
+        while not self.closed and not self.capture_stop.is_set():
+            process = None
+            try:
+                process = subprocess.Popen(
+                    ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(ROOT / 'capture-visible.ps1'),
+                     '-OwnerPid', str(os.getpid())],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    encoding='utf-8',
+                    text=True,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+                self.capture = process
+                for line in process.stdout:
+                    if self.closed or self.capture_stop.is_set():
+                        break
+                    try:
+                        value = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(value, dict) and isinstance(value.get('frames'), list):
+                        self.q.put(('frames', value))
+                        delay = 1
+            except (OSError, UnicodeError):
+                pass
+            finally:
+                if process:
+                    if process.stdout:
+                        try:
+                            process.stdout.close()
+                        except OSError:
+                            pass
+                    if process.poll() is None:
+                        try:
+                            process.terminate()
+                            process.wait(timeout=1)
+                        except subprocess.TimeoutExpired:
+                            try:
+                                process.kill()
+                                process.wait(timeout=1)
+                            except (OSError, subprocess.TimeoutExpired):
+                                pass
+                        except OSError:
+                            pass
+                if self.capture is process:
+                    self.capture = None
+            if self.closed or self.capture_stop.is_set():
+                break
+            self.q.put(('capture_lost', '窗口采集连接中断 · 正在自动重连'))
+            if self.capture_stop.wait(delay):
+                break
+            delay = min(10, delay * 2)
+
+    def on_capture_lost(self, message):
+        # A dead collector cannot prove that the last observed chat is still
+        # foreground. Keep telemetry intact but hide it until a fresh frame arrives.
+        self.drag_end()
+        self.loading = True
+        self.confirmed_thread = None
+        self.reconnecting_thread = None
+        self.proposed = None
+        self.app_active = False
+        self.hover = False
+        self.no_hosts_since = None
+        self.status = str(message)
+        self.route_status = str(message)
+        self._ui_hide()
+
+    def accept_frames(self, data):
+        self.capture_diagnostic = {
+            k: data.get(k) for k in ('targets', 'minimized', 'failures', 'error', 'foreground_pid', 'foreground_hwnd')
+        }
+        self.capture_info = [
+            {
+                'title': f.get('title'),
+                'text_length': len(f.get('text', '')),
+                'header_count': len(f.get('headers', [])),
+                'is_codex': f.get('is_codex'),
+                'pid': f.get('pid'),
+            }
+            for f in data.get('frames', [])
+        ]
+        frames = [f for f in data.get('frames', []) if f.get('is_codex')]
+        if data.get('targets') == 0 and not data.get('error') and not data.get('failures'):
+            if getattr(self, 'no_hosts_since', None) is None:
+                self.no_hosts_since = time.monotonic()
+            elif time.monotonic() - self.no_hosts_since >= 3 and not getattr(self, 'resident', False):
+                self.close()
+                return
+        else:
+            self.no_hosts_since = None
+        active = (
+            [f for f in frames if f.get('hwnd') == data['foreground_hwnd']]
+            if data.get('foreground_hwnd')
+            else [f for f in frames if f.get('pid') == data.get('foreground_pid')]
+        )
+        if data.get('foreground_pid') == os.getpid():
+            active = (
+                [f for f in frames if f.get('hwnd') == self.host.get('hwnd')]
+                if self.host
+                else frames
+                if len(frames) == 1
+                else []
+            )
+        if len(active) != 1 and len(frames) == 1:
+            # 多屏或切到其他窗口时，若 Codex 未被遮挡且可见，则继续保持浮窗显示
+            candidate = frames[0]
+            hwnd = candidate.get('hwnd')
+            if hwnd and all(k in candidate for k in ('x', 'y', 'width', 'height')):
+                probe_slot = free_composer_slot(candidate.get('composer_controls'))
+                if probe_slot:
+                    pts = [((probe_slot[0] + probe_slot[2]) // 2, (probe_slot[1] + probe_slot[3]) // 2)]
+                else:
+                    pts = [(candidate['x'] + candidate['width'] // 2, candidate['y'] + max(20, candidate['height'] - 56))]
+                allowed = {int(hwnd)}
+                if getattr(self, 'native_handle', None):
+                    allowed.add(int(self.native_handle))
+                if hasattr(self.desktop_colors, 'is_uncovered') and self.desktop_colors.is_uncovered(pts, allowed):
+                    active = [candidate]
+        if len(active) != 1 or active[0].get('lightweight'):
+            self.drag_end()
+            self.app_active = False
+            self._confirm_background_target(frames, data)
+            # Routing/loading within Codex never hides the overlay. Only leaving the app does.
+            if not data.get('failures') and not data.get('error'):
+                self._ui_hide()
+            return
+        frame = active[0]
+        if 'composer_controls' in frame:
+            slot = free_composer_slot(frame['composer_controls'])
+            now = time.monotonic()
+            host_key = (frame.get('hwnd'), frame.get('x'), frame.get('y'), frame.get('width'), frame.get('height'))
+            if slot:
+                self._last_composer_slot = slot
+                self._last_composer_slot_meta = (host_key, now)
+            elif (self._last_composer_slot is not None and self._last_composer_slot_meta is not None
+                  and self._last_composer_slot_meta[0] == host_key
+                  and now - self._last_composer_slot_meta[1] <= 5.0):
+                # Chromium 流式刷新期间 UIA 偶发短暂读不到锚点，窗口未变时短时沿用上次有效位置防闪烁
+                slot = self._last_composer_slot
+            frame = dict(frame, composer_slot=slot)
+            if frame['composer_slot'] and self.view_mode == 'auto':
+                left, top, right, bottom = frame['composer_slot']
+                points = sample_points(left, top, right-left, 0, bottom-top)
+                background = background_color(self.desktop_colors.sample(points, {frame['hwnd']}))
+                if background:
+                    self.composer_background = background
+        frame = self._ui_frame(frame)
+        host_changed = bool(self.host and self.host.get('hwnd') != frame.get('hwnd'))
+        if host_changed:
+            self.drag_end()
+            self.manual = False
+            if self.follow:
+                self.confirmed_thread = None
+                self.proposed = None
+                self.loading = True
+                self.reconnecting_thread = None
+        self.host = frame
+        self.app_active = True
+        self.attached = True
+        self.refresh_composer_strip()
+        self._route_frame(frame)
+        if 'composer_slot' in frame and self.view_mode == 'auto':
+            self.manual = False
+            if self.composer_strip:
+                self.draw()
+                if not self.visible or host_changed:
+                    self._ui_show()
+            elif self.visible:
+                self._ui_hide()
+        else:
+            self.position(frame)
+            if not self.visible or host_changed:
+                self._ui_show()
+
+    def _confirm_background_target(self, frames, data):
+        # A background window may corroborate an existing read, never select another chat.
+        if not self.follow or not self.load_target or self.load_target != self.thread:
+            return
+        from_background = self.route_source == 'background-document'
+        if self.confirmed_thread and not from_background:
+            return
+        title = ''
+        if (len(frames) == 1 and data.get('targets') == 1 and not data.get('minimized')
+                and not data.get('error') and not data.get('failures')):
+            title = chat_document_title(frames[0])
+        matches = {s['id'] for s in current_title_matches(self.sessions, {title})} if title else set()
+        if matches == {self.load_target}:
+            self.confirmed_thread = self.load_target
+            self.route_source = 'background-document'
+            self.route_status = '后台窗口标题已校验'
+            if self.tail and not self.error:
+                self.loading = False
+        elif self.load_target in matches:
+            self.confirmed_thread = None
+            self.loading = True
+            self.route_source = 'background-document'
+            self.route_status = '同名对话待识别 · 右键可手动固定'
+        elif from_background:
+            self.confirmed_thread = None
+            self.loading = True
+            self.route_source = '等待窗口'
+            self.route_status = '正在识别当前对话'
+
+    def _route_frame(self, frame):
+        if not self.follow:
+            # Manual binding has no route-resolution pass, but must recover transient reads.
+            if self.error and self.load_target and time.monotonic() >= self.retry_at:
+                ident = self.load_target
+                self.load_target = None
+                self.bind(ident, manual=True)
+            elif self.tail and not self.error:
+                self.loading = False
+            return
+        view = (frame.get('hwnd'), tuple(frame['header_keys']), chat_document_title(frame)) if frame.get('header_keys') else None
+        previous_view = self.current_view
+        self.current_view = view
+        if not hasattr(self, 'views'):
+            self.views = {}
+        frame = {
+            **frame,
+            'mapped_thread': self.views.get(view),
+            'ipc_conflicts': [ident for key, ident in self.views.items() if key[0] == frame.get('hwnd') and key != view],
+        }
+        ident, reason = resolve_thread(frame, self.sessions, self.ipc)
+        self.route_status = reason
+        self.route_source = 'ipc+header' if self.ipc.get('ids') else 'visible-header'
+        if (
+            not ident
+            and not frame.get('headers')
+            and not chat_document_title(frame)
+            and self.tail
+            and visible_reply(frame.get('text', ''), self.tail.prompt) is not None
+            and not self.ipc.get('ids')
+        ):
+            ident = self.thread
+            self.route_source = 'explicit-prompt'
+        if self.reconnecting_thread:
+            if ident == self.reconnecting_thread:
+                if self.ipc['connected'] and ident in self.ipc['ids']:
+                    self.reconnecting_thread = None
+            elif ident or frame.get('headers') or chat_document_title(frame) or view != previous_view:
+                self.reconnecting_thread = None
+        if ident:
+            if view:
+                self.views[view] = ident
+            self.ever_matched = True
+            if ident != self.load_target:
+                self.loading = True
+                self.confirmed_thread = None
+                if self.proposed != ident:
+                    self.proposed = ident
+                    self.proposed_at = time.monotonic()
+                    self.proposed_samples = 1
+                else:
+                    self.proposed_samples += 1
+                if self.proposed_samples >= 2 and time.monotonic() - self.proposed_at >= 0.25:
+                    self.confirmed_thread = ident
+                    self.bind(ident)
+                    self.proposed = None
+            else:
+                self.confirmed_thread = ident
+                self.proposed = None
+                if self.tail and not self.error:
+                    self.loading = False
+                elif self.error and time.monotonic() >= self.retry_at:
+                    self.load_target = None
+                    self.bind(ident)
+        else:
+            self.loading = True
+            self.confirmed_thread = None
+
+    def poll_logs_once(self):
+        if self.closed:
+            return
+        if self.tail and not self.count_busy:
+            tail = self.tail
+            generation = self.epoch
+            self.count_busy = True
+
+            def work():
+                try:
+                    with self.read_locks.setdefault(tail.session, threading.Lock()):
+                        tail.poll()
+                    self.q.put(('polled', (generation, tail)))
+                except Exception as exc:
+                    self.q.put(('load_error', (generation, '日志读取失败 · ' + type(exc).__name__)))
+                finally:
+                    self.q.put(('poll_done', None))
+
+            threading.Thread(target=work, daemon=True).start()
+
+    def accept_tail(self, tail):
+        self.tail = tail
+        self.current_turn = tail.turn
+        self.exact = tail.last_exact
+        total = tail.totals['total_tokens'] if tail.totals else None
+        # A new local usage record for the independently confirmed chat also restores live readings.
+        if self.reconnecting_thread == self.confirmed_thread == tail.session and total is not None and total != self.total:
+            self.reconnecting_thread = None
+        self.total = total
+        self.sync_performance()
+
+    def sync_performance(self):
+        if not self.tail:
+            return
+        lock = self.read_locks.setdefault(self.tail.session, threading.Lock())
+        if not lock.acquire(blocking=False):
+            return
+        try:
+            self.performance = self.tail.performance()
+            self.recent = self.tail.recent_average()
+            if isinstance(self.tail, SessionTelemetry):
+                self.performance['timing'] = turn_metrics(self.tail)
+                self.performance['context_window'] = self.tail.window_usage
+                self.performance['context_mix'] = self.tail.context_mix.snapshot
+                self.performance['compactions'] = len(self.tail.compactions)
+                self.sync_costs(self.tail)
+                # 与计价共享已经取得的日志锁。仅在记录或轮次变动时重新核对。
+                key = (self.tail.price_epoch, self.tail.price_revision, self.tail.turn, self.tail.read_warning)
+                if self.watch_key != key:
+                    self.model_watch = self.thread, watch_turn(self.tail, self.tail.turn)
+                    self.watch_key = key
+        finally:
+            lock.release()
+        kind = self.performance['kind']
+        self.rate = self.rate_filter.update(
+            (self.thread, self.performance['turn_id'], self.epoch),
+            self.performance['tokens_per_second'],
+            kind,
+        )
+        self.status = {
+            'recorded_lower_bound': '平滑吞吐估计 · 含工具和等待',
+            'completed_turn': '完成轮次吞吐 · 正式耗时已校准',
+            'unavailable': '等待有效用量与耗时 · 未知不填零',
+        }[kind]
+
+    def sync_costs(self, tail):
+        catalog = self.price_catalog
+        if self.fetch_prices:
+            catalog.refresh(tail.price_models, tail.model)
+        state = catalog.state
+        browser = self.round_browser
+        if self.cost_scope == 'turn' and browser.request_turn != tail.turn:
+            browser.close_requests()
+        key = (tail.price_epoch, tail.price_revision, tail.turn, state, browser.request_turn,
+               (tail.rate_limits or {}).get('plan_type'))
+        if key != self.cost_key:
+            self.cost = estimate(tail, state, request_turn=browser.request_turn)
+            self.cost_key = key
+
+    def toggle_cost_detail(self, scope):
+        self.cost_scope = None if self.cost_scope == scope else scope
+        self.round_browser = RoundBrowser()
+        self.draw()
+
+    def navigate_cost_rounds(self, action):
+        action = action.removeprefix('cost-round-')
+        if self.cost and not self.loading and (self.cost_scope == 'session' or
+                                               self.cost_scope == 'turn' and action.startswith('requests-')):
+            current = self.cost.get('turn_id') if self.cost_scope == 'turn' else None
+            self.round_browser.navigate(action, self.cost.get('rounds', ()), current=current)
+            if self.round_browser.request_turn and action.startswith('requests-open-'):
+                self.sync_performance()
+            self.draw()
+
+    def refresh_official(self):
+        now = time.time()
+        if self.tail:
+            raw, at = self.tail.rate_limits, self.tail.rate_limits_at
+            if (at is not None and self.account_boundary.not_before <= at <= now+5 and quota_windows(raw)
+                    and (not self.last_quota_observation or at >= self.last_quota_observation[1])):
+                self.last_quota_observation = (raw, at)
+        raw, at = self.last_quota_observation or (None, None)
+        value = snapshot(raw, at, self.account_boundary.not_before, now, allow_last_observation=True)
+        self.windows = display_windows(value['limits'][0] if value else None)
+        self.official_at = value['observed_at'] if value else None
+        self.quota_caption = snapshot_caption(at if value else None, now)
+
+    def reset_account(self):
+        self.epoch += 1
+        self.views.clear()
+        self.tails.clear()
+        self.sessions = []
+        self.follow = True
+        self._ui_close_selector()
+        self.confirmed_thread = None
+        self.load_target = None
+        self.proposed = None
+        self.thread = None
+        self.tail = None
+        self.total = None
+        self.rate = None
+        self.performance = {}
+        self.recent = {}
+        self.exact = None
+        self.windows = []
+        self.official_at = None
+        self.last_quota_observation = None
+        self.quota_caption = '等待快照'
+        self.error = None
+        self.loading = True
+        self.last_composer_reading = None
+        self.reconnecting_thread = None
+        self.route_status = '登录状态变化 · 正在重新识别'
+        self.model_watch = self.watch_key = None
+        self.cost_key = self.cost = None
+        self.cost_scope = None
+        self.round_browser = RoundBrowser()
+        self.ipc = {'connected': False, 'ids': []}
+        self.notice = None
+        self.catalog_cache = CatalogRefresh(self.meter.home)
+        self.catalog_busy = False
+        self.start_catalog_refresh()
+
+    def accept_ipc(self, value):
+        previous = self.ipc
+        self.ipc = value
+        old_ids = set(previous['ids']) if previous['connected'] else set()
+        ids = set(value['ids']) if value['connected'] else set()
+        if self.reconnecting_thread and ids and self.reconnecting_thread not in ids:
+            self.reconnecting_thread = None
+        if not self.follow or not self.confirmed_thread:
+            return
+        lost_connection = previous['connected'] and not value['connected']
+        if lost_connection or (self.confirmed_thread in old_ids and not ids):
+            self.reconnecting_thread = self.confirmed_thread
+        elif self.reconnecting_thread and value['connected']:
+            same_header = (not previous['connected'] and not ids and self.host
+                           and resolve_thread(self.host, self.sessions, {})[0] == self.confirmed_thread)
+            if ids == {self.confirmed_thread} or same_header:
+                self.reconnecting_thread = None
+        if old_ids == ids or ids == {self.confirmed_thread}:
+            return
+        # A verified window title still identifies this chat across an IPC reconnect.
+        if (not ids or self.confirmed_thread in ids) and self.host:
+            visible, _ = resolve_thread(self.host, self.sessions, {})
+            if visible == self.confirmed_thread:
+                return
+        self.confirmed_thread = None
+        self.loading = True
+
+    def pump_queue(self):
+        # Bound routing backlog so window matching follows the newest observation.
+        frames = None
+        changed = False
+        for _ in range(100):
+            try:
+                kind, value = self.q.get_nowait()
+            except queue.Empty:
+                break
+            changed = True
+            if kind == 'catalog_event':
+                cache, kind, value = value
+                if cache is not self.catalog_cache:
+                    continue
+                if kind == 'catalog' and (self.notice or '').startswith('目录读取失败'):
+                    self.notice = None
+            if kind == 'frames':
+                frames = value
+                continue
+            if kind == 'capture_lost':
+                frames = None
+                self.on_capture_lost(value)
+                continue
+            if kind == 'sessions':
+                self.sessions = value
+                if self.thread:
+                    self.bind(self.thread)
+            elif kind == 'catalog':
+                known = {s['id']: s for s in self.sessions}
+                for row in value:
+                    known[row['id']] = row
+                self.sessions = list(known.values())
+                if self.tail:
+                    row = known.get(self.thread)
+                    if row:
+                        lock = self.read_locks.setdefault(self.thread, threading.Lock())
+                        if lock.acquire(blocking=False):
+                            try:
+                                self.tail.paths = list(dict.fromkeys([*self.tail.paths, *map(Path, row['files'])]))
+                            finally:
+                                lock.release()
+            elif kind == 'catalog_done':
+                self.catalog_busy = False
+            elif kind == 'read_notice':
+                self.notice = value
+            elif kind == 'names':
+                known = {s['id']: s for s in self.sessions}
+                for ident, name in value.items():
+                    if ident in known:
+                        known[ident]['name'] = name
+                    else:
+                        self.sessions.append(dict(id=ident, name=name, files=[]))
+            elif kind == 'ipc':
+                self.accept_ipc(value)
+            elif kind == 'loaded':
+                generation, ident, tail = value
+                if generation == self.epoch:
+                    self.tails[ident] = tail
+                    if len(self.tails) > 8:
+                        self.tails.pop(next(iter(self.tails)))
+                    self.accept_tail(tail)
+                    self.loading = self.follow and self.confirmed_thread != ident
+                    self.error = None
+            elif kind == 'polled':
+                generation, tail = value
+                if generation == self.epoch:
+                    self.accept_tail(tail)
+                    self.error = None
+                    self.loading = self.follow and self.confirmed_thread != self.thread
+            elif kind == 'load_error':
+                generation, error = value
+                if generation == self.epoch:
+                    self.error = error
+                    self.status = error
+                    self.loading = True
+                    self.retry_at = time.monotonic() + 2
+            elif kind == 'poll_done':
+                self.count_busy = False
+            elif kind == 'counts':
+                self.total, self.today = value
+            elif kind == 'error':
+                self.notice = str(value)
+            elif kind == 'official_done':
+                self.official_busy = False
+            elif kind == 'official':
+                buckets = value.get('limits') or []
+                bucket = next((b for b in buckets if b['bucket'] == 'codex'), buckets[0] if buckets else None)
+                self.windows = display_windows(bucket)
+                self.official_at = value.get('observed_at')
+                self.quota_caption = snapshot_caption(timestamp(self.official_at) if bucket else None, time.time())
+        if frames is not None:
+            self.accept_frames(frames)
+        if changed:
+            self.draw()
+
+    def composer_readout(self, snap):
+        verified = self.thread is not None and self.thread == self.load_target and (
+            not self.follow or self.confirmed_thread == self.thread)
+        reconnecting = self.thread is not None and self.thread == self.reconnecting_thread
+        if self.loading or reconnecting:
+            last = self.last_composer_reading
+            if last and last[0] == self.thread and (verified or reconnecting):
+                return (*last[1], True)
+            if last:
+                self.last_composer_reading = None
+                self.composer_dots_started = None
+            return '读取中', '', True
+
+        speed, total = snap['turn']['speed_value'], snap['session']['total_text']
+        labels = (speed + ' tok/s', '累计 ' + total)
+        if verified and (speed != '--' or total != '—'):
+            self.last_composer_reading = (self.thread, labels)
+        return (*labels, False)
+
+    def update_composer_dots(self, waiting):
+        dots = ''
+        if waiting:
+            now = time.monotonic()
+            if self.composer_dots_started is None:
+                self.composer_dots_started = now
+            step = int((now - self.composer_dots_started) / 0.32)
+            dots = ('...', '.', '..')[step % 3]
+        else:
+            self.composer_dots_started = None
+        if dots != self.composer_dots:
+            self.composer_dots = dots
+            self._ui_composer_dots()
+
+    def hud_snapshot(self):
+        snap = build_hud_snapshot(
+            thread=self.thread,
+            sessions=self.sessions,
+            follow=self.follow,
+            loading=self.loading,
+            loading_since=getattr(self, 'loading_since', None),
+            error=self.error,
+            notice=getattr(self, 'notice', None),
+            route_status=getattr(self, 'route_status', ''),
+            tail=self.tail,
+            rate=self.rate,
+            performance=self.performance,
+            total=self.total,
+            windows=self.windows,
+            quota_caption=self.quota_caption,
+            cost=self.cost if self.tail else None,
+        )
+        snap['composer'] = self.composer_readout(snap)
+        snap['watch'] = visible_watch(self)
+        return snap
+
+    def build_status_payload(self, geometry_str=''):
+        # Questions and per-request data belong in the panel, not the periodic status files.
+        cost_status = None
+        if self.cost and self.tail and not self.loading:
+            cost_status = {k: v for k, v in self.cost.items() if k not in ('turn_id', 'rounds')}
+        watch = visible_watch(self)
+        return {
+            'astra_watch': {k: watch[k] for k in ('state', 'title', 'count', 'models', 'effort', 'settings')},
+            'pid': os.getpid(),
+            'thread_id': self.thread,
+            'visible_match': self.ever_matched,
+            'status': self.status,
+            'ui_backend': getattr(self, 'ui_backend', 'tk'),
+            'view_mode': getattr(self, 'view_mode', 'auto'),
+            'hover_opens_panel': self.hover_opens_panel,
+            'panel_open': self.panel_open or self.view_mode == 'expanded',
+            'estimated_cost_usd': cost_status,
+            'composer_strip': (
+                {'x': self.composer_strip.x, 'y': self.composer_strip.y,
+                 'size': self.composer_strip.size, 'show_total': self.composer_strip.logical_width == ComposerStrip.wide}
+                if self.composer_strip else None
+            ),
+            'throughput': self.performance,
+            'exact_turn_output': self.tail.observed_output if self.tail else None,
+            'display_rate': self.rate if not self.loading else None,
+            'display_rate_smoothed': self.performance.get('kind') == 'recorded_lower_bound',
+            'recent_two_turn_average': self.recent,
+            'displayed_recent_average': None,
+            'session_snapshot': self.tail.totals if self.tail else None,
+            'snapshot_source': self.tail.snapshot_source if self.tail else None,
+            'skin': self.skin,
+            'minimal': self.minimal,
+            'speed_animation': 'pulse-hud',
+            'animation_visual_only': True,
+            'screen_text_used_for_tokens': False,
+            'network_listener': False,
+            'transparent_body': getattr(self, 'transparent_body', False),
+            'background_key': KEY,
+            'hover_controls': self.hover,
+            'background_sampling': {
+                'valid': self.sample_valid,
+                'samples': self.sample_count,
+                'screenshot_saved': False,
+                'sections': self.themes,
+            },
+            'account_generation': self.account_boundary.generation,
+            'limits_source': 'local_snapshot',
+            'borderless': True,
+            'loading': self.loading,
+            'auto_follow': self.follow,
+            'app_active': self.app_active,
+            'geometry': geometry_str,
+            'host_hwnd': self.host.get('hwnd') if self.host else None,
+            'manual_position': self.manual,
+            'host_bounds': {k: self.host.get(k) for k in ('x', 'y', 'width', 'height', 'work')} if self.host else None,
+            'position_locked': self.pin,
+            'taskbar_entry': False,
+            'native_hwnd': self.native_handle,
+            'window_scale': self.scale,
+            'effective_window_scale': self.render_scale,
+            'resizing': self.resize_state is not None,
+            'read_message': self.read_message(),
+            'read_error': self.error,
+            'read_notice': self.notice,
+            'routing_status': self.route_status,
+            'route_source': self.route_source,
+            'ipc': self.ipc,
+            'session_count': len(self.sessions),
+            'routing_history': self.history[-30:],
+            'displayed_snapshot': self.tail.totals if self.tail and not self.loading else None,
+            'displayed_output': self.tail.observed_output if self.tail and not self.loading else None,
+            'active': self.tail.active if self.tail else False,
+            'updated_at': time.time(),
+            'capture': self.capture_info,
+            'capture_diagnostic': self.capture_diagnostic,
+            'prompt_length': len(self.tail.prompt) if self.tail else 0,
+        }
+
+    def tick_update(self, geometry_str=''):
+        if self.closed:
+            return
+        if self.open_requests:
+            self.open_requests.receive(self.open_requested_thread, getattr(self, 'show_centered_panel', None))
+        if self.loading:
+            if self.loading_since is None:
+                self.loading_since = time.monotonic()
+        else:
+            self.loading_since = None
+        if self.account_boundary.poll(time.time()):
+            self.reset_account()
+        self.refresh_official()
+        self.sync_performance()
+        self.draw()
+        status = self.build_status_payload(geometry_str)
+        try:
+            self.status_writer.write(status)
+        except OSError:
+            pass
+
+    def read_message(self):
+        if self.error:
+            if self.error.endswith('FileNotFoundError'):
+                return '暂未找到对话日志，正在重试。右键可重读。'
+            if self.error.endswith('PermissionError'):
+                return '暂时无法打开日志，正在重试。右键可重读。'
+            return '日志读取失败，正在重试。右键可重读。'
+        if getattr(self, 'notice', None):
+            return self.notice
+        if self.loading:
+            if needs_chat_selection(self.route_status):
+                return self.route_status
+            since = getattr(self, 'loading_since', None)
+            if since is not None and time.monotonic() - since >= 15:
+                return '读取超时 · 右键重读或手动选对话'
+            return self.route_status or '正在读取对话日志'
+        warning = getattr(self.tail, 'read_warning', None)
+        if warning:
+            return warning
+        if self.rate is None:
+            if self.tail and self.tail.active:
+                return '等待本轮用量落盘 · 尚无速度数据'
+            return '本轮缺少有效用量或耗时'
+        return None
+
+    def retry_read(self):
+        self.notice = None
+        self.error = None
+        self.loading_since = time.monotonic()
+        ident = self.thread
+        if ident:
+            self.tails.pop(ident, None)
+            self.load_target = None
+            self.bind(ident, manual=not self.follow)
+        else:
+            self.enable_follow()
+
+    def save_preferences(self):
+        try:
+            write_preferences(
+                self.preferences_path,
+                self.skin,
+                self.minimal,
+                self.compact,
+                self.pin,
+                self.placement.current_offset(self.host),
+                self.scale,
+                view_mode=getattr(self, 'view_mode', 'auto'),
+                position_size=self.placement.reference_size(self.host),
+                hover_opens_panel=self.hover_opens_panel,
+            )
+        except OSError:
+            self.status = '外观已应用，偏好文件暂时不可写'
+
+    def set_hover_opens_panel(self, enabled):
+        self.hover_opens_panel = bool(enabled)
+        self.save_preferences()
+
+    # Both renderers persist identical settings; native controls are updated by their hooks.
+    def set_skin(self, skin):
+        if skin in SKINS:
+            self.skin = skin
+            self.apply_skin()
+            self.save_preferences()
+            self.draw()
+
+    def cycle_skin(self):
+        keys = list(SKINS)
+        self.set_skin(keys[(keys.index(self.skin) + 1) % len(keys)])
+
+    def set_view_mode(self, mode):
+        if mode not in VIEW_MODES:
+            return
+        self.view_mode = mode
+        self.minimal = mode in ('auto', 'floating')
+        self.compact = mode == 'compact'
+        self._hold_pill = False
+        self.refresh_composer_strip()
+        self._ui_view_changed()
+        self.save_preferences()
+
+    def set_scale(self, value):
+        self.drag_end()
+        self.scale = normalize_scale(value)
+        self.refresh_composer_strip()
+        self.color_sample_at = 0
+        self._ui_scale_changed()
+        self.save_preferences()
+        self.draw()
+
+    def toggle_pin(self):
+        self.drag_end()
+        self.pin = not self.pin
+        self._ui_pin_changed()
+        self.save_preferences()
+        self.draw()
+
+    def shutdown_background(self, manual=False):
+        self.exit_code = 10 if manual else 0
+        self.closed = True
+        self.capture_stop.set()
+        if getattr(self, 'monitor', None):
+            self.monitor.close()
+        process = self.capture
+        if process:
+            try:
+                process.terminate()
+            except OSError:
+                pass

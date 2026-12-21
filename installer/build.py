@@ -74,7 +74,7 @@ def freeze(work, version, test, pub):
                     '--name', 'AstraHUD', '--icon', 'astra.ico', '--version-file', 'version.txt',
                     '--hidden-import', 'tiktoken_ext.openai_public', '--add-data', 'astra.ico:.',
                     '--add-data', str(HUD/'capture-visible.ps1')+':.', '--log-level', 'WARN',
-                    '--exclude-module', 'PySide6.QtWebEngineCore', str(src/'desktop.py')], cwd=work, check=True)
+                    '--exclude-module', 'tkinter', '--exclude-module', 'PySide6.QtWebEngineCore', str(src/'desktop.py')], cwd=work, check=True)
     app = work/'dist'/'AstraHUD'
     dubias = ROOT/'dubias'
     shutil.copytree(dubias/'node_modules', app/'dubias'/'node_modules')

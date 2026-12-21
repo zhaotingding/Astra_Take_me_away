@@ -55,10 +55,10 @@ from hud_model import HUD_NAME, DETAIL_WIDTH, VIEW_MODES, cost_buttons, cost_det
 from native_window import apply_acrylic, configure_hwnd, show_hwnd_noactivate
 from pixel import GLYPHS, digit_cells
 from placement import OverlayPlacement
-from sizing import effective_scale, normalize_scale
+from sizing import compute_drag_resize, effective_scale
 from skins import SKINS, hud_theme
 from transparent import DEFAULT_BG, background_color, mix, palette, sample_points
-from widget import RuntimeEngine
+from runtime import RuntimeEngine
 import release
 
 WM_MOUSEACTIVATE = 0x0021
@@ -873,32 +873,15 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             self._set_hover(False)
 
     # --- Preference actions ---
-    def set_skin(self, skin):
-        if skin not in SKINS:
-            return
-        self.skin = skin
+    def apply_skin(self):
         self._apply_skin_palette()
-        self.save_preferences()
         self._refresh_acrylic()
-        self._show_toast(f'主题：{SKINS[skin]}')
-        self.draw()
+        self._show_toast(f'主题：{SKINS[self.skin]}')
 
-    def cycle_skin(self):
-        keys = list(SKINS)
-        self.set_skin(keys[(keys.index(self.skin) + 1) % len(keys)])
-
-    def set_view_mode(self, mode):
-        if mode not in VIEW_MODES:
-            return
-        self.view_mode = mode
-        self.minimal = mode in ('auto', 'floating')
-        self.compact = mode == 'compact'
-        self._hold_pill = False
-        self.refresh_composer_strip()
+    def _ui_view_changed(self):
         self.panel_open = self.minimal and self.hover and self.hover_opens_panel
-        self.save_preferences()
         self._morph_to_state(self._target_display_state())
-        self._show_toast(f'视图：{VIEW_MODES[mode].split("（")[0]}')
+        self._show_toast(f'视图：{VIEW_MODES[self.view_mode].split("（")[0]}')
 
     def cycle_view_mode(self):
         self.set_view_mode(cycle_view_mode(self.view_mode))
@@ -909,23 +892,13 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         else:
             self.set_view_mode('expanded')
 
-    def set_scale(self, value):
-        self.drag_end()
-        self.scale = normalize_scale(value)
-        self.refresh_composer_strip()
-        self.color_sample_at = 0
-        self.save_preferences()
+    def _ui_scale_changed(self):
         self._sync_size_immediate()
         self._refresh_acrylic()
         self._show_toast(f'缩放：{self.scale:.0%}')
-        self.draw()
 
-    def toggle_pin(self):
-        self.drag_end()
-        self.pin = not self.pin
-        self.save_preferences()
+    def _ui_pin_changed(self):
         self._show_toast('位置已锁定' if self.pin else '位置已解锁（可拖动）')
-        self.draw()
 
     def choose(self):
         if self.selector:
@@ -1057,10 +1030,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         if self.resize_state:
             state = self.resize_state
             bw, bh = state['base']
-            px, py = state['pointer']
-            sign = -1 if state['corner'] == 'nw' else 1
-            delta = sign * ((gp.x() - px) * bw + (gp.y() - py) * bh) / (bw * bw + bh * bh)
-            self.scale = normalize_scale(state['scale'] + delta)
+            self.scale = compute_drag_resize(state, gp.x(), gp.y())
             self.render_scale = effective_scale(self.scale, bw, bh, self.host)
             nw, nh = round(bw * self.render_scale), round(bh * self.render_scale)
             self.width, self.height = nw, nh
