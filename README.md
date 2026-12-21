@@ -2,11 +2,13 @@
 
 [简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-**Windows x64** · Codex Desktop · v1.1.4
+**Windows x64** · Codex Desktop · v1.1.5
 
 ## 简体中文
 
 在 Codex 对话旁查看生成速度、上下文占用和剩余额度。展开浮窗，可以追踪一轮对话的时间花在哪里、哪些内容占用了上下文，以及用量日志里的模型是否与当时的设置一致。
+
+**v1.1.5** 新装默认常驻完整面板，跟随 Windows 应用主题。放大读数，修正蓝色倒计时圆环，抽检历史新增「较为可信」与「相当可信」两级。先开浮窗再首次登录也会应用抽检默认值。
 
 **v1.1.4** 右键选择「关于本插件」可直达仓库主页。「刷新额度快照」会重读最近的本地日志，Plus 的 5 小时与 7 天额度分别更新。系统限制符号链接时，抽检自动沿用原登录目录，全局 `AGENTS.md` 可能随请求发送，详情中会标明。
 
@@ -25,7 +27,7 @@
 2. 运行安装包，选择安装位置。安装版已包含所需的 Python 和 Node.js 运行环境。
 3. 进入 Codex 桌面版的对话。新装默认常驻完整面板，跟随 Windows 应用主题切换白底或黑底。点击顶部版本号可以检查更新。
 
-**自动抽检会消耗额度。** 首次启动时，已登录且没有保存过设置的用户默认抽检每个新对话的首轮，后续每轮独立抽检概率为 20%。每次命中并发请求 3 次。只有题目明确被拒时，才为该组换语言补测 1 次，每批最多 6 次请求。升级保留开关和概率。只需本地监测时，在「模型指纹 → 自动抽检」点「全部关闭」。抽检按该轮记录的推理档位独立请求 Astra 6.3，不携带聊天正文，结果无法证明原回答使用的模型或算力。
+**自动抽检会消耗额度。** 首次登录且没有保存过抽检设置时，默认抽检每个新对话的首轮，后续每轮独立抽检概率为 20%。每次命中并发请求 3 次。只有题目明确被拒时，才为该组换语言补测 1 次，每批最多 6 次请求。升级保留开关和概率。只需本地监测时，在「模型指纹 → 自动抽检」点「全部关闭」。抽检按该轮记录的推理档位独立请求 Astra 6.3，不携带聊天正文，结果无法证明原回答使用的模型或算力。
 
 **[AntTrail · 蚁径](https://github.com/zhaotingding/anttrail)**　第一次跑通测试，Agent 把步骤写成 Skill。换个对话或客户端，再说一句「跑测试」，下一位 Agent 就能按需自动加载这份经验。点击浮窗费用标题右侧的 AntTrail 查看介绍和项目链接。
 
@@ -34,6 +36,8 @@
 ## English
 
 Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it beside a conversation to see where time went, what fills the context window, and whether local usage records match the model settings for each turn.
+
+**v1.1.5** The full panel now stays open by default and follows the Windows app theme on new installations. This release enlarges text, corrects the countdown ring and adds two confidence levels to probe history. Default probes also work when you sign in for the first time after opening the HUD.
 
 **v1.1.4** Right-click the HUD and choose 关于本插件 to open the repository. Refreshing quota now rereads recent local logs and updates the Plus 5-hour and weekly windows independently. If symbolic links are restricted, probes automatically use the original login directory. History details indicate when global `AGENTS.md` instructions may be included.
 
@@ -52,7 +56,7 @@ Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it
 2. Run the installer and choose a folder. Python and Node.js are bundled.
 3. Open a conversation in Codex Desktop. On a new installation, the full panel stays open and follows the Windows app theme with a white or black background. Click the version number to check for updates.
 
-**Automatic probes consume quota.** On first launch, signed-in users with no saved settings get one probe on the first turn of each new chat and a 20% chance on each later turn. Each batch starts three requests concurrently. Only a prompt rejection triggers one replacement in another language for that sample, up to six requests per batch. Existing switches and probabilities are preserved. For local monitoring only, choose 模型指纹 → 自动抽检 → 全部关闭 (disable all). Each probe requests Astra 6.3 at the logged reasoning effort without sending chat text. It cannot establish which model or compute budget served the original response.
+**Automatic probes consume quota.** On first sign-in, users without saved probe settings get one probe on the first turn of each new chat and a 20% chance on each later turn. Each batch starts three requests concurrently. Only a prompt rejection triggers one replacement in another language for that sample, up to six requests per batch. Existing switches and probabilities are preserved. For local monitoring only, choose 模型指纹 → 自动抽检 → 全部关闭 (disable all). Each probe requests Astra 6.3 at the logged reasoning effort without sending chat text. It cannot establish which model or compute budget served the original response.
 
 **[AntTrail](https://github.com/zhaotingding/anttrail)** lets an agent save a working setup as a project skill. An agent in a new chat or another client can load the steps when needed, cite the source, and update them as the project changes. Click AntTrail beside the cost heading for details and a link to the project.
 
