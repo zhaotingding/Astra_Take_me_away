@@ -81,13 +81,29 @@ class AutoProbeTests(unittest.TestCase):
         self.assertEqual(restored.source.scan(), [])
         self.detect.assert_not_called()
 
-    def test_random_ten_percent_once_per_turn_even_after_a_miss(self):
+    def test_default_percent_once_per_turn_even_after_a_miss(self):
         self.auto.configure(False, True)
-        events = [Turn('thread', str(i), time.time()+1, i == 0) for i in range(10)]
-        with patch('auto_probe.secrets.randbelow', side_effect=range(10)) as draw:
+        events = [Turn('thread', str(i), time.time()+1, i == 0) for i in range(100)]
+        with patch('auto_probe.secrets.randbelow', side_effect=range(100)) as draw:
             self.auto.consider(events + events)
-        self.assertEqual([call.args for call in draw.call_args_list], [(10,)] * 10)
-        self.assertEqual([p.source.turn for p in self.auto.queue], ['0'])
+        self.assertEqual([call.args for call in draw.call_args_list], [(100,)] * 100)
+        self.assertEqual([p.source.turn for p in self.auto.queue], list(map(str, range(20))))
+
+    def test_custom_probability_persists_and_legacy_switches_survive(self):
+        for percent in (1, 37, 100):
+            self.auto.configure(True, True, percent)
+            restored = AutoProbe(self.home, self.home)
+            self.addCleanup(restored.close)
+            self.assertEqual(restored.mode, f'首轮 + {percent}%')
+            with patch('auto_probe.secrets.randbelow', side_effect=range(100)):
+                restored.consider([Turn('t', str(i), time.time()+1, False) for i in range(100)])
+            self.assertEqual(len(restored.queue), percent)
+        old = json.loads(self.auto.path.read_text())
+        del old['percent']
+        self.auto.path.write_text(json.dumps(old))
+        restored = AutoProbe(self.home, self.home)
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.mode, '首轮 + 20%')
 
     def test_new_only_and_mixed_never_double_charge(self):
         self.auto.configure(True, False)
@@ -97,8 +113,8 @@ class AutoProbeTests(unittest.TestCase):
         self.auto.configure(True, True)
         with patch('auto_probe.secrets.randbelow', return_value=0) as draw:
             self.auto.consider([Turn('b', '3', at, True), Turn('b', '4', at, False)])
-        draw.assert_called_once_with(10)
-        self.assertEqual([p.reason for p in self.auto.queue], ['新对话', '新对话', '随机 10%'])
+        draw.assert_called_once_with(100)
+        self.assertEqual([p.reason for p in self.auto.queue], ['新对话', '新对话', '随机 20%'])
         self.auto.configure(False, True)
         self.assertEqual([p.source.turn for p in self.auto.queue], ['4'])
         self.auto.configure(False, False)

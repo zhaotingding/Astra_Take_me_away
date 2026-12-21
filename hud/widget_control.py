@@ -23,6 +23,7 @@ class WidgetRequests:
     def __init__(self, home):
         self.name = instance_name(home)
         self.folder = runtime_dir() / 'requests' / self.name
+        self.actions = {}
 
     def running(self):
         kernel = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -64,7 +65,9 @@ class WidgetRequests:
                     request.unlink(missing_ok=True)
                     continue
                 ident = request.read_text(encoding='ascii')
-                if ident == SHOW_PANEL and show_panel:
+                if ident in self.actions:
+                    self.actions[ident]()
+                elif ident == SHOW_PANEL and show_panel:
                     show_panel()
                 elif UUID.fullmatch(ident):
                     select(ident)

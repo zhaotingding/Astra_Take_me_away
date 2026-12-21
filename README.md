@@ -1,8 +1,14 @@
-# Codex 用量浮窗 · Astra 增强版
+# Astra Take Me Away · v1.0.0
 
 在原有 Windows Token 测速浮窗内保留「模型指纹」入口。逐轮核对、取样题、Dubias 抽测和手动计分共用同一个浮窗进程。界面操作见[使用说明](使用说明.md)。
 
-当前分支的 `0.20.0+astra.11` 按占用量为上下文前 3 类分色，悬停可查看各段的 Token 数和占比。工作树和正在运行的安装副本分开。编辑、测试和切换 Git 分支不会改变当前浮窗。仓库没有自动接收作者更新的流程。
+Windows x64 桌面版集成实时速度曲线、上下文构成、额度倒计时和美元估算。抽检默认关闭，启用随机抽检后默认每轮 20%，可设置 1%–100%。每次命中会单独发起一次付费或占用套餐额度的模型请求。独立抽检结果无法证明原对话实际使用的模型或算力。
+
+## 安装和更新
+
+在本仓库的 Releases 中下载 `Astra_Take_me_away-1.0.0-windows-x64.exe`。安装后从桌面打开基础设置，选择主题。打开 Codex 桌面版并进入对话即可使用浮窗。数值抽检依赖本机的 Codex 桌面 CLI 和登录状态。无需另装 Python 和 Node.js。
+
+点击浮窗顶部版本号即可检查更新。启动时和每 12 小时只向 GitHub 获取稳定版清单，发现新版显示蓝点。用户点「更新并重启」后才下载该版本并验证安装包。个人设置和对话记录不会随更新检查发送。如何构建、验证和发布后续版本见[维护者发布说明](installer/RELEASE.md)。
 
 ## 从哪里开始
 
@@ -13,7 +19,7 @@
 | 上下文分类与本地分词 | [context_mix.py](hud/context_mix.py) |
 | 浮窗入口和独立详情 | [hud_qt.py](hud/hud_qt.py)、[astra_panel.py](hud/astra_panel.py)、[open_fingerprint.pyw](hud/open_fingerprint.pyw) |
 | 档位核对和改路提示 | [astra_watch.py](hud/astra_watch.py) |
-| 新对话和每轮 10% 抽检 | [auto_probe.py](hud/auto_probe.py) |
+| 新对话和自定义概率抽检 | [auto_probe.py](hud/auto_probe.py) |
 | 数字取样和本地计分 | [dubias_local.py](hud/dubias_local.py)、[Codex 适配补丁](dubias/lmfpd-codex.patch) |
 | 原插件源码及测试 | [hud](hud/)、[hud/tests](hud/tests/) |
 | 已安装版本的切换脚本 | [installer/windows](installer/windows/) |
@@ -50,6 +56,6 @@ conda run --no-capture-output -n codex-usage-astra python hud/widget.py --backen
 
 ## 安装边界
 
-线上浮窗沿用现有用量插件的启动器，程序在 `%LOCALAPPDATA%\CodexUsagePixelMeter\astra-watch`，个人状态在上一级的 `data` 中。切换脚本仅适用于已部署的目录布局，依赖本机生成的 `original-hud.json`，不要从源码树直接运行。原插件的清单和 [README](hud/README.md) 保留其发布版本。原始自动启停命令会改动用户启动配置。
+独立安装版以当前用户身份安装，程序默认在 `%LOCALAPPDATA%\Programs\Astra_Take_me_away`，新用户资料在 `%LOCALAPPDATA%\Astra_Take_me_away\data`。升级及卸载保留资料。检测到原有 `CodexUsagePixelMeter\astra-watch` 增强版时，沿用其 `data` 并暂停原启动器。旧切换脚本仅用于原有增强版，勿在运行安装版时同时启用旧浮窗。开发仓库、原插件和独立安装版分别管理。
 
 仓库不含账号、对话、抽测结果、个人配置、Node 可执行文件和 `node_modules`。原组件许可见 [Codex Usage Meter](hud/LICENSE) 与 [lmfpd](dubias/LICENSE.lmfpd)。

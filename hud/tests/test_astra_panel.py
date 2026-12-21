@@ -132,13 +132,40 @@ class PanelTests(unittest.TestCase):
             QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
             self.assertEqual(panel.stack.currentIndex(), 2)
             self.assertEqual(win.auto_probe.mode, '关闭')
-            for toggle, mode in zip(panel.toggles, ('新对话', '首轮 + 10%')):
+            for toggle, mode in zip(panel.toggles, ('新对话', '首轮 + 20%')):
                 QTest.mouseClick(toggle, Qt.LeftButton)
                 self.assertEqual(win.auto_probe.mode, mode)
             QTest.mouseClick(panel.toggles[0], Qt.LeftButton)
-            self.assertEqual(win.auto_probe.mode, '随机 10%')
+            self.assertEqual(win.auto_probe.mode, '随机 20%')
+            panel.rate.selectAll()
+            QTest.keyClicks(panel.rate, '37')
+            QTest.keyClick(panel.rate, Qt.Key_Return)
+            self.assertEqual(win.auto_probe.mode, '随机 37%')
             QTest.mouseClick(panel.all_off, Qt.LeftButton)
             self.assertFalse(any(btn.isChecked() for btn in panel.toggles))
             self.assertFalse(win.auto_probe.new or win.auto_probe.random)
             auto.assert_not_called()
             manual.assert_not_called()
+
+    def test_dubias_shows_same_history_and_keeps_manual_result_separate(self):
+        from auto_probe import Probe, Turn
+        self.click_region('model-probe')
+        panel = self.win._watch_dialog
+        self.win.auto_probe.history.append(Probe(Turn('thread', 'id', 1, False), '随机 37%', 'test-model'))
+        panel.refresh()
+        self.assertTrue(panel.probe_records.isVisible())
+        self.assertEqual(panel.probe_records.topLevelItem(0).text(3), 'test-model')
+        QTest.mouseClick(panel.clear_btn, Qt.LeftButton)
+        self.assertEqual(panel.probe_records.topLevelItemCount(), 1)
+        QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
+        self.assertEqual(panel.auto_table.topLevelItem(0).text(2), '随机 37%')
+        self.win.auto_probe.history.clear()
+        QTest.mouseClick(panel.probe_tab, Qt.LeftButton)
+        self.assertFalse(panel.probe_records.isVisible())
+
+    def test_version_opens_settings(self):
+        self.click_region('version')
+        dialog = self.win.settings_dialog
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(dialog.theme.currentData(), self.win.skin)
+        self.assertFalse(dialog.timer.isActive())

@@ -4,7 +4,7 @@
 
 ## 项目 Skill 索引
 
-- 做一体化浮窗二次开发、恢复 Dubias 依赖、核对运行版或处理作者更新时，读 [astra-hud-maintenance](.agents/skills/astra-hud-maintenance/SKILL.md)。
+- 做一体化浮窗二次开发、恢复 Dubias 依赖、核对运行版、构建安装包、发布升级或处理作者更新时，读 [astra-hud-maintenance](.agents/skills/astra-hud-maintenance/SKILL.md)。
 
 ## 项目验证与协作信息
 

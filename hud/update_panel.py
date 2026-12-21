@@ -1,0 +1,152 @@
+"""Modeless desktop settings and background update checks."""
+from http.client import HTTPException
+import subprocess
+from threading import Thread
+from urllib.error import HTTPError
+
+from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel,
+                               QProgressBar, QPushButton, QVBoxLayout)
+import release
+from skins import SKINS
+import updates
+
+
+def busy(hud):
+    return bool(hud.auto_probe.running or hud.auto_probe.queue or
+                (hud._watch_dialog and hud._watch_dialog.task))
+
+
+class Settings(QDialog):
+    result = Signal(object, str)
+    progress = Signal(int)
+
+    def __init__(self, hud):
+        super().__init__(hud, Qt.Dialog | Qt.WindowStaysOnTopHint)
+        self.hud = hud
+        self.working = False
+        self.setWindowTitle('Astra Take Me Away · 设置与更新')
+        self.setMinimumWidth(390)
+        self.setStyleSheet("""
+            QDialog {background:#141922}
+            QLabel, QPushButton, QComboBox, QAbstractItemView {color:#eef5fc;font:13px 'Microsoft YaHei UI'}
+            QLabel#name {font:bold 17px 'Segoe UI'; color:#6cd6ff}
+            QLabel#hint {color:#9daec2;font-size:12px}
+            QPushButton, QComboBox, QAbstractItemView {background:#232e3f;border:1px solid #39465a;
+                border-radius:6px;padding:7px 12px}
+            QPushButton:hover, QComboBox:hover {border-color:#54caf8}
+            QPushButton#install {background:#55cefa;color:#101824;font-weight:bold}
+            QPushButton:disabled {color:#8899a8}
+            QProgressBar {border:0;background:#2b3648;border-radius:3px}
+            QProgressBar::chunk {background:#53cbfd;border-radius:3px}
+        """)
+        body = QVBoxLayout(self)
+        body.setContentsMargins(22, 20, 22, 20)
+        body.setSpacing(13)
+        title = QLabel(f'Astra Take Me Away    v{release.VERSION}')
+        title.setObjectName('name')
+        body.addWidget(title)
+        row = QHBoxLayout()
+        row.addWidget(QLabel('浮窗主题'))
+        row.addStretch()
+        self.theme = QComboBox()
+        for key, label in SKINS.items():
+            self.theme.addItem(label, key)
+        self.theme.activated.connect(lambda index: hud.set_skin(self.theme.itemData(index)))
+        row.addWidget(self.theme)
+        body.addLayout(row)
+        channel = QLabel('隔离测试频道' if release.TEST else f'GitHub  ·  {release.REPOSITORY}')
+        channel.setObjectName('hint')
+        body.addWidget(channel)
+        self.status = QLabel('启动时及每 12 小时检查一次稳定版' if getattr(hud, 'resident', False)
+                             else '开发预览 · 自动安装仅适用于 Windows 安装版')
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.PlainText)
+        body.addWidget(self.status)
+        self.bar = QProgressBar()
+        self.bar.setFixedHeight(6)
+        self.bar.setTextVisible(False)
+        self.bar.hide()
+        self.progress.connect(self.bar.setValue)
+        body.addWidget(self.bar)
+        actions = QHBoxLayout()
+        self.refresh = QPushButton('检查更新')
+        self.refresh.clicked.connect(self.check)
+        actions.addWidget(self.refresh)
+        self.install = QPushButton('更新并重启')
+        self.install.setObjectName('install')
+        self.install.clicked.connect(self.upgrade)
+        self.install.hide()
+        actions.addWidget(self.install)
+        body.addLayout(actions)
+        self.result.connect(self.finish)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.check)
+        if getattr(hud, 'resident', False):
+            self.timer.start(12 * 3600 * 1000)
+            QTimer.singleShot(1800, self, self.check)
+
+    def present(self):
+        self.theme.setCurrentIndex(self.theme.findData(self.hud.skin))
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def check(self):
+        self.run(None)
+
+    def upgrade(self):
+        if busy(self.hud):
+            self.status.setText('正在抽测或计分，请完成后再更新。')
+        elif self.hud.update_available and getattr(self.hud, 'resident', False):
+            self.run(self.hud.update_available)
+
+    def run(self, item):
+        if self.working:
+            return
+        self.working = True
+        self.refresh.setEnabled(False)
+        self.install.hide()
+        self.bar.setValue(0)
+        self.bar.setVisible(bool(item))
+        self.status.setText(f"正在下载 v{item['version']}…" if item else '正在检查稳定版…')
+
+        def work():
+            try:
+                value = updates.download(item, self.progress.emit) if item else updates.check()
+                self.result.emit(value, '')
+            except (OSError, HTTPException, ValueError) as exc:
+                reason = str(exc) if isinstance(exc, (ValueError, HTTPError)) else '网络或文件不可用，请稍后重试'
+                self.result.emit(None, ('下载失败 · ' if item else '检查失败 · ') + reason)
+
+        Thread(target=work, daemon=True).start()
+
+    def finish(self, value, error):
+        self.bar.hide()
+        if error:
+            self.status.setText(error)
+        elif isinstance(value, dict) or value is None:
+            self.hud.update_available = value
+            self.hud.update()
+            self.status.setText(f"发现新版 v{value['version']} · 签名已验证" if value else '已是最新稳定版')
+        elif busy(self.hud):
+            self.status.setText('抽测尚未结束，已暂停更新。完成后请重试。')
+        else:
+            try:
+                self.installer = subprocess.Popen([str(value), '/S', '/UPDATE'])
+                self.status.setText('校验通过，正在安装并重启…')
+                self.monitor_install()
+                return
+            except OSError:
+                self.status.setText('无法启动安装包，请检查 Windows 权限后重试。')
+        self.working = False
+        self.refresh.setEnabled(True)
+        self.install.setVisible(bool(self.hud.update_available and getattr(self.hud, 'resident', False)))
+        self.adjustSize()
+
+    def monitor_install(self):
+        # NSIS asks this instance to close only after staging the replacement.
+        if self.installer.poll() is None:
+            QTimer.singleShot(500, self, self.monitor_install)
+        else:
+            self.finish(None, '安装未完成，请检查磁盘空间、抽测和安装目录后重试。')

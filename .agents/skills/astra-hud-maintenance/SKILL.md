@@ -1,6 +1,6 @@
 ---
 name: astra-hud-maintenance
-description: 在本仓库维护 Token 测速与模型指纹浮窗、恢复检测依赖、核对部署差异或按用户要求合入作者更新时使用。
+description: 在本仓库维护 Token 测速与模型指纹浮窗、恢复检测依赖、核对部署差异、构建与发布升级或按用户要求合入作者更新时使用。
 ---
 
 # 一体化浮窗维护
@@ -14,7 +14,13 @@ description: 在本仓库维护 Token 测速与模型指纹浮窗、恢复检测
 - `baseline/marketplace-0.20.0` 是本机插件市场包的源码快照，`baseline/installed-0.20.0` 是当时安装缓存的源码快照。二者同版本，但有六个运行文件和两个测试文件不同。都不代表已核实的作者远程提交。
 - 初始增强版 `0.20.0+astra.4` 沿用缓存版的改动。用 `git diff baseline/installed-0.20.0...HEAD -- hud` 识别增强侧变化。合入作者版本前单独核对市场包与安装缓存之间的差异，特别留意窗口可见性、定位、目录匹配和对应测试。
 - 获得指定版本时先核实来源和共同基线。在独立分支导入干净的作者源码，在任务分支比较三方差异。不要直接复制作者目录覆盖工作树。找不到共同版本时先核实，不能用版本号相同推断文件相同。遵守[项目协作约定](../../../AGENTS.md)，不自动更新正在运行的副本。
-- 运行版在当前用户的 `%LOCALAPPDATA%\CodexUsagePixelMeter\astra-watch`。用上一级的 `config.json`、`supervisor-state.json` 和实际窗口核对正在运行的版本。普通 Git 切换不会改变部署。原作者重新注册启动器可能接管配置，切换脚本会拒绝覆盖陌生版本。
+- 旧脚本版在 `%LOCALAPPDATA%\CodexUsagePixelMeter\astra-watch`。独立安装版通过 `stop.request` 暂停这套启动器并沿用原资料。旧的 supervisor-state.json 会停在旧版，不代表它还在运行。核对新版本时检查已安装应用、`%LOCALAPPDATA%\Astra_Take_me_away\instance.json`、进程路径和实际资料目录的 widget-status.json。普通 Git 切换不会改变部署。
+
+## 独立发布与更新
+
+用户指定 GitHub 名称 `Astra_Take_me_away`。独立安装版的更新频道与合入原作者代码分开。按[发布手册](../../../installer/RELEASE.md)维护版本、签名及附件，禁止把签名私钥或隔离测试版混进发布。2026-12-21 本机 v1.0.0 实测升级保留主题和资料路径，自动抽检原有两个开关沿用，旧版未存概率时按 20% 生效。新装默认关闭。自动抽检和 Dubias 共用本次运行的记录，手动计分独立。
+
+同日使用独立回环频道和两套真实安装包验证 0.9.9 → 1.0.0，含错误签名、下载 503、摘要不符、重启读回、卸载保留设置。该结果不覆盖公开 GitHub 下载。Windows 打包宿主可能重定向 LocalAppData，实例通信和 Meter 需按同一个 resolve 后的 home 创建互斥量。
 
 ## 开发验证
 

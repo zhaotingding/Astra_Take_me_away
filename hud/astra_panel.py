@@ -6,12 +6,13 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
     QLabel, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget,
-    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from astra_watch import clock_text, effort_text, new_question, visible_watch, watch_turn
 from dubias_local import Detection, pasted_samples
 from round_history import speed_name
+from auto_probe import DEFAULT_PERCENT
 
 
 def label(text='', name='note', wrap=False):
@@ -407,7 +408,7 @@ class ModelPanel(QDialog):
         self.toggles = []
         for i, (title, desc) in enumerate((
                 ('新对话抽检', '每个新对话的首轮抽检一次。'),
-                ('随机抽检 · 10%', '每轮独立抽签，工具调用和重试不另算。'))):
+                ('随机抽检', '每轮独立抽签，工具调用和重试不另算。'))):
             toggle = button('已关闭', self.save_auto, 'toggle')
             toggle.setCheckable(True)
             toggle.setAccessibleName(title)
@@ -417,19 +418,30 @@ class ModelPanel(QDialog):
             grid.addWidget(label(title, 'section'), i*2, 0)
             grid.addWidget(label(desc, 'sub', True), i*2+1, 0)
             grid.addWidget(toggle, i*2, 1, 2, 1)
+        self.rate = QSpinBox()
+        self.rate.setRange(1, 100)
+        self.rate.setSuffix('%')
+        self.rate.setFixedSize(64, 32)
+        self.rate.setButtonSymbols(QSpinBox.NoButtons)
+        self.rate.setAlignment(Qt.AlignCenter)
+        self.rate.setAccessibleName('随机抽检概率')
+        self.rate.setKeyboardTracking(False)
+        self.rate.setValue(self.host.auto_probe.percent)
+        self.rate.valueChanged.connect(self.save_auto)
+        minus = button('−', self.rate.stepDown)
+        plus = button('+', self.rate.stepUp)
+        for control in (minus, plus):
+            control.setFixedSize(32, 32)
+            control.setDisabled(self.host._demo_mode)
+        grid.addLayout(horizontal(label(f'每轮概率  ·  默认 {DEFAULT_PERCENT}%', 'note'), None,
+                                  minus, self.rate, plus), 4, 0, 1, 2)
         line.addWidget(card)
         self.auto_hint = label('', 'note', True)
         line.addWidget(self.auto_hint)
         self.stop_auto = button('停止本次', self.cancel_auto)
         self.stop_auto.setToolTip('停止当前抽检，保留开关。已发请求仍可能消耗额度。')
         line.addLayout(horizontal(label('自动抽检记录', 'section'), None, self.stop_auto))
-        self.auto_table = QTreeWidget()
-        self.auto_table.setRootIsDecorated(False)
-        self.auto_table.setHeaderLabels(['触发时间', '对话', '触发方式', '单样本首选 / 状态'])
-        self.auto_table.setColumnWidth(0, 78)
-        self.auto_table.setColumnWidth(1, 116)
-        self.auto_table.setColumnWidth(2, 85)
-        self.auto_table.setMinimumHeight(112)
+        self.auto_table = self.record_table()
         line.addWidget(self.auto_table, 1)
         self.auto_status = label('', 'sub', True)
         line.addWidget(self.auto_status)
@@ -438,11 +450,21 @@ class ModelPanel(QDialog):
         self.last_rows = None
         return box
 
+    @staticmethod
+    def record_table():
+        table = QTreeWidget()
+        table.setRootIsDecorated(False)
+        table.setHeaderLabels(['触发时间', '对话', '触发方式', '单样本首选 / 状态'])
+        for index, width in enumerate((78, 112, 92)):
+            table.setColumnWidth(index, width)
+        table.setMinimumHeight(108)
+        return table
+
     def save_auto(self):
         self.set_auto(*(t.isChecked() for t in self.toggles))
 
     def set_auto(self, new, random):
-        self.host.auto_probe.configure(new, random)
+        self.host.auto_probe.configure(new, random, self.rate.value())
         self.refresh_auto()
         self.host.draw()
 
@@ -454,34 +476,42 @@ class ModelPanel(QDialog):
         auto = self.host.auto_probe
         enabled = auto.new or auto.random
         self.auto_tab.setText('自动抽检 · ' + ('开' if enabled else '关'))
-        if self.stack.currentIndex() != 2:
+        if self.stack.currentIndex() == 0:
             return
+        if self.rate.value() != auto.percent:
+            self.rate.blockSignals(True)
+            self.rate.setValue(auto.percent)
+            self.rate.blockSignals(False)
+        self.rate.setDisabled(self.host._demo_mode)
         self.auto_mode.setText('当前模式  ·  ' + auto.mode)
         self.all_off.setEnabled(enabled)
         for toggle, checked in zip(self.toggles, (auto.new, auto.random)):
             toggle.setChecked(checked)
             toggle.setText('✓ 已开启' if checked else '点击开启')
             toggle.setDisabled(self.host._demo_mode)
-        hint = '两项可同时开启。首轮只抽一次，后续每轮有 10% 的概率抽检。'
+        hint = f'两项可同时开启。首轮只抽一次，后续每轮有 {auto.percent}% 的概率抽检。'
         if auto.random and not auto.new:
-            hint = '包括新对话首轮，每轮命中概率均为 10%。每轮最多一次。'
+            hint = f'包括新对话首轮，每轮命中概率均为 {auto.percent}%。每轮最多一次。'
         elif auto.new and not auto.random:
             hint = '只抽新对话首轮。重开旧对话、切换窗口不会触发。'
         self.auto_hint.setText('演示模式不启动自动抽检。' if self.host._demo_mode else auto.error or hint)
         self.stop_auto.setEnabled(bool(auto.running))
-        items = ([auto.running] if auto.running else []) + list(auto.history)
+        items = list(reversed(auto.queue)) + ([auto.running] if auto.running else []) + list(auto.history)
         names = {s['id']: s.get('name') for s in self.host.sessions} if items else {}
         rows = [(r.source.at, names.get(r.source.thread) or r.source.thread[-8:],
                  r.reason, r.status, r.detail) for r in items]
         self.auto_status.setText(f'本次运行最近 {len(auto.history)} 条  ·  {len(auto.queue)} 条等待中'
                                  if items or auto.queue else '暂无记录。开启后从下一轮开始，不补抽历史。')
+        self.probe_status.setText(f'本次运行 · {len(auto.history)} 条已结束 · {len(auto.queue)} 条排队' if items else '本次运行暂无记录')
+        self.probe_records.setVisible(bool(items))
         if self.last_rows != rows:
-            self.auto_table.clear()
-            for at, name, reason, status, detail in rows:
-                item = QTreeWidgetItem([clock_text(at), name, reason, status])
-                item.setToolTip(1, name)
-                item.setToolTip(3, detail)
-                self.auto_table.addTopLevelItem(item)
+            for table in (self.auto_table, self.probe_records):
+                table.clear()
+                for at, name, reason, status, detail in rows:
+                    item = QTreeWidgetItem([clock_text(at), name, reason, status])
+                    item.setToolTip(1, name)
+                    item.setToolTip(3, detail)
+                    table.addTopLevelItem(item)
             self.last_rows = rows
 
     def probe_page(self):
@@ -514,7 +544,7 @@ class ModelPanel(QDialog):
         self.clear_btn = button('清空', self.clear_samples)
         line.addLayout(horizontal(self.score_btn, self.clear_btn, None, label('三组才显示置信度', 'sub')))
         self.result_title = label('尚未检测', 'section')
-        self.result_msg = label('手动抽测和本地计分的结果显示在这里。自动抽检有单独的记录。', 'note', True)
+        self.result_msg = label('手动抽测和本地计分的结果显示在这里。', 'note', True)
         line.addWidget(self.result_title)
         line.addWidget(self.result_msg)
         self.bars = []
@@ -531,8 +561,12 @@ class ModelPanel(QDialog):
             line.addLayout(horizontal(model, progress, value))
             self.bars.append((model, progress, value))
         self.empty_bars()
-        line.addStretch()
         line.addWidget(label('置信度只在库内候选之间分配，无法据此核实 Max、推理预算或模型权重。', 'sub', True))
+        self.probe_status = label('', 'sub')
+        line.addLayout(horizontal(label('自动抽检记录', 'section'), None, self.probe_status))
+        self.probe_records = self.record_table()
+        line.addWidget(self.probe_records, 1)
+        line.setAlignment(Qt.AlignTop)
         return box
 
     def apply_theme(self):
@@ -559,7 +593,7 @@ class ModelPanel(QDialog):
             QLabel#field {{font-weight:500;}}
             QFrame#card {{background:{tile}; border-radius:9px;}}
             QFrame#rule {{background:{edge};}}
-            QTreeWidget,QPlainTextEdit,QComboBox,QPushButton {{
+            QTreeWidget,QPlainTextEdit,QComboBox,QPushButton,QSpinBox {{
                 background:{tile}; color:{fg}; border:1px solid {edge}; border-radius:7px; padding:6px 9px;}}
             QPlainTextEdit {{padding:5px; font-family:"Consolas","Microsoft YaHei UI";}}
             QComboBox::drop-down {{border:none; width:19px;}}

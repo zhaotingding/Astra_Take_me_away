@@ -1,4 +1,6 @@
-# Codex 悬浮 HUD 用量浮窗 v0.20.0
+# Astra Take Me Away · 原插件技术资料
+
+以下保留原版 v0.20.0 的技术资料。当前 Windows 安装版使用美元估算，功能和安装方法见[项目首页](../README.md)及[使用说明](../使用说明.md)。
 
 Windows 版 Codex 的本地 stdio 用量插件。默认在输入栏显示本轮速度和对话累计 token，单击可查看详情。支持 PySide6 和 Tkinter。
 

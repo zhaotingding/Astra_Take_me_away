@@ -495,7 +495,7 @@ class RuntimeEngine:
         if data.get('targets') == 0 and not data.get('error') and not data.get('failures'):
             if getattr(self, 'no_hosts_since', None) is None:
                 self.no_hosts_since = time.monotonic()
-            elif time.monotonic() - self.no_hosts_since >= 3:
+            elif time.monotonic() - self.no_hosts_since >= 3 and not getattr(self, 'resident', False):
                 self.close()
                 return
         else:

@@ -57,6 +57,7 @@ from sizing import effective_scale, normalize_scale
 from skins import SKINS, hud_theme
 from transparent import DEFAULT_BG, background_color, mix, palette, sample_points
 from widget import RuntimeEngine
+import release
 
 WM_MOUSEACTIVATE = 0x0021
 MA_NOACTIVATE = 3
@@ -343,6 +344,8 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         self._hover_tooltip: str = ''
         self._tooltip = _TooltipBubble()
         self._watch_dialog = None
+        self.settings_dialog = None
+        self.update_available = None
         self.context_open = False
         self._turn_rank = TurnRanking()
         self.auto_probe = AutoProbe(self.meter.home, self.meter.data)
@@ -680,7 +683,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             breakdown = self._cost_detail(cost, width)
         return detail_layout(
             len(snap['quotas']), snap['feedback']['visible'], len(snap['turn']['sparkline']) >= 2,
-            model_height=text_height(self._font(9.5, medium=True, mono=True), header['model'], width-192, 14),
+            model_height=text_height(self._font(9.5, medium=True, mono=True), header['model'], width-238, 14),
             title_height=text_height(self._font(12, medium=True), title, width-34, 18) + 53,
             amount_height=max(text_height(self._font(11, medium=True), value, col_width-8, 22) for _, value in amounts),
             note_height=text_height(self._font(9.5), cost['note'], width-34, 14),
@@ -1223,8 +1226,16 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             self._morph_anim.resume()
         self.setCursor(Qt.ArrowCursor)
 
+    def show_settings(self):
+        if self.settings_dialog is None:
+            from update_panel import Settings
+            self.settings_dialog = Settings(self)
+        self.settings_dialog.present()
+
     def _trigger_action(self, action):
-        if action.startswith('context-'):
+        if action == 'version':
+            self.show_settings()
+        elif action.startswith('context-'):
             self.context_open = not self.context_open
             self.draw()
         elif action in ('model-watch', 'model-probe'):
@@ -1353,6 +1364,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             vg.addAction(act)
             view_sub.addAction(act)
 
+        menu.addAction(f'版本与更新 · v{release.VERSION}', self.show_settings)
         skin_sub = menu.addMenu('外观主题')
         sg = QActionGroup(skin_sub)
         for ident, label in SKINS.items():
@@ -2086,12 +2098,25 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         model = snap['header']['model']
         if model:
             p.setFont(self._font(9.5, medium=True, mono=True))
-            mw = max(12.0, min(w-180, math.ceil(QFontMetricsF(p.font()).horizontalAdvance(model)) + 12))
+            mw = max(12.0, min(w-226, math.ceil(QFontMetricsF(p.font()).horizontalAdvance(model)) + 12))
             mrect = QRectF(pad + 14, 12, mw, layout.title_top-16)
             self._draw_rounded_box(p, mrect, 5.5, tile_fill, tile_border, 0.8)
             p.setPen(QColor(theme['muted']))
             p.drawText(mrect.adjusted(5, 0, -5, 0), WRAPPED_TEXT, model)
 
+        version_box = QRectF(w-191, 12, 52, 22)
+        ink = theme['accent']
+        self._draw_rounded_box(p, version_box, 6, _qcolor(ink, 40 if self._hover_target == 'version' else 22),
+                               _qcolor(ink, 68), .8)
+        p.setFont(self._font(9.5, medium=True, mono=True))
+        p.setPen(QColor(ink))
+        p.drawText(version_box, Qt.AlignCenter, 'v' + release.VERSION)
+        if self.update_available:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor('#269aff'))
+            p.drawEllipse(version_box.topRight(), 4, 4)
+        tip = f"可更新至 v{self.update_available['version']}" if self.update_available else '基础设置与检查更新'
+        self._hit_regions.append((version_box, 'version', tip))
         title_rect = QRectF(pad, layout.title_top, w-2*pad, layout.header_bottom-layout.title_top-61)
         self._hit_regions.append((title_rect, 'chat-title', '单击切换对话，解锁后可拖动'))
         p.setFont(self._font(12, medium=True))
@@ -2444,6 +2469,8 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         ):
             t.stop()
         self._tooltip.close()
+        if self.settings_dialog:
+            self.settings_dialog.close()
         self.auto_probe.close()
         self._turn_rank.close()
         if self._watch_dialog:

@@ -14,6 +14,8 @@ from catalog import local_rollout
 from dubias_local import Detection
 from routing import UUID
 
+DEFAULT_PERCENT = 20
+
 
 @dataclass
 class Turn:
@@ -104,6 +106,7 @@ class AutoProbe:
         self.path = data / 'astra-auto.json'
         self.login = auth_signature(home)
         self.new = self.random = False
+        self.percent = DEFAULT_PERCENT
         self.error = ''
         self.queue = deque()
         self.history = deque(maxlen=30)
@@ -116,25 +119,33 @@ class AutoProbe:
                 saved = json.loads(self.path.read_text(encoding='utf-8'))
                 if self.login and isinstance(saved, dict) and saved.get('login') == list(self.login):
                     self.new, self.random = saved.get('new') is True, saved.get('random') is True
+                    rate = saved.get('percent')
+                    if type(rate) is int and 1 <= rate <= 100:
+                        self.percent = rate
             except (OSError, ValueError):
                 self.error = '设置读取失败，自动抽检保持关闭。'
 
     @property
     def mode(self):
         if self.new:
-            return '首轮 + 10%' if self.random else '新对话'
-        return '随机 10%' if self.random else '关闭'
+            return f'首轮 + {self.percent}%' if self.random else '新对话'
+        return f'随机 {self.percent}%' if self.random else '关闭'
 
-    def configure(self, new, random):
+    def configure(self, new, random, percent=None):
         # 只接收生效后的新事件。关掉某一模式时，保留另一模式已经命中的请求。
         if (new or random) and (not self.login or self.login != auth_signature(self.home)):
             self.error = '登录状态不可确认，请先检查 Codex 登录。'
             return
-        settings = dict(new=new, random=random, login=self.login)
+        if percent is None:
+            percent = self.percent
+        if type(percent) is not int or not 1 <= percent <= 100:
+            raise ValueError('抽检概率须为 1 到 100 的整数')
+        settings = dict(new=new, random=random, login=self.login, percent=percent)
         tmp = self.path.with_suffix('.tmp')
         try:
             tmp.write_text(json.dumps(settings), encoding='utf-8')
             tmp.replace(self.path)
+            self.percent = percent
             self.error = ''
         except OSError:
             self.error = '保存失败，本次运行已停用。重启前请检查数据目录。'
@@ -161,8 +172,8 @@ class AutoProbe:
             self.seen.add(key)
             if self.new and t.first:
                 reason = '新对话'
-            elif self.random and secrets.randbelow(10) == 0:
-                reason = '随机 10%'
+            elif self.random and secrets.randbelow(100) < self.percent:
+                reason = f'随机 {self.percent}%'
             else:
                 continue
             self.queue.append(Probe(t, reason))
@@ -225,7 +236,7 @@ class AutoProbe:
 
     def reset_login(self):
         self.login = auth_signature(self.home)
-        self.configure(False, False)
+        self.configure(False, False, DEFAULT_PERCENT)
         self.seen.clear()
         self.history.clear()
 
