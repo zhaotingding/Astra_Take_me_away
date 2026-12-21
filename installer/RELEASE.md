@@ -14,6 +14,10 @@ conda run --no-capture-output -n codex-usage-astra python hud/widget.py --backen
 
 依赖脚本重建工作树内的 `dubias/node_modules`、应用[本地补丁](../dubias/lmfpd-codex.patch)并复制 Node。可以用 `-NodeExe` 指定路径，npm 缓存完整时可加 `-Offline`。单独执行 `npm ci` 会移除补丁。词表脚本把 o200k_base 准备到 `context-runtime/encoding`。以上步骤不改变安装版和全局 Codex 配置。
 
+v1.1.0 的 [源码入口](../hud/widget.py) 按需加载 [Tk](../hud/tk_hud.py)，[运行时](../hud/runtime.py) 与 [Qt 浮窗](../hud/hud_qt.py) 可独立加载。正式包仅含 Qt。修改渲染时实际操作折叠、缩放、费用明细、上下文与指纹页。演示模式不启动抽检，也不写抽检配置。验证自动抽检时用隔离目录和模拟请求，覆盖新装首轮与随机 20%、异常补抽 1 次、关闭后重启和换号停用。
+
+更新[离线基准](../hud/rate_card.py)时，分别核对[企业美元费率](https://help.openai.com/en/articles/20001415-chatgpt-rate-card-for-enterprise-usd-pricing)和[速度倍率](https://learn.chatgpt.com/docs/pricing.md)，同步日期与使用说明。检查初次离线、已有缓存与未知型号，缺价时应提示待定价。
+
 ### 可选的本地防误推
 
 [pre-push](../tools/hooks/pre-push) 供协作者自行安装，默认关闭。启用后会拦截推往 `main`（忽略大小写）及本地记录的 `origin/HEAD` 的操作。混合推送包含受保护目标时整次拒绝。钩子只作用于安装它的本地仓库。
@@ -46,7 +50,7 @@ conda run --no-capture-output -n codex-usage-astra python installer/build.py
 
 ## 本地回归
 
-在无旧测试安装和测试资料的干净环境执行。测试版使用独立安装 ID、资料目录与签名密钥，测试服务仅监听本机 49261 端口。自动测试保留升级后的测试安装供检查目录选择、迁移和卸载。请用 Windows「已安装的应用」中的 `Astra_Take_me_away-Test` 卸载，确认保留测试主题。正式包不包含界面测试驱动。
+在无旧测试安装和测试资料的干净环境执行。0.9.9 和 1.0.0 是同一份当前源码构建的测试版本号，验证更新流程，不代表真实历史版本间的迁移。测试版使用独立安装 ID、资料目录与签名密钥，测试服务仅监听本机 49261 端口。脚本检查离线费率、Qt 依赖、签名与摘要错误、下载失败和更新后重启。请用 Windows「已安装的应用」中的 `Astra_Take_me_away-Test` 卸载，确认保留测试主题。正式包不包含界面测试驱动。
 
 ```powershell
 conda run --no-capture-output -n codex-usage-astra python installer/build.py --test-version 0.9.9

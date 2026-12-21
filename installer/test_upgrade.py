@@ -84,6 +84,7 @@ def main():
     wait('instance.json', lambda state: state['version'] == OLD and state['pid'] == process.pid)
     state = wait('state.json', lambda s: '签名无效' in s['status'])
     assert state['encoder'] and state['dubias'] and state['visible']
+    assert state['qt_only'] and state['offline_rates']
     click('theme')
     wait('state.json', lambda s: s['theme'] == 'forest')
     prefs = ROOT/'data'/'ui-settings.json'
@@ -105,7 +106,8 @@ def main():
     assert state['theme'] == 'forest' and Path(state['data']).resolve() == prefs.parent.resolve() and prefs.read_bytes() == before
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG) as key:
         assert winreg.QueryValueEx(key, 'DisplayVersion')[0] == NEW
-    wait('state.json', lambda s: '已是最新' in s['status'] and not s['visible'])
+    state = wait('state.json', lambda s: '已是最新' in s['status'] and not s['visible'])
+    assert state['qt_only'] and state['encoder'] and state['dubias'] and state['offline_rates']
     assert Channel.downloads == 3
     server.shutdown()
     print('PASS. Installed test profile retained for manual wizard checks.', flush=True)

@@ -74,8 +74,11 @@ def freeze(work, version, test, pub):
                     '--name', 'AstraHUD', '--icon', 'astra.ico', '--version-file', 'version.txt',
                     '--hidden-import', 'tiktoken_ext.openai_public', '--add-data', 'astra.ico:.',
                     '--add-data', str(HUD/'capture-visible.ps1')+':.', '--log-level', 'WARN',
-                    '--exclude-module', 'tkinter', '--exclude-module', 'PySide6.QtWebEngineCore', str(src/'desktop.py')], cwd=work, check=True)
+                    '--exclude-module', 'tkinter', '--exclude-module', 'tk_hud',
+                    '--exclude-module', 'PySide6.QtWebEngineCore', str(src/'desktop.py')], cwd=work, check=True)
     app = work/'dist'/'AstraHUD'
+    if any((app/'_internal'/name).exists() for name in ('_tkinter.pyd', '_tk_data', '_tcl_data')):
+        raise RuntimeError('Unexpected Tcl/Tk dependencies in the Qt distribution')
     dubias = ROOT/'dubias'
     shutil.copytree(dubias/'node_modules', app/'dubias'/'node_modules')
     for name in ('node.exe', 'NODE-LICENSE.txt', 'LICENSE.lmfpd', 'package.json', 'package-lock.json'):
@@ -128,7 +131,8 @@ def main():
     args = parser.parse_args()
     test = args.test_version is not None
     version = args.test_version if test else release.VERSION
-    assert re.fullmatch(r'(?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2}', version)
+    if not re.fullmatch(r'(?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2}', version):
+        raise ValueError('Expected a stable three-part version number')
     if not test:
         if not re.search(rf'^\*\*Windows x64\*\* .* v{re.escape(version)}$', (ROOT/'README.md').read_text(encoding='utf-8'), re.M):
             raise ValueError('Version mismatch in README.md')

@@ -1,5 +1,6 @@
 """Only bundled into loopback builds. Drive real Qt buttons on an isolated profile."""
-import json
+import sys
+from local_io import write_json_atomic
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtTest import QTest
 from context_mix import local_encoder
@@ -23,10 +24,9 @@ def observe(hud, root):
                     QTest.mouseClick(button, Qt.LeftButton)
         state = dict(status=dialog.status.text(), available=hud.update_available, theme=hud.skin,
                      working=dialog.working, installer=dialog.install.isVisible(), encoder=encoder,
-                     dubias=NODE.is_file() and CLI.is_file(), visible=dialog.isVisible())
-        tmp = root/'state.tmp'
-        tmp.write_text(json.dumps(state))
-        tmp.replace(root/'state.json')
+                     dubias=NODE.is_file() and CLI.is_file(), visible=dialog.isVisible(),
+                     qt_only='tkinter' not in sys.modules, offline_rates=bool(hud.price_catalog.state[0]))
+        write_json_atomic(root/'state.json', state)
     dialog.poll_state = QTimer(dialog)
     dialog.poll_state.timeout.connect(tick)
     dialog.poll_state.start(250)

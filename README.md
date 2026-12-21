@@ -2,11 +2,13 @@
 
 [简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-**Windows x64** · Codex Desktop · v1.0.7
+**Windows x64** · Codex Desktop · v1.1.0
 
 ## 简体中文
 
 在 Codex 对话旁查看生成速度、上下文占用和剩余额度。展开浮窗，可以追踪一轮对话的时间花在哪里、哪些内容占用了上下文，以及用量日志里的模型是否与当时的设置一致。
+
+**v1.1.0** 浮窗启动时只索引会话文件，离线报表按需建库。首次启动无法联网时，使用 2026-12-21 核对的美元基准费率并显示日期。未知型号或缺少对应倍率时显示「待定价」。Windows 安装版仅包含 Qt 界面，源码仍支持 Tk。
 
 | 想了解什么 | 在浮窗里看哪里 |
 | --- | --- |
@@ -21,7 +23,7 @@
 2. 运行安装包，选择安装位置和主题。安装版已包含所需的 Python 和 Node.js 运行环境。
 3. 进入 Codex 桌面版的对话，展开浮窗查看详情。点击顶部版本号可以检查更新。
 
-**用量与检测边界**　日常监测读取本机日志，不额外调用模型。自动抽检默认关闭。开启后，命中时按该轮记录的推理档位独立请求 Astra 6.3。可设置样本特征异常时最多补抽 1 或 2 次，默认不补抽。每次请求都消耗账户额度，不携带当前聊天正文。结果无法证明原回答使用的模型或算力。
+**自动抽检会消耗额度。** 首次启动时，已登录且没有保存过设置的用户默认抽检每个新对话的首轮，后续每轮独立抽检概率为 20%。仅样本特征异常时默认最多补抽 1 次。已有设置会保留。只需本地监测时，在「模型指纹 → 自动抽检」点「全部关闭」。抽检按该轮记录的推理档位独立请求 Astra 6.3，不携带聊天正文，结果无法证明原回答使用的模型或算力。
 
 **[AntTrail · 蚁径](https://github.com/zhaotingding/anttrail)**　第一次跑通测试，Agent 把步骤写成 Skill。换个对话或客户端，再说一句「跑测试」，下一位 Agent 就能按需自动加载这份经验。点击浮窗费用标题右侧的 AntTrail 查看介绍和项目链接。
 
@@ -30,6 +32,8 @@
 ## English
 
 Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it beside a conversation to see where time went, what fills the context window, and whether local usage records match the model settings for each turn.
+
+**v1.1.0** indexes session files at startup and builds the report database on demand. A first launch offline can use the bundled USD rates checked on 2026-12-21. Missing models or multipliers stay unpriced. The Windows installer ships the Qt interface only. The source launcher still supports Tk.
 
 | Question | Where to look in the Chinese interface |
 | --- | --- |
@@ -44,7 +48,7 @@ Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it
 2. Run the installer, choose a folder, and select a theme. Python and Node.js are bundled.
 3. Open a conversation in Codex Desktop and expand the overlay. Click the version number to check for updates.
 
-**Usage and interpretation**　Routine monitoring reads local logs without sending extra model requests. Automatic probes are off by default. Each probe requests Astra 6.3 at the reasoning effort logged for the triggering turn. You can allow one or two extra attempts if the detector rejects the number sequence. Retries are off by default. Each request consumes quota and omits the current conversation text. Results cannot establish which model or compute budget served the original response.
+**Automatic probes consume quota.** On first launch, signed-in users with no saved settings get one probe on the first turn of each new chat and a 20% chance on each later turn. By default, the detector retries once only if it rejects the sample’s numeric pattern. Existing settings are preserved. For local monitoring only, choose 模型指纹 → 自动抽检 → 全部关闭 (disable all). Each probe requests Astra 6.3 at the logged reasoning effort without sending chat text. It cannot establish which model or compute budget served the original response.
 
 **[AntTrail](https://github.com/zhaotingding/anttrail)** lets an agent save a working setup as a project skill. An agent in a new chat or another client can load the steps when needed, cite the source, and update them as the project changes. Click AntTrail beside the cost heading for details and a link to the project.
 

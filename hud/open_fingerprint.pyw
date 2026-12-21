@@ -26,4 +26,4 @@ if __name__ == '__main__':
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         from PySide6.QtWidgets import QApplication, QMessageBox
         app = QApplication([])
-        QMessageBox.warning(None, '模型指纹', f'无法打开模型指纹面板。请确认 ChatGPT 桌面版已打开。\n{error}')
+        QMessageBox.warning(None, '模型指纹', f'无法打开模型指纹面板。请确认 Codex 桌面版已打开。\n{error}')

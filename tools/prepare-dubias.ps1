@@ -12,7 +12,7 @@ $target = Join-Path $root 'dubias'
 # Only rebuild dependencies in a source checkout. Do not touch the installed HUD.
 if (-not (Test-Path -LiteralPath (Join-Path $root '.git')) -or
     -not (Test-Path -LiteralPath (Join-Path $target 'package-lock.json') -PathType Leaf)) {
-    throw 'Run this script from a checkout of codex-usage-meter-astra.'
+    throw 'Run this script from a checkout of Astra_Take_me_away.'
 }
 foreach ($folder in @($target, (Join-Path $target 'node_modules'))) {
     if ((Test-Path -LiteralPath $folder) -and (Get-Item -LiteralPath $folder -Force).LinkType) {

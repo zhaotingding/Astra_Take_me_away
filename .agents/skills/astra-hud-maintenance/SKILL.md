@@ -19,28 +19,20 @@ description: 在本仓库维护 Token 测速与模型指纹浮窗、处理个人
 
 ## 查清来源再整合
 
-- 原版 0.20.0 的来源按历史提交追溯。[市场包快照](https://github.com/zhaotingding/Astra_Take_me_away/commit/7476e5551f031f5e93748f2ddfb51912f54859bd) 为 `7476e55`，[安装缓存快照](https://github.com/zhaotingding/Astra_Take_me_away/commit/21bdd5a6e750bfee7a7c50e15bd42a3687ffb967) 为 `21bdd5a`。二者同版本，但有六个运行文件和两个测试文件不同。都不代表已核实的作者远程提交。
-- 初始增强版 `0.20.0+astra.4` 沿用缓存版的改动。用 `git diff 7476e55 21bdd5a -- hud` 比较原版快照，用 `git diff 21bdd5a...HEAD -- hud` 识别增强侧变化。合入作者版本前特别留意窗口可见性、定位、目录匹配和对应测试。
-- 获得指定版本时先核实来源和共同基线。在独立分支导入干净的作者源码，在任务分支比较三方差异。不要直接复制作者目录覆盖工作树。找不到共同版本时先核实，不能用版本号相同推断文件相同。遵守[项目协作约定](../../../AGENTS.md)，不自动更新正在运行的副本。
-- 旧脚本版在 `%LOCALAPPDATA%\CodexUsagePixelMeter\astra-watch`。独立安装版通过 `stop.request` 暂停这套启动器并沿用原资料。旧的 supervisor-state.json 会停在旧版，不代表它还在运行。核对新版本时检查已安装应用、`%LOCALAPPDATA%\Astra_Take_me_away\instance.json`、进程路径和实际资料目录的 widget-status.json。普通 Git 切换不会改变部署。
+- 原版 0.20.0 市场包快照为 `7476e55`，安装缓存快照为 `21bdd5a`。同版本有六个运行文件和两个测试文件不同，均不代表已核实的作者远程提交。初始增强版基于缓存版。用 `git diff 7476e55 21bdd5a -- hud` 和 `git diff 21bdd5a...HEAD -- hud` 核对窗口可见性、定位、目录匹配和测试。
+- 用户指定接收作者更新后核对来源与共同基线，隔离导入干净源码做三方比较，不能直接覆盖工作树。旧脚本版位于 %LOCALAPPDATA%\CodexUsagePixelMeter\astra-watch，独立安装版通过 stop.request 暂停旧启动器。核对部署请看安装版本、进程路径、%LOCALAPPDATA%\Astra_Take_me_away\instance.json 和实际资料目录的 widget-status.json，旧 supervisor-state.json 可能过期。
+
+## 开发与验证
+
+按[开发手册](../../../installer/RELEASE.md#开发环境与验证)恢复依赖、运行测试并实际操作 Qt 界面。安装版从 [desktop.py](../../../hud/desktop.py) 启动，后台状态与对话同步见 [runtime.py](../../../hud/runtime.py)。[widget.py](../../../hud/widget.py) 是源码入口，Tk 按需导入。Qt 窗口、绘制、对话框分别见 hud_qt.py、qt_painters.py、qt_dialogs.py，区块布局由 hud_model.py 统一计算。
+
+- v1.1.0 起浮窗启动只建会话索引，报表按需建库。压缩前仍保留用量和计时。核对 [telemetry.py](../../../hud/telemetry.py) 时比较压缩边界、轮次账本、上下文与费用。状态变更及心跳原子更新全局文件，旧的逐对话快照保留，不作实时依据。
+- [rate_card.py](../../../hud/rate_card.py) 保存 2026-12-21 核对的离线美元基准。优先使用有效在线数据或缓存，更新基准时核对单价、速度倍率与日期。缺少对应费率时保留「待定价」。
+- [astra_panel.py](../../../hud/astra_panel.py) 的两页共享最近 30 条手动和自动摘要，置顶浮窗对应对话的记录，按完成时间核对。灯色比较首选与目标，绿一致、红不同、黄可重试。设置、用量和库内排名都无法证明后台模型或算力。
+- [自动抽检](../../../使用说明.md#自动抽检)按会话和轮次匹配 turn_context，手动抽测用当前对话最近记录的档位。v1.1.0 已登录且无配置时默认首轮开启、随机开启 20%，仅 not_model 默认最多补抽 1 次，可选 0 至 2 次。升级保留设置，换号停用。每个请求都消耗额度。用隔离目录模拟登录并替换请求执行器，验证开启、关闭、重启与换号。演示模式不得写入抽检配置或发请求。真实抽测需用户授权。
+- Dubias 的 CLI 适配保留独立补丁。桌面专用配置键会导致严格检查失败，抽测进程单独使用 --ignore-user-config，保留严格检查、只读沙箱、禁用网页搜索和显式模型档位。不要改全局配置或在 CLI 层重复重试。
+- [额度](../../../使用说明.md#额度与重置)按快照实际窗口显示。模拟 Plus 上排 5 格、下排 7 格，横条内线分别 4、6 道。本机 Pro 曾仅有 7 天。剩余额度与剩余时间相差 ±10 个百分点均为黄色。快照时间取有效读数的记录时间。标题只显示 Astra-Take-me-away，估算说明置于费用明细。
 
 ## 独立发布与更新
 
-GitHub 仓库 `Astra_Take_me_away` 独立发布，按[发布手册](../../../installer/RELEASE.md)维护版本、签名及附件，不上传私钥或测试版。自动抽检新装默认关闭，随机概率默认 20%。
-
-v1.0.6 两页共享最近 30 条手动和自动摘要，置顶浮窗对应记录，按当前对话完成时间核对。2026-12-21 回放手动和自动首行均与浮窗一致。灯色比较独立抽检首选与目标，绿一致、红不同、黄可重试。见[使用说明](../../../使用说明.md#自动抽检)。
-
-同日使用独立回环频道和两套真实安装包验证 0.9.9 → 1.0.0，含错误签名、下载 503、摘要不符、重启读回、卸载保留设置。该结果不覆盖公开 GitHub 下载。Windows 打包宿主可能重定向 LocalAppData，实例通信和 Meter 需按同一个 resolve 后的 home 创建互斥量。
-
-## 开发验证
-
-- 安装版从 [desktop.py](../../../hud/desktop.py) 启动。测速与对话绑定见 [widget.py](../../../hud/widget.py) 和 [telemetry.py](../../../hud/telemetry.py)，计时与上下文见 [turn_stats.py](../../../hud/turn_stats.py) 和 [context_mix.py](../../../hud/context_mix.py)。
-- 浮窗与模型面板见 [hud_qt.py](../../../hud/hud_qt.py) 和 [astra_panel.py](../../../hud/astra_panel.py)。逐轮核对、抽检调度、数字计分分别见 [astra_watch.py](../../../hud/astra_watch.py)、[auto_probe.py](../../../hud/auto_probe.py)、[dubias_local.py](../../../hud/dubias_local.py)。
-
-按[开发环境与验证](../../../installer/RELEASE.md#开发环境与验证)恢复锁定依赖。Dubias 的 Codex 适配是独立补丁。2026-12-21 实测桌面专用配置键会使原 CLI 严格检查失败，抽测进程单独使用 `--ignore-user-config`，保留严格检查、只读沙箱、禁用网页搜索和显式模型档位。不要改全局配置来消除此错误。
-
-先验证日志归属、空白期、改路、窗口打开与单样本排名。被动监测不能自动产生收费请求。数字指纹是库内候选排序，设置与用量字段不能证明服务端的实际模型或算力。真实三请求抽测需要用户授权。
-
-v1.0.1 自动抽检按会话和轮次匹配 `turn_context`，手动抽测使用当前对话最近记录的档位。2026-12-21 实际日志回放验证 High，单样本特征拒绝用离线数据复现。只对 `not_model` 进行可选补抽，默认 0 次，最多 2 次，禁止在 CLI 层重复重试。
-
-额度 UI 按[使用说明](../../../使用说明.md#额度与重置)验收。2026-12-21 用模拟 Plus 快照核对上排 5 格、下排 7 格（横条内线 4、6 道），本机 Pro 仅有 7 天。v1.0.3 颜色按剩余额度与剩余时间的百分点差判断，±10 都是黄色。快照时间取有效读数的记录时间。标题只显示 Astra-Take-me-away，常驻估算说明移入费用明细。
+按[发布手册](../../../installer/RELEASE.md)维护版本、签名与附件。勿上传私钥和测试包。Windows 打包宿主可能重定向 LocalAppData，实例通信和 Meter 要用同一解析后的 home 创建互斥量。回环测试用两个隔离安装包，检查错误签名、下载失败、摘要不符、重启读回及卸载保留配置。回环结果不覆盖公开 GitHub 下载。
