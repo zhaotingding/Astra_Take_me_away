@@ -2,11 +2,13 @@
 
 [简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-**Windows x64** · Codex Desktop · v1.1.5
+**Windows x64** · Codex Desktop · v1.1.6
 
 ## 简体中文
 
 在 Codex 对话旁查看生成速度、上下文占用和剩余额度。展开浮窗，可以追踪一轮对话的时间花在哪里、哪些内容占用了上下文，以及用量日志里的模型是否与当时的设置一致。
+
+**v1.1.6** 指纹灯旁直接显示「一致 · 较为可信」等完整判定。额度条分五档提示使用节奏。任一自动抽检开关开启时，每次安装或更新后读到对话档位会自动抽检一批，消耗 Codex 额度。
 
 **v1.1.5** 新装默认常驻完整面板，跟随 Windows 应用主题。放大读数，修正蓝色倒计时圆环，抽检历史新增「较为可信」与「相当可信」两级。先开浮窗再首次登录也会应用抽检默认值。
 
@@ -36,6 +38,8 @@
 ## English
 
 Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it beside a conversation to see where time went, what fills the context window, and whether local usage records match the model settings for each turn.
+
+**v1.1.6** The fingerprint badge now shows both the match result and its confidence level. Quota bars use five colors to show spending pace. With automatic probes enabled, each install or update triggers one batch once the chat’s reasoning effort is available. This uses Codex quota.
 
 **v1.1.5** The full panel now stays open by default and follows the Windows app theme on new installations. This release enlarges text, corrects the countdown ring and adds two confidence levels to probe history. Default probes also work when you sign in for the first time after opening the HUD.
 
