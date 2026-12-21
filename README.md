@@ -1,61 +1,51 @@
-# Astra Take Me Away · v1.0.0
+# Astra Take Me Away
 
-在原有 Windows Token 测速浮窗内保留「模型指纹」入口。逐轮核对、取样题、Dubias 抽测和手动计分共用同一个浮窗进程。界面操作见[使用说明](使用说明.md)。
+[简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-Windows x64 桌面版集成实时速度曲线、上下文构成、额度倒计时和美元估算。抽检默认关闭，启用随机抽检后默认每轮 20%，可设置 1%–100%。每次命中会单独发起一次付费或占用套餐额度的模型请求。独立抽检结果无法证明原对话实际使用的模型或算力。
+**Windows x64** · Codex Desktop · v1.0.0
 
-## 安装和更新
+## 简体中文
 
-在本仓库的 Releases 中下载 `Astra_Take_me_away-1.0.0-windows-x64.exe`。安装后从桌面打开基础设置，选择主题。打开 Codex 桌面版并进入对话即可使用浮窗。数值抽检依赖本机的 Codex 桌面 CLI 和登录状态。无需另装 Python 和 Node.js。
+在 Codex 对话旁查看生成速度、上下文占用和剩余额度。展开浮窗，可以追踪一轮对话的时间花在哪里、哪些内容占用了上下文，以及用量日志里的模型是否与当时的设置一致。
 
-点击浮窗顶部版本号即可检查更新。启动时和每 12 小时只向 GitHub 获取稳定版清单，发现新版显示蓝点。用户点「更新并重启」后才下载该版本并验证安装包。个人设置和对话记录不会随更新检查发送。如何构建、验证和发布后续版本见[维护者发布说明](installer/RELEASE.md)。
-
-## 从哪里开始
-
-| 任务 | 文件 |
+| 想了解什么 | 在浮窗里看哪里 |
 | --- | --- |
-| 测速、对话绑定和用量 | [widget.py](hud/widget.py)、[telemetry.py](hud/telemetry.py) |
-| 首 Token 延迟、工具计时和上下文 | [turn_stats.py](hud/turn_stats.py) |
-| 上下文分类与本地分词 | [context_mix.py](hud/context_mix.py) |
-| 浮窗入口和独立详情 | [hud_qt.py](hud/hud_qt.py)、[astra_panel.py](hud/astra_panel.py)、[open_fingerprint.pyw](hud/open_fingerprint.pyw) |
-| 档位核对和改路提示 | [astra_watch.py](hud/astra_watch.py) |
-| 新对话和自定义概率抽检 | [auto_probe.py](hud/auto_probe.py) |
-| 数字取样和本地计分 | [dubias_local.py](hud/dubias_local.py)、[Codex 适配补丁](dubias/lmfpd-codex.patch) |
-| 原插件源码及测试 | [hud](hud/)、[hud/tests](hud/tests/) |
-| 已安装版本的切换脚本 | [installer/windows](installer/windows/) |
+| 为什么这一轮慢了？ | 「本轮实时」显示首 Token 延迟、模型与工具耗时估算，以及最近 8 轮速度趋势。 |
+| 上下文快满了吗？ | 「上下文窗口」突出占用最多的三类内容，悬停查看 Token 数和比例。 |
+| 还能用多久？ | 「账户额度」显示剩余额度与重置倒计时。「费用估算」按公开单价折算美元，实际扣费以账单为准。 |
+| 模型记录有变化吗？ | 「模型指纹」逐轮核对设置、模型记录和改路事件。还可以使用 Dubias 对数字样本进行候选排名。 |
 
-## 开发与验证
+### 快速开始
 
-以下命令在仓库根目录的 PowerShell 运行。需要 Git、Conda 和 Windows 版 Node.js。已验证的开发组合为 Python 3.11.17、PySide6 Essentials 6.12.1、Node.js 24.11.1 和 npm 11.6.2。首次创建 Python 环境用 `conda env create -f environment.yml`，已有 `codex-usage-astra` 环境可直接复用。
+1. 打开 [Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases)，在正式版附件里下载 `Astra_Take_me_away-<版本>-windows-x64.exe`。如果没有附件，说明安装包尚未发布。
+2. 运行安装包，选择安装位置和主题。安装版已包含所需的 Python 和 Node.js 运行环境。
+3. 进入 Codex 桌面版的对话，展开浮窗查看详情。点击顶部版本号可以检查更新。
 
-在开发工作树运行[依赖准备脚本](tools/prepare-dubias.ps1)。它优先使用 nvm 已安装的 Node.js 24.11.1，也可通过 `-NodeExe` 指定附带 npm 的 Node.js 22 以上版本。脚本只重建当前工作树的 `dubias/node_modules`、应用本地补丁并复制开发用的 Node。已有完整 npm 缓存时可以加 `-Offline`。脚本不会切换全局 Node 版本、调用模型或更新已安装的浮窗。
+**用量与检测边界**　自动抽检默认关闭。日常监测读取本机日志，不额外调用模型。开启独立抽检后，每次命中都会通过已登录的 Codex CLI 另发请求，消耗账户额度。独立请求不携带当前聊天正文，其结果无法证明原回答使用的模型或算力。
 
-```powershell
-./tools/prepare-dubias.ps1
-conda run -n codex-usage-astra python tools/prepare-context.py
-```
+[使用说明](使用说明.md) · [协作规范](AGENTS.md) · [开发与发布](installer/RELEASE.md) · [第三方组件](installer/THIRD-PARTY.md)
 
-第二条命令将公开的 o200k_base 词表准备到工作树下的 `context-runtime/encoding`。较早创建的开发环境需先用 `conda env update -n codex-usage-astra -f environment.yml` 补齐 tiktoken。正式浮窗使用与其解释器匹配的 tiktoken 0.14.0 wheel，独立放在安装副本的 `context-runtime/lib`，与词表一起部署。这些文件均不入库。运行时词表或依赖缺失时只显示原始快照，不能用累计 Token 替代分类数据。
+## English
 
-运行测试和演示前先确认准备脚本成功。补丁无法应用时，核对 [npm 锁文件](dubias/package-lock.json) 和 Dubias 启动参数。单独执行 `npm ci` 会移除已应用的补丁。不要直接改用户的全局 Codex 配置。
+Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it beside a conversation to see where time went, what fills the context window, and whether local usage records match the model settings for each turn.
 
-```powershell
-conda run --no-capture-output -n codex-usage-astra python -m unittest discover -s hud/tests -q
-conda run --no-capture-output -n codex-usage-astra python hud/widget.py --backend qt --demo --home .data/demo-home --data .data/demo-ui
-```
+| Question | Where to look in the Chinese interface |
+| --- | --- |
+| Why was this turn slow? | **本轮实时** shows time to first token, estimated model and tool time, and speed across the last eight turns. |
+| What fills the context window? | **上下文窗口** highlights the three largest categories. Hover over a segment for token counts and percentages. |
+| How much quota is left? | **账户额度** shows remaining quota and time until reset. **费用估算** estimates costs in USD using public rates. Your actual bill may differ. |
+| Did the model record change? | **模型指纹** compares settings with logged model names and routing events. Optional Dubias probes rank candidate models from numeric samples. |
 
-演示窗口用模拟数据，适合验证入口、面板切换和关闭。实际对话核对应在已安装版本中完成。验证日常修改时避免点击会消耗账号额度的独立抽测按钮。
+### Quick start
 
-## 来源与后续版本
+1. Open [Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) and download `Astra_Take_me_away-<version>-windows-x64.exe` from a stable release. If no installer is listed, the binary is still pending publication.
+2. Run the installer, choose a folder, and select a theme. Python and Node.js are bundled.
+3. Open a conversation in Codex Desktop and expand the overlay. Click the version number to check for updates.
 
-- `baseline/marketplace-0.20.0` 保留本机市场包中的分发源码、许可和测试，无法由此确定作者的远程提交。
-- `baseline/installed-0.20.0` 保留加入指纹前安装缓存的文件。与市场包相差六个运行文件、两个测试文件。
-- `main` 的初始快照保存已部署的增强版。查看作者包与安装缓存的区别用 `git diff --stat baseline/marketplace-0.20.0 baseline/installed-0.20.0 -- hud`。查看增强版相对安装缓存的变化用 `git diff --stat baseline/installed-0.20.0 HEAD`。
+**Usage and interpretation**　Automatic probes are off by default. Routine monitoring reads local logs without sending extra model requests. Each triggered probe sends a separate request through your signed-in Codex CLI and consumes quota. It omits the current conversation text. Its result cannot establish which model or compute budget served the original response.
 
-日常开发在自己的任务分支进行。收到明确的作者版本合入要求后，再按[项目维护说明](.agents/skills/astra-hud-maintenance/SKILL.md)处理。
+[User guide (中文)](使用说明.md) · [Contribution guidelines (中文)](AGENTS.md) · [Development and release (中文)](installer/RELEASE.md) · [Third-party notices](installer/THIRD-PARTY.md)
 
-## 安装边界
+---
 
-独立安装版以当前用户身份安装，程序默认在 `%LOCALAPPDATA%\Programs\Astra_Take_me_away`，新用户资料在 `%LOCALAPPDATA%\Astra_Take_me_away\data`。升级及卸载保留资料。检测到原有 `CodexUsagePixelMeter\astra-watch` 增强版时，沿用其 `data` 并暂停原启动器。旧切换脚本仅用于原有增强版，勿在运行安装版时同时启用旧浮窗。开发仓库、原插件和独立安装版分别管理。
-
-仓库不含账号、对话、抽测结果、个人配置、Node 可执行文件和 `node_modules`。原组件许可见 [Codex Usage Meter](hud/LICENSE) 与 [lmfpd](dubias/LICENSE.lmfpd)。
+Based on [Codex Usage Meter](hud/LICENSE) and [Dubias / lmfpd](dubias/LICENSE.lmfpd).

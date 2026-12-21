@@ -1,0 +1,14 @@
+#!/bin/sh
+# Optional local check. Inspect every destination, including force pushes and deletes.
+head=$(git symbolic-ref -q refs/remotes/origin/HEAD) || head=
+default_branch=${head#refs/remotes/origin/}
+while read -r source source_oid target target_oid
+do
+    case "$target" in
+        refs/heads/[Mm][Aa][Ii][Nn]|refs/heads/feature/release-1.0.0|"refs/heads/$default_branch")
+            printf 'Push blocked for %s. Push your personal branch and open a pull request.\n' "$target" >&2
+            exit 1
+            ;;
+    esac
+done
+exit 0
