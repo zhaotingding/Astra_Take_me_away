@@ -1001,7 +1001,6 @@ class RuntimeEngine:
             tail=self.tail,
             rate=self.rate,
             performance=self.performance,
-            recent=self.recent,
             total=self.total,
             windows=self.windows,
             quota_caption=self.quota_caption,
@@ -1038,7 +1037,7 @@ class RuntimeEngine:
             'display_rate': self.rate if not self.loading else None,
             'display_rate_smoothed': self.performance.get('kind') == 'recorded_lower_bound',
             'recent_two_turn_average': self.recent,
-            'displayed_recent_average': self.recent if not self.loading else None,
+            'displayed_recent_average': None,
             'session_snapshot': self.tail.totals if self.tail else None,
             'snapshot_source': self.tail.snapshot_source if self.tail else None,
             'skin': self.skin,
@@ -1588,7 +1587,7 @@ class Widget(RuntimeEngine):
         feedback = self.feedback_line()
         status = self.speed_status(feedback)
         speed = self.speed_readout()
-        average = self.average_value()
+        completed = '—' if self.loading else f"{snap['turn']['completed_turns']} 轮"
         windows = self.windows[:2] if full and not self.loading else []
         usage = None
         if full:
@@ -1646,7 +1645,7 @@ class Widget(RuntimeEngine):
             self.loading,
             status,
             speed,
-            average,
+            completed,
             feedback,
             usage,
             quota,
@@ -1681,7 +1680,7 @@ class Widget(RuntimeEngine):
         if not strip:
             self.draw_drag_handle()
         self.draw_heading(status, snap, minimal)
-        self.draw_readout(speed, average, snap, minimal)
+        self.draw_readout(speed, completed, minimal)
         if feedback:
             y = (96 if minimal else 116) + self.detail_heading_height
             ink = self.themes['speed']
@@ -1736,7 +1735,7 @@ class Widget(RuntimeEngine):
         elif not minimal:
             self.text(left + 20, 7, HUD_NAME, 11, ink['fg'], bold=True)
 
-    def draw_readout(self, value, average, snap, minimal):
+    def draw_readout(self, value, completed, minimal):
         ink = self.themes['speed']
         w = self.logical_width
         top, step = (30, 5) if minimal else (36, 6)
@@ -1745,16 +1744,8 @@ class Widget(RuntimeEngine):
         end = digits(self.canvas, 16, top, value, step, ink['fg'])
         self.text(end + 4, top + 7 * step + 1, 'tok/s', 12, ink['muted'], anchor='sw', mono=True)
         y = (74 if minimal else 90) + self.detail_heading_height
-        self.text(16, y, '近 2 轮均速', 11, ink['muted'])
-        self.text(
-            w - 28,
-            y,
-            average,
-            12,
-            ink['fg'],
-            anchor='ne',
-            mono=not self.loading and self.recent.get('tokens_per_second') is not None,
-        )
+        self.text(16, y, '已完成', 11, ink['muted'])
+        self.text(w - 28, y, completed, 12, ink['fg'], anchor='ne')
 
     def draw_usage(self, values, quota, snap):
         usage, ink = self.themes['usage'], self.themes['quota']
@@ -2076,16 +2067,6 @@ class Widget(RuntimeEngine):
         self.save_preferences()
         self.color_sample_at = 0
         self.draw()
-
-    def average_value(self):
-        if self.loading:
-            return '—'
-        rate = self.recent.get('tokens_per_second')
-        if rate is not None:
-            return f'{rate:.1f} tok/s'
-        if self.recent.get('reason') == 'invalid_turn_sample':
-            return '记录不完整'
-        return f"待满 2 轮（{self.recent.get('completed_turns', 0)}/2）"
 
     def callback_error(self, kind, value, tb):
         self.notice = '界面更新失败 · ' + kind.__name__ + ' · 右键重读'

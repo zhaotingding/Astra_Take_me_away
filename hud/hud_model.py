@@ -284,7 +284,7 @@ def quota_color(gap, dark=True):
     return mix(*colors, min(1, (abs(gap) - 10) / 30))
 
 
-def recent_turn_history(tail, limit=8):
+def recent_turn_history(tail, limit=10):
     """Extract verified completed-turn throughput history without fabricating gaps."""
     turns = getattr(tail, 'turns', None)
     completed_fn = getattr(tail, 'completed_performance', None)
@@ -333,20 +333,6 @@ def format_speed_readout(rate, loading, performance_kind):
     number = compact_tokens(val) if val >= 10000 else f'{val:.1f}'
     prefix = '~' if performance_kind == 'recorded_lower_bound' else ''
     return prefix + number
-
-
-def format_recent_average(recent, loading):
-    if loading:
-        return '—', '—'
-    recent = recent if isinstance(recent, dict) else {}
-    rate = recent.get('tokens_per_second')
-    if rate is not None and isinstance(rate, (int, float)) and not isinstance(rate, bool) and math.isfinite(rate):
-        short = compact_tokens(rate) if rate >= 10000 else f'{rate:.1f}'
-        return f'{short} tok/s', short
-    if recent.get('reason') == 'invalid_turn_sample':
-        return '记录不完整', '--'
-    done = int(recent.get('completed_turns') or 0)
-    return f'待满 2 轮（{done}/2）', f'{done}/2轮'
 
 
 def classify_feedback(error, notice, loading, loading_since, route_status, tail, rate, now=None):
@@ -427,7 +413,6 @@ def build_hud_snapshot(
     tail=None,
     rate=None,
     performance=None,
-    recent=None,
     total=None,
     windows=None,
     quota_caption='等待快照',
@@ -452,7 +437,6 @@ def build_hud_snapshot(
     model_name = clean_model_name(getattr(tail, 'model', '')) if (tail and not loading) else ''
 
     speed_value = format_speed_readout(rate, loading, perf_kind)
-    avg_full, avg_short = format_recent_average(recent, loading)
     provisional = perf_kind == 'recorded_lower_bound'
 
     duration_ms = None if loading else perf.get('duration_ms')
@@ -485,7 +469,7 @@ def build_hud_snapshot(
     else:
         reasoning_badge = '0'
 
-    sparkline, completed_turns = recent_turn_history(tail, limit=8) if (tail and not loading) else ([], 0)
+    sparkline, completed_turns = recent_turn_history(tail) if (tail and not loading) else ([], 0)
 
     # Session cumulative totals (strictly scoped to the entire conversation!)
     totals = (getattr(tail, 'totals', None) or {}) if (tail and not loading) else {}
@@ -561,8 +545,6 @@ def build_hud_snapshot(
             tone='danger', pace_gap=lowest_quota['pace_gap'],
             action=None,
         )
-    elif avg_short not in ('—', '--') and not avg_short.endswith('轮'):
-        pill_secondary = dict(text=f'均 {avg_short}', tone='muted', action=None)
     elif lowest_quota:
         pill_secondary = dict(text=lowest_quota['remaining_text'], tone='quota',
                               pace_gap=lowest_quota['pace_gap'], action=None)
@@ -597,9 +579,6 @@ def build_hud_snapshot(
             speed_value=speed_value,
             speed_numeric=None if loading else rate,
             speed_unit='tok/s',
-            recent_avg_value=avg_full,
-            recent_avg_short=avg_short,
-            recent_avg_numeric=None if loading else (recent or {}).get('tokens_per_second'),
             duration_ms=duration_ms,
             duration_text=duration_text,
             timing=perf.get('timing', {}) if not loading else {},

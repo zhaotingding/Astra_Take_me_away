@@ -14,13 +14,14 @@ import re
 import sys
 import time
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QUrl, QVariantAnimation
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QBrush,
     QColor,
     QCursor,
+    QDesktopServices,
     QFont,
     QFontMetricsF,
     QLinearGradient,
@@ -40,6 +41,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from composer import composer_inks
@@ -62,6 +64,7 @@ import release
 WM_MOUSEACTIVATE = 0x0021
 MA_NOACTIVATE = 3
 WRAPPED_TEXT = Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWrapAnywhere
+ANTTRAIL_URL = 'https://github.com/zhaotingding/anttrail'
 
 
 def _qcolor(hex_str, alpha=255):
@@ -456,7 +459,6 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         self.app_active = True
         self.loading = False
         self.total = 1_298_000
-        self.recent = {'tokens_per_second': 36.8}
         self._demo_started_at = time.monotonic()
         self._apply_demo_state('calibrated')
 
@@ -1232,6 +1234,8 @@ class QtHUDWindow(QWidget, RuntimeEngine):
     def _trigger_action(self, action):
         if action == 'version':
             self.show_settings()
+        elif action == 'anttrail':
+            self._show_anttrail()
         elif action.startswith('context-'):
             self.context_open = not self.context_open
             self.draw()
@@ -1311,6 +1315,48 @@ class QtHUDWindow(QWidget, RuntimeEngine):
                                center_uncovered=self.desktop_colors.is_uncovered([(center.x(), center.y())], {int(surface.winId())}),
                                bounds=[g.x(), g.y(), g.width(), g.height()])
         return value
+
+    def _show_anttrail(self):
+        # 介绍在本机显示，只有点击项目链接才交给默认浏览器。
+        rect = next(r for r, action, _ in self._hit_regions if action == 'anttrail')
+        theme = self._active_theme()
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        menu.setStyleSheet(
+            f"QMenu{{background:{theme['surface']};border:1px solid {theme['dim']};padding:5px;}}"
+            f"QMenu::item{{color:{theme['accent']};font:12px 'Segoe UI';padding:7px 10px;}}"
+            f"QMenu::item:selected{{background:{theme['tile']};}}")
+        intro = QLabel(
+            f"<b>AntTrail · 蚁径</b>　<span style='color:{theme['accent']}'>一蚁探路，群蚁成径。</span>"
+            "<p>第一次跑通测试，Agent 把步骤写成 Skill。<br>"
+            "换个对话或客户端，再说一句「跑测试」，<br>"
+            "下一位 Agent 就能按需自动加载这份经验。</p>"
+            f"<span style='color:{theme['muted']}'>点开引用可查看原文，流程变了就更新原 Skill。</span>")
+        intro.setFixedWidth(300)
+        intro.setWordWrap(True)
+        intro.setStyleSheet(f"color:{theme['fg']};font:12px 'Microsoft YaHei UI';padding:8px 10px;")
+        description = QWidgetAction(menu)
+        description.setDefaultWidget(intro)
+        menu.addAction(description)
+        link = menu.addAction(ANTTRAIL_URL + '  ↗')
+        self._tooltip.hide()
+        self._collapse_timer.stop()
+        self._menu_open = True
+
+        def done():
+            self._menu_open = False
+            if not self.closed:
+                self._hover_after_input()
+
+        def open_project():
+            if not QDesktopServices.openUrl(QUrl(ANTTRAIL_URL)):
+                self._show_toast('无法打开浏览器，请从使用说明访问 AntTrail')
+
+        menu.aboutToHide.connect(done)
+        link.triggered.connect(open_project)
+        anchor = self.mapToGlobal((rect.topRight() * self.render_scale).toPoint())
+        size = menu.sizeHint()
+        menu.popup(anchor - QPoint(size.width(), size.height()+4))
 
     def _show_context_menu(self, global_pos: QPoint):
         self._tooltip.hide()
@@ -1778,13 +1824,14 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.setPen(QColor(dot_color))
         p.drawText(brect, Qt.AlignCenter, badge_txt)
 
-        # Bottom summary line: Recent 2-turn avg + lowest quota chip
+        # Bottom summary line: completed turns and quota.
         p.setFont(self._font(11))
         p.setPen(QColor(theme['muted']))
-        p.drawText(QRectF(16.0, 84.0, 72.0, 20.0), Qt.AlignVCenter | Qt.AlignLeft, '近 2 轮均速')
-        p.setFont(self._font(11.5, medium=True, mono=snap['turn']['recent_avg_numeric'] is not None))
+        p.drawText(QRectF(16.0, 84.0, 48.0, 20.0), Qt.AlignVCenter | Qt.AlignLeft, '已完成')
+        p.setFont(self._font(11.5, medium=True))
         p.setPen(QColor(theme['fg']))
-        p.drawText(QRectF(86.0, 84.0, 118.0, 20.0), Qt.AlignVCenter | Qt.AlignLeft, snap['turn']['recent_avg_value'])
+        done = '—' if self.loading else f"{snap['turn']['completed_turns']} 轮"
+        p.drawText(QRectF(62.0, 84.0, 118.0, 20.0), Qt.AlignVCenter | Qt.AlignLeft, done)
 
         lq = snap['lowest_quota']
         if lq:
@@ -2223,7 +2270,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.drawText(badge, Qt.AlignCenter, QFontMetricsF(p.font()).elidedText(text, Qt.ElideRight, width-6))
         self._hit_regions.append((badge, 'speed-mode', tip))
 
-        # 速度大读数独占左侧，右侧按缓存、均速、完成轮数排列。
+        # 实时速度右侧平分给缓存命中率和已完成轮数。
         y += 23.0
         turn, session = snap['turn'], snap['session']
         speed = turn['speed_value']
@@ -2245,16 +2292,14 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         p.drawText(QRectF(pad, y+36, max(42, number_width), 16), Qt.AlignCenter, 'tok/s')
 
         x = pad + max_width + 4
-        side = w - pad - x
-        stats = [('缓存命中', session['cache_hit_text'], .30, theme['ok']),
-                 ('近 2 轮均速', turn['recent_avg_value'], .42, theme['fg']),
-                 ('已完成', str(turn['completed_turns'])+' 轮' if not self.loading else '—', .28, theme['fg'])]
-        for name, value, part, ink in stats:
-            cw = side * part
-            p.setFont(self._font(10))
+        cw = (w - pad - x) / 2
+        stats = [('缓存命中', session['cache_hit_text'], theme['ok']),
+                 ('已完成', str(turn['completed_turns'])+' 轮' if not self.loading else '—', theme['fg'])]
+        for name, value, ink in stats:
+            p.setFont(self._font(11))
             p.setPen(QColor(theme['muted']))
             p.drawText(QRectF(x, y+5, cw, 16), Qt.AlignCenter, name)
-            font = self._font(13, medium=True, mono='轮' not in value and value != '记录不完整')
+            font = self._font(15, medium=True, mono='轮' not in value)
             while font.pixelSize()>9 and QFontMetricsF(font).horizontalAdvance(value)>cw-4:
                 font.setPixelSize(font.pixelSize()-1)
             p.setFont(font)
@@ -2377,7 +2422,14 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         y = layout.cost_heading
         p.setFont(self._font(11, medium=True))
         p.setPen(QColor(theme['fg']))
-        p.drawText(QRectF(pad, y, w-2*pad, 17), Qt.AlignVCenter, '费用估算 · 美元')
+        p.drawText(QRectF(pad, y, 150, 17), Qt.AlignVCenter, '费用估算 · 美元')
+        entry = QRectF(w-pad-94, y-1, 94, 19)
+        self._hit_regions.append((entry, 'anttrail', 'AntTrail · 蚁径  —  查看 Skill 自加载介绍'))
+        accent = theme['accent']
+        self._draw_rounded_box(p, entry, 6, _qcolor(accent, 45 if self._hover_target == 'anttrail' else 21))
+        p.setFont(self._font(10.5, medium=True))
+        p.setPen(QColor(accent))
+        p.drawText(entry, Qt.AlignCenter, 'AntTrail · 蚁径  ›')
         for i, (scope, label) in enumerate(cost_buttons(cost, self.cost_scope)):
             col = (w-2*pad)/2
             action = 'cost-' + scope

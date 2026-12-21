@@ -120,7 +120,6 @@ class HUDModelTests(unittest.TestCase):
         t.consume(end('t2', 100000, 55))
 
         perf = t.performance()
-        recent = t.recent_average()
         snapshot = build_hud_snapshot(
             thread='s1',
             sessions=[dict(id='s1', name='重新设计统计插件 UI')],
@@ -129,7 +128,6 @@ class HUDModelTests(unittest.TestCase):
             tail=t,
             rate=perf['tokens_per_second'],
             performance=perf,
-            recent=recent,
             total=t.totals['total_tokens'],
             windows=[
                 dict(window_minutes=300, remaining_percent=22, resets_at=2000 + 8100),
@@ -189,9 +187,9 @@ class HUDModelTests(unittest.TestCase):
         self.assertFalse(points[1]['valid'])
         self.assertIsNone(points[1]['rate'])
 
-    def test_trend_keeps_eight_rounds_even_when_cache_is_absent(self):
+    def test_trend_keeps_ten_rounds_even_when_cache_is_absent(self):
         t = SessionTelemetry(Path('unused'), 's1')
-        for i in range(10):
+        for i in range(12):
             a = amount(i=100, o=20, c=0)
             if i == 8:
                 del a['cached_input_tokens']
@@ -199,9 +197,10 @@ class HUDModelTests(unittest.TestCase):
                           end(str(i), 2000, i*3+2)):
                 t.consume(event)
         points, count = recent_turn_history(t)
-        self.assertEqual(count, 10)
-        self.assertEqual([pt['number'] for pt in points], list(range(3, 11)))
-        self.assertEqual([p['rate'] for p in points], [10.0] * 8)
+        self.assertEqual(count, 12)
+        self.assertEqual([pt['number'] for pt in points], list(range(3, 13)))
+        self.assertEqual([p['rate'] for p in points], [10.0] * 10)
+        self.assertEqual(build_hud_snapshot(tail=t)['turn']['sparkline'], points)
 
     def test_feedback_banner_assigns_direct_click_actions(self):
         err = build_hud_snapshot(error='日志读取失败 · PermissionError', loading=True, now_mono=100)

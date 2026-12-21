@@ -2,7 +2,7 @@
 
 [简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-**Windows x64** · Codex Desktop · v1.0.6
+**Windows x64** · Codex Desktop · v1.0.7
 
 ## 简体中文
 
@@ -10,7 +10,7 @@
 
 | 想了解什么 | 在浮窗里看哪里 |
 | --- | --- |
-| 为什么这一轮慢了？ | 「本轮实时」显示首 Token 延迟、模型与工具耗时估算，以及最近 8 轮速度趋势。 |
+| 为什么这一轮慢了？ | 「本轮实时」显示首 Token 延迟、模型与工具耗时估算，以及最近 10 轮速度趋势。 |
 | 上下文快满了吗？ | 「上下文窗口」突出占用最多的三类内容，悬停查看 Token 数和比例。 |
 | 额度用得快吗？ | 「账户额度」比较剩余额度和剩余时间，用绿、黄、红提示使用节奏。Plus 的 5 小时窗口在上，7 天窗口在下。「费用估算」按公开单价估算美元费用。 |
 | 本轮记录了什么模型和推理档位？ | 卡片第一行显示日志中的模型和推理强度。第二行显示本对话最近的独立抽检时间，灯色对照 Dubias 第一候选和抽检目标。 |
@@ -23,6 +23,8 @@
 
 **用量与检测边界**　日常监测读取本机日志，不额外调用模型。自动抽检默认关闭。开启后，命中时按该轮记录的推理档位独立请求 Astra 6.3。可设置样本特征异常时最多补抽 1 或 2 次，默认不补抽。每次请求都消耗账户额度，不携带当前聊天正文。结果无法证明原回答使用的模型或算力。
 
+**[AntTrail · 蚁径](https://github.com/zhaotingding/anttrail)**　第一次跑通测试，Agent 把步骤写成 Skill。换个对话或客户端，再说一句「跑测试」，下一位 Agent 就能按需自动加载这份经验。点击浮窗费用标题右侧的 AntTrail 查看介绍和项目链接。
+
 [使用说明](使用说明.md) · [协作规范](AGENTS.md) · [开发与发布](installer/RELEASE.md) · [第三方组件](installer/THIRD-PARTY.md)
 
 ## English
@@ -31,7 +33,7 @@ Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it
 
 | Question | Where to look in the Chinese interface |
 | --- | --- |
-| Why was this turn slow? | **本轮实时** shows time to first token, estimated model and tool time, and speed across the last eight turns. |
+| Why was this turn slow? | **本轮实时** shows time to first token, estimated model and tool time, and speed across the last ten turns. |
 | What fills the context window? | **上下文窗口** highlights the three largest categories. Hover over a segment for token counts and percentages. |
 | Am I using quota too quickly? | **账户额度** compares the share of quota left with the share of time left. Green means extra capacity, yellow means on pace, and red means slow down. For Plus, the 5-hour window appears above the 7-day window. **费用估算** estimates costs in USD using public rates. |
 | What model and reasoning effort were recorded? | The card shows the logged model and effort above the last independent probe time for this chat. The light compares the top Dubias candidate with the probe target. |
@@ -43,6 +45,8 @@ Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it
 3. Open a conversation in Codex Desktop and expand the overlay. Click the version number to check for updates.
 
 **Usage and interpretation**　Routine monitoring reads local logs without sending extra model requests. Automatic probes are off by default. Each probe requests Astra 6.3 at the reasoning effort logged for the triggering turn. You can allow one or two extra attempts if the detector rejects the number sequence. Retries are off by default. Each request consumes quota and omits the current conversation text. Results cannot establish which model or compute budget served the original response.
+
+**[AntTrail](https://github.com/zhaotingding/anttrail)** lets an agent save a working setup as a project skill. An agent in a new chat or another client can load the steps when needed, cite the source, and update them as the project changes. Click AntTrail beside the cost heading for details and a link to the project.
 
 [User guide (中文)](使用说明.md) · [Contribution guidelines (中文)](AGENTS.md) · [Development and release (中文)](installer/RELEASE.md) · [Third-party notices](installer/THIRD-PARTY.md)
 

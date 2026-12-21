@@ -103,6 +103,29 @@ class HUDInteractionTests(unittest.TestCase):
                 self.assertEqual(w._hover_target, action)
                 self.assertFalse(w.grab().isNull())
 
+    def test_ten_speed_points_without_average_column(self):
+        w = self.w
+        snap = w.hud_snapshot()
+        snap['turn']['sparkline'] = [
+            dict(valid=True, rate=30+i, number=10+i, duration_ms=1000, output_tokens=30+i)
+            for i in range(10)]
+        drawn = []
+        class Recorder(QPainter):
+            def drawText(self, *args):
+                drawn.extend(x for x in args if isinstance(x, str))
+                return super().drawText(*args)
+        with patch.object(w, 'hud_snapshot', return_value=snap):
+            self.expand()
+            for i in range(10):
+                self.mouse(QEvent.MouseMove, self.hit(f'trend-{i}'))
+                drawn.clear()
+                with patch('hud_qt.QPainter', Recorder):
+                    w.grab()
+                self.assertTrue(any(f'近 10 轮    #{10+i}' in x for x in drawn))
+                self.assertFalse(any('均速' in x for x in drawn))
+                self.assertIn('缓存命中', drawn)
+                self.assertIn('已完成', drawn)
+
     def test_plus_dual_clocks_are_independent_and_clear_on_pro(self):
         w = self.w
         now = time.time()
@@ -276,6 +299,39 @@ class HUDInteractionTests(unittest.TestCase):
                 w._update_appearance()
                 self.assertIn('系统提示', w._tooltip._text)
                 self.assertIn('66.00%', w._tooltip._text)
+
+    def test_anttrail_previews_locally_and_only_opens_the_explicit_link(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtWidgets import QMenu
+        w = self.w
+        self.expand()
+        height = w.logical_height
+        rects = {action: rect for rect, action, _ in w._hit_regions}
+        self.assertLess(rects['anttrail'].bottom(), rects['cost-session'].top())
+        with patch('hud_qt.QDesktopServices.openUrl', return_value=True) as browser:
+            for dismiss in (True, False):
+                point = self.hit('anttrail')
+                self.mouse(QEvent.MouseButtonPress, point)
+                self.mouse(QEvent.MouseButtonRelease, point)
+                self.app.processEvents()
+                menu = self.app.activePopupWidget()
+                self.assertIsInstance(menu, QMenu)
+                intro = menu.actions()[0].defaultWidget().text()
+                self.assertIn('AntTrail', intro)
+                self.assertIn('Skill', intro)
+                self.assertIn('自动加载', intro)
+                browser.assert_not_called()
+                if dismiss:
+                    QTest.keyClick(menu, Qt.Key_Escape)
+                    browser.assert_not_called()
+                else:
+                    link = menu.actions()[-1]
+                    QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(link).center())
+                    browser.assert_called_once_with(QUrl('https://github.com/zhaotingding/anttrail'))
+                self.app.processEvents()
+                self.assertFalse(w._menu_open)
+                self.assertIsNone(w.cost_scope)
+                self.assertEqual(w.logical_height, height)
 
     def test_amount_click_toggles_and_switches_scopes_and_survives_a_live_refresh(self):
         w = self.w
