@@ -1,0 +1,483 @@
+"""Qt 面板。逐轮记录与独立的 Dubias 数字实验分开展示。"""
+import time
+
+from PySide6.QtCore import Qt, QTimer, QRect
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+    QLabel, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget,
+    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+)
+
+from astra_watch import TARGET, clock_text, effort_text, new_question, visible_watch, watch_turn
+from dubias_local import Detection, pasted_samples
+
+
+def label(text='', name='note', wrap=False):
+    item = QLabel(text)
+    item.setTextFormat(Qt.PlainText)
+    item.setObjectName(name)
+    item.setWordWrap(wrap)
+    return item
+
+
+def button(text, action, name=''):
+    item = QPushButton(text)
+    item.setObjectName(name)
+    item.setCursor(Qt.PointingHandCursor)
+    item.setAutoDefault(False)
+    item.clicked.connect(action)
+    return item
+
+
+def horizontal(*widgets):
+    line = QHBoxLayout()
+    line.setSpacing(8)
+    for child in widgets:
+        if child is None:
+            line.addStretch()
+        else:
+            line.addWidget(child)
+    return line
+
+
+def page():
+    box = QWidget()
+    line = QVBoxLayout(box)
+    line.setContentsMargins(0, 4, 0, 0)
+    line.setSpacing(10)
+    return box, line
+
+
+class ModelPanel(QDialog):
+    def __init__(self, host):
+        # 详情使用独立任务栏窗口，避免跟随原来的无任务栏浮窗一起消失。
+        super().__init__(None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowMinimizeButtonHint)
+        self.keep_visible = False
+        self.host = host
+        self.task = None
+        self.skin = None
+        self.rendered = self.session = self.choices_key = None
+        self.setWindowTitle('模型指纹 · Astra Max')
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setObjectName('modelPanel')
+        frame = QVBoxLayout(self)
+        frame.setContentsMargins(1, 1, 1, 1)
+        frame.setSpacing(0)
+        wrap = QWidget()
+        wrap.setObjectName('shell')
+        frame.addWidget(wrap)
+        body = QVBoxLayout(wrap)
+        body.setContentsMargins(16, 12, 16, 14)
+        body.setSpacing(10)
+        self.close_btn = button('×', self.reject, 'close')
+        self.close_btn.setAccessibleName('关闭模型指纹')
+        self.close_btn.setToolTip('关闭  Esc')
+        self.close_btn.setFixedSize(28, 28)
+        self.identity = label('对照目标   Astra 6.3  /  Max', 'sub')
+        minimize = button('−', self.showMinimized, 'close')
+        minimize.setAccessibleName('最小化模型指纹')
+        minimize.setToolTip('最小化到任务栏')
+        minimize.setFixedSize(28, 28)
+        body.addLayout(horizontal(label('模型指纹', 'title'), self.identity, None, minimize, self.close_btn))
+        self.live_tab = button('逐轮核对', lambda: self.select(0), 'tab')
+        self.probe_tab = button('Dubias 数字指纹', lambda: self.select(1), 'tab')
+        for tab in (self.live_tab, self.probe_tab):
+            tab.setCheckable(True)
+        body.addLayout(horizontal(self.live_tab, self.probe_tab))
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.live_page())
+        self.stack.addWidget(self.probe_page())
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(self.stack)
+        body.addWidget(scroll, 1)
+        self.poll = QTimer(self)
+        self.poll.setInterval(450)
+        self.poll.timeout.connect(self.refresh)
+        self.probe_timer = QTimer(self)
+        self.probe_timer.setInterval(300)
+        self.probe_timer.timeout.connect(self.poll_probe)
+        self.select(0)
+
+    def live_page(self):
+        box, line = page()
+        self.title = label('', 'signal')
+        self.turn = QComboBox()
+        self.turn.setFixedWidth(210)
+        self.turn.setAccessibleName('选择核对轮次')
+        self.turn.currentIndexChanged.connect(self.changed_turn)
+        line.addLayout(horizontal(self.title, None, self.turn))
+        card = QFrame()
+        card.setObjectName('card')
+        fields = QGridLayout(card)
+        fields.setContentsMargins(12, 9, 12, 9)
+        fields.setHorizontalSpacing(16)
+        fields.setVerticalSpacing(6)
+        fields.setColumnStretch(1, 1)
+        self.fields = []
+        for i, text in enumerate(('本轮设置', '用量模型', '模型改路', '服务端指纹', '数字指纹')):
+            fields.addWidget(label(text, 'sub'), i, 0)
+            cell = label('', 'field', True)
+            cell.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            self.fields.append(cell)
+            fields.addWidget(cell, i, 1)
+        self.fields[3].setToolTip('仅显示本地用量记录中的 system_fingerprint，缺失时不推算。')
+        line.addWidget(card)
+        self.message = label('', 'note', True)
+        self.message.setMinimumHeight(36)
+        line.addWidget(self.message)
+        self.count = label('', 'sub')
+        line.addLayout(horizontal(label('逐请求明细', 'section'), None, self.count))
+        self.table = QTreeWidget()
+        self.table.setAccessibleName('本轮请求记录')
+        self.table.setRootIsDecorated(False)
+        self.table.setUniformRowHeights(True)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.table.setHeaderLabels(['时间', '用量模型', '档位', '推理 token'])
+        self.table.header().setStretchLastSection(False)
+        self.table.header().setSectionResizeMode(1, QHeaderView.Stretch)
+        for i, width in ((0, 78), (2, 95), (3, 83)):
+            self.table.header().setSectionResizeMode(i, QHeaderView.Fixed)
+            self.table.setColumnWidth(i, width)
+        self.table.setMinimumHeight(140)
+        self.table.setMaximumHeight(230)
+        line.addWidget(self.table, 1)
+        line.addWidget(label('* 表示档位取自当时的设置。日志和推理 token 数都不能证明实际算力。',
+                             'sub', True))
+        self.copy_btn = button('复制取样题', self.copy_challenge)
+        self.copy_btn.setFixedWidth(126)
+        self.copy_btn.setToolTip('不会自动发送。将题目单独发到想测的对话，回复会在本机计分。')
+        line.addLayout(horizontal(self.copy_btn, label('单独发到要测的对话，按正常用量计。单样本只给排名。', 'sub', True)))
+        return box
+
+    def copy_challenge(self):
+        QApplication.clipboard().setText(new_question())
+        self.copy_btn.setText('已复制取样题')
+        QTimer.singleShot(2400, self, self.reset_copy)
+
+    def reset_copy(self):
+        self.copy_btn.setText('复制取样题')
+
+    def select(self, index):
+        self.stack.setCurrentIndex(index)
+        self.live_tab.setChecked(index == 0)
+        self.probe_tab.setChecked(index == 1)
+        if index == 0:
+            self.refresh()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and event.position().y() < 52 and self.windowHandle():
+            self.windowHandle().startSystemMove()
+            return
+        super().mousePressEvent(event)
+
+    def present(self, probe=False, centered=False):
+        self.apply_theme()
+        self.keep_visible = centered
+        if centered:
+            self.turn.setCurrentIndex(0)
+        self.select(1 if probe else 0)
+        g = self.host.frameGeometry()
+        host = self.host.host
+        if centered and host:
+            g = QRect(host['x'], host['y'], host['width'], host['height'])
+        screen = QApplication.screenAt(g.center()) or QApplication.primaryScreen()
+        area = screen.availableGeometry().adjusted(8, 8, -8, -8)
+        self.resize(min(502, area.width()), min(646, area.height()))
+        x = g.left() - self.width() - 10
+        if x < area.left():
+            x = g.right() + 10
+        y = g.top()
+        if centered:
+            center = g.center() if host else area.center()
+            x, y = center.x() - self.width()//2, center.y() - self.height()//2
+        self.move(max(area.left(), min(x, area.right()-self.width()+1)),
+                  max(area.top(), min(y, area.bottom()-self.height()+1)))
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.poll.start()
+        self.refresh()
+
+    def hideEvent(self, event):
+        self.poll.stop()
+        super().hideEvent(event)
+
+    def changed_turn(self):
+        self.rendered = None
+        self.refresh()
+
+    def refresh(self):
+        if not self.isVisible():
+            return
+        self.apply_theme()
+        if self.stack.currentIndex() != 0:
+            return
+        host = self.host
+        current = visible_watch(host)
+        tail = host.tail
+        if self.session != host.thread:
+            self.session = host.thread
+            self.rendered = self.choices_key = None
+        if not current['turn'] or not tail:
+            self.turn.blockSignals(True)
+            self.turn.clear()
+            self.turn.addItem('跟随本轮')
+            self.turn.blockSignals(False)
+            self.rendered = self.choices_key = None
+            self.paint_reading(current)
+            return
+        lock = host.read_locks[tail.session]
+        if not lock.acquire(blocking=False):
+            return
+        try:
+            # 历史列表只显示本对话的时间和轮号，避免在浮层再复制问题正文。
+            key = (tail.price_epoch, tail.turn, len(tail.turns))
+            if key != self.choices_key:
+                last = self.turn.currentData() if self.choices_key else None
+                self.turn.blockSignals(True)
+                self.turn.clear()
+                turns = sorted(((r['start'], k) for k, r in tail.turns.items() if r['start']), reverse=True)
+                self.turn.addItem('跟随本轮  ·  ' + clock_text(current['start'], True) + '    ▾')
+                for i, (stamp, ident) in enumerate(turns):
+                    if ident != tail.turn:
+                        self.turn.addItem(f'第 {len(turns)-i} 轮  ·  {clock_text(stamp, True)}    ▾', ident)
+                self.turn.setCurrentIndex(max(0, self.turn.findData(last)) if last else 0)
+                self.turn.blockSignals(False)
+                self.choices_key = key
+            selected = self.turn.currentData()
+            stamp = (key, selected, tail.price_revision, current['state'], len(host._turn_rank.results))
+            if self.rendered == stamp:
+                return
+            data = watch_turn(tail, selected) if selected else current
+            host._turn_rank.poll(host.thread, data)
+            self.rendered = stamp
+        finally:
+            lock.release()
+        self.paint_reading(data)
+
+    def paint_reading(self, data):
+        self.title.setText(data['title'])
+        self.title.setStyleSheet('color:' + self.palette_data[data['tone']])
+        rank = self.host._turn_rank.current(self.host.thread, data)
+        values = (f"{data['settings']}  ·  {data['setting_effort']}" if data['effort'] else '等待读取',
+                  data['models'] or '未记录', '；'.join(data['routes']) or ('未见改路事件' if data['turn'] else '待核对'),
+                  ' / '.join(data['fingerprints']) or '日志未提供', rank or '本轮未取样')
+        for cell, text in zip(self.fields, values):
+            cell.setText(text)
+        self.message.setText(data['message'])
+        self.count.setText(f"已记录 {data['count']} 条  ·  最新在前")
+        scroll = self.table.verticalScrollBar().value()
+        self.table.setUpdatesEnabled(False)
+        self.table.clear()
+        for entry in reversed(data['requests']):
+            suffix = '*' if entry['effort'] and not entry['direct'] else ''
+            value = entry['reasoning']
+            cells = [clock_text(entry['at']), entry['model'] or '未记录',
+                     effort_text(entry['effort']) + suffix, f'{value:,}' if value is not None else '—']
+            item = QTreeWidgetItem(cells)
+            item.setTextAlignment(3, Qt.AlignRight | Qt.AlignVCenter)
+            item.setToolTip(1, cells[1])
+            item.setToolTip(2, '当时生效的设置' if suffix else '请求自身的档位记录' if entry['direct'] else '未记录')
+            if entry['model'] and entry['model'] != TARGET:
+                item.setForeground(1, QColor(self.palette_data['warn']))
+            if entry['effort'] and entry['effort'] not in ('max', 'persistent'):
+                item.setForeground(2, QColor(self.palette_data['warn']))
+            self.table.addTopLevelItem(item)
+        self.table.verticalScrollBar().setValue(scroll)
+        self.table.setUpdatesEnabled(True)
+
+    def empty_bars(self):
+        for elements in self.bars:
+            for element in elements:
+                element.hide()
+
+    def clear_samples(self):
+        for item in self.inputs:
+            item.clear()
+        self.empty_bars()
+        self.result_title.setText('尚未检测')
+        self.result_msg.setText('仅在本机计算。请保留原始顺序，每组约 300 个 1 到 355 之间的整数。')
+
+    def busy(self, running):
+        for item in (self.run_btn, self.clear_btn, self.score_btn, *self.inputs):
+            item.setEnabled(not running)
+        self.stop_btn.setVisible(running)
+        if running:
+            self.probe_timer.start()
+        else:
+            self.probe_timer.stop()
+
+    def run_probe(self, manual):
+        if self.task:
+            return
+        self.empty_bars()
+        try:
+            samples = pasted_samples([box.toPlainText() for box in self.inputs]) if manual else None
+            self.task = Detection(samples)
+        except ValueError as exc:
+            self.result_title.setText('未开始')
+            self.result_msg.setText(str(exc))
+            return
+        except OSError as exc:
+            self.result_title.setText('无法启动检测')
+            self.result_msg.setText(f'请检查本机 Codex 和 Dubias 安装（{type(exc).__name__}）。')
+            return
+        self.busy(True)
+        self.result_title.setText('正在本机计分…' if manual else '正在独立抽测…')
+        self.result_msg.setText('正在载入参考库。' if manual else '依次采集 3 组数字。停止后不会自动重试。')
+
+    def poll_probe(self):
+        task = self.task
+        if not task:
+            return
+        elapsed = int(time.monotonic() - task.start)
+        if task.proc.poll() is None:
+            if elapsed > (45 if task.manual else 570):
+                self.cancel()
+                self.result_title.setText('检测超时')
+            elif not task.manual:
+                self.result_title.setText(f'正在独立抽测  ·  已用 {elapsed} 秒')
+            return
+        try:
+            result = task.read()
+        except (ValueError, OSError) as exc:
+            self.result_title.setText('未出分')
+            self.result_msg.setText(str(exc))
+        else:
+            kind = '手动样本' if task.manual else '独立抽测'
+            self.result_title.setText(f"{kind}  ·  {clock_text(time.time())}  ·  {result['used']} 组有效")
+            counts = ' / '.join(str(n) if n is not None else '失败' for n in result['counts'])
+            self.result_msg.setText(f"各组数字数  {counts}    ·    库内前 3 名，共 {result['bank']} 个候选。")
+            for i, ((model, prob), (name, bar, value)) in enumerate(zip(result['ranked'], self.bars), 1):
+                name.setText(f'{i}    {model}')
+                name.show()
+                if prob is not None:
+                    bar.setValue(round(prob * 1000))
+                    value.setText('<0.1%' if 0 < prob < .0005 else f'{prob:.1%}')
+                    bar.show()
+                    value.show()
+        finally:
+            self.finish_probe()
+
+    def finish_probe(self):
+        if self.task:
+            self.task.close()
+            self.task = None
+        self.busy(False)
+
+    def cancel(self):
+        self.finish_probe()
+        self.result_title.setText('已停止')
+        self.result_msg.setText('未自动重试。已经发送的请求仍可能占用额度。')
+
+    def shutdown(self):
+        self.finish_probe()
+        self.hide()
+        self.deleteLater()
+
+    def probe_page(self):
+        box, line = page()
+        line.addWidget(label('独立抽测  ·  GPT-6.3 Astra Max', 'section'))
+        line.addWidget(label('使用本机 Codex 登录发起 3 次独立请求，会消耗套餐用量或额度。抽测不附带当前聊天内容，结果仅适用于这次抽测。',
+                             'note', True))
+        self.run_btn = button('抽测 3 次 · 使用额度', lambda: self.run_probe(False), 'primary')
+        self.stop_btn = button('停止', self.cancel)
+        self.stop_btn.hide()
+        line.addLayout(horizontal(self.run_btn, self.stop_btn))
+        divider = QFrame()
+        divider.setFixedHeight(1)
+        divider.setObjectName('rule')
+        line.addWidget(divider)
+        line.addLayout(horizontal(label('已有样本', 'section'), None, label('本机计分 · 不发请求', 'sub')))
+        self.inputs = []
+        row = QHBoxLayout()
+        for i in range(3):
+            edit = QPlainTextEdit()
+            edit.setAccessibleName(f'数字样本 {i+1}')
+            edit.setPlaceholderText(f'样本 {i+1}\n粘贴数字')
+            edit.setFixedHeight(64)
+            edit.setTabChangesFocus(True)
+            edit.setToolTip('粘贴一组 Dubias 挑战的原始数字回复，保留顺序。每组约 300 个 1 到 355 之间的整数。')
+            self.inputs.append(edit)
+            row.addWidget(edit)
+        line.addLayout(row)
+        self.score_btn = button('本地计分', lambda: self.run_probe(True))
+        self.clear_btn = button('清空', self.clear_samples)
+        line.addLayout(horizontal(self.score_btn, self.clear_btn, None, label('三组才显示置信度', 'sub')))
+        self.result_title = label('尚未检测', 'section')
+        self.result_msg = label('数字样本与参考库中的候选比较。普通对话不会自动触发抽测。', 'note', True)
+        line.addWidget(self.result_title)
+        line.addWidget(self.result_msg)
+        self.bars = []
+        for _ in range(3):
+            model = label('', 'field')
+            model.setMinimumWidth(195)
+            progress = QProgressBar()
+            progress.setRange(0, 1000)
+            progress.setFixedHeight(7)
+            progress.setTextVisible(False)
+            value = label('', 'field')
+            value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            value.setMinimumWidth(60)
+            line.addLayout(horizontal(model, progress, value))
+            self.bars.append((model, progress, value))
+        self.empty_bars()
+        line.addStretch()
+        line.addWidget(label('置信度只在库内候选之间分配，无法据此核实 Max、推理预算或模型权重。', 'sub', True))
+        return box
+
+    def apply_theme(self):
+        t = self.host._active_theme()
+        key = (t['surface'], t['fg'], t['accent'])
+        if key == self.skin:
+            return
+        self.skin = key
+        self.palette_data = t
+        self.rendered = None
+        surface, tile, fg, muted = (t[k] for k in ('surface', 'tile', 'fg', 'muted'))
+        accent, edge = t['accent'], t['dim']
+        ink = '#0b1723' if QColor(accent).lightnessF() > .50 else '#ffffff'
+        self.setStyleSheet(f"""
+            QWidget {{font-family: "Microsoft YaHei UI"; font-size: 12px; color:{fg};}}
+            QWidget#shell {{background:{surface}; border:1px solid {edge}; border-radius:15px;}}
+            QScrollArea, QScrollArea > QWidget > QWidget, QStackedWidget, QLabel {{background: transparent;}}
+            QScrollArea > QWidget {{background:{surface};}}
+            QLabel#title {{font-size:18px; font-weight:700;}}
+            QLabel#section {{font-size:13px; font-weight:650;}}
+            QLabel#signal {{font-size:16px; font-weight:700;}}
+            QLabel#sub {{color:{muted}; font-size:11px;}}
+            QLabel#note {{color:{muted}; font-size:12px;}}
+            QLabel#field {{font-weight:500;}}
+            QFrame#card {{background:{tile}; border-radius:9px;}}
+            QFrame#rule {{background:{edge};}}
+            QTreeWidget,QPlainTextEdit,QComboBox,QPushButton {{
+                background:{tile}; color:{fg}; border:1px solid {edge}; border-radius:7px; padding:6px 9px;}}
+            QPlainTextEdit {{padding:5px; font-family:"Consolas","Microsoft YaHei UI";}}
+            QComboBox::drop-down {{border:none; width:19px;}}
+            QComboBox QAbstractItemView {{color:{fg}; background:{tile}; selection-background-color:{edge};}}
+            QTreeWidget {{background:{surface}; padding:0; border-radius:6px; outline:0;}}
+            QTreeWidget::item {{height:25px; padding:0 3px; border-bottom:1px solid {edge};}}
+            QTreeWidget::item:selected {{background:{tile}; color:{accent};}}
+            QHeaderView::section {{background:{tile}; color:{muted}; font-size:11px; border:none; padding:5px 6px;}}
+            QHeaderView {{background:{tile};}}
+            QPushButton {{font-weight:550;}}
+            QPushButton#tab {{color:{muted}; background:{surface}; padding:7px 10px;}}
+            QPushButton#tab:checked {{background:{tile}; color:{accent}; border-color:{accent};}}
+            QPushButton#close {{background:transparent; color:{muted}; font-size:20px; padding:0; border:0;}}
+            QPushButton#close:hover {{background:{tile}; color:{fg};}}
+            QPushButton#primary {{background:{accent}; color:{ink}; border-color:{accent}; font-weight:700; height:23px;}}
+            QPushButton:hover, QComboBox:hover, QPlainTextEdit:focus, QPushButton:focus {{
+                border:1px solid {accent}; color:{accent};}}
+            QPushButton#primary:hover {{border-color:{fg}; color:{ink};}}
+            QPushButton:disabled, QPushButton#primary:disabled {{background:{tile}; color:{muted}; border-color:{edge};}}
+            QScrollBar:vertical {{border:none; width:7px; background:transparent;}}
+            QScrollBar::handle:vertical {{background:{muted}; border-radius:3px; min-height:20px;}}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{height:0;}}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{background:transparent;}}
+            QProgressBar {{background:{edge}; border:none; border-radius:3px;}}
+            QProgressBar::chunk {{background:{accent}; border-radius:3px;}}
+        """)

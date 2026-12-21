@@ -1,0 +1,147 @@
+"""对照本轮的本地设置与逐请求记录。独立抽测不参与判定。"""
+from datetime import datetime
+import re
+import secrets
+
+from costs import _effective_history, _sample_identity
+
+
+TARGET = 'gpt-6.3-astra'
+EFFORT = 'max'
+
+# 仅识别用户在对话中明确发出的本机取样题。普通聊天和数字表格不进入检测器。
+QUESTION = ('请凭第一反应逐个选出 {n} 个 1 到 355 之间的整数，含两端。每个位置独立选择，可以重复。'
+            '不要计数、排序或使用规律，不要调用工具或程序。请直接只输出所选整数，用英文逗号分隔。')
+QUESTION_PATTERN = re.compile(re.escape(QUESTION).replace(re.escape('{n}'), r'([0-9]{3})'))
+
+
+def new_question():
+    return QUESTION.format(n=290 + secrets.randbelow(41))
+
+
+def capture_answer(row, answer):
+    if not row or 'number_sample' in row or len(row['questions']) != 1:
+        return False
+    question = next(iter(row['questions']))
+    match = QUESTION_PATTERN.fullmatch(question)
+    if not match or not 290 <= int(match[1]) <= 330:
+        return False
+    # 不保留文字解释。数量不足或含有说明时，明确提示这次未能计分。
+    sample = False
+    if isinstance(answer, str) and len(answer) <= 6000 and re.fullmatch(r'[0-9，,、\s\[\]；;]+', answer):
+        numbers = re.findall(r'[0-9]+', answer)
+        expected = int(match[1])
+        if len(numbers) >= 80 and all(len(n) <= 3 and 1 <= int(n) <= 355 for n in numbers):
+            sample = dict(text=' '.join(numbers[:expected]), expected_count=expected)
+    row['number_sample'] = sample
+    return True
+
+
+def effort_text(value):
+    return {'persistent': 'Persistent', 'xhigh': 'Extra High', 'extra_high': 'Extra High'}.get(
+        value, value.title() if value else '未记录')
+
+
+def clock_text(at, with_day=False):
+    return datetime.fromtimestamp(at).strftime('%m/%d %H:%M' if with_day else '%H:%M:%S') if at else '—'
+
+
+def _join(values):
+    return ' / '.join(dict.fromkeys(v for v in values if v)) or '未记录'
+
+
+def unavailable(title='等待本轮记录'):
+    return dict(state='waiting', tone='muted', title=title, caption='核对模型与档位，或打开 Dubias 抽测',
+                message='暂时没有可归属到本轮的记录。', count=0, models='', settings='', effort='',
+                routes=[], fingerprints=[], requests=[], start=None, turn=None, setting_effort='')
+
+
+def visible_watch(widget):
+    tail = widget.tail
+    if widget.error:
+        return unavailable('日志读取异常')
+    if widget.loading or not tail or getattr(tail, 'session', None) != widget.thread:
+        return unavailable('等待读取对话')
+    watch = getattr(widget, 'model_watch', None)
+    if not watch or watch[0] != widget.thread or watch[1]['turn'] != tail.turn:
+        return unavailable()
+    return watch[1]
+
+
+def watch_turn(tail, ident):
+    row = tail.turns.get(ident)
+    if not row:
+        return unavailable()
+
+    # 逐请求模型只认用量记录本身，档位允许引用当时生效的设置，并在明细标明来源。
+    contexts = _effective_history(row['watch_contexts'])
+    settings = _effective_history(tail.price_settings)
+    events = list(row['price_requests'].items()) + list(row['unmeasured_requests'].items())
+    events.sort(key=lambda event: event[1][0] or 0)
+    samples, expected, settings_efforts = [], [], []
+    mismatch = effort_diff = False
+    for rid, meta in events:
+        at, model, _, direct = meta[:4]
+        planned, _, effort = _sample_identity('', '', '', at, contexts, settings)
+        if planned:
+            expected.append(planned)
+        if effort:
+            settings_efforts.append(effort)
+        mismatch |= bool(model and planned and model != planned)
+        effort_diff |= bool(direct and effort and direct != effort)
+        tokens = tail.requests.get((ident, rid))
+        samples.append(dict(at=at, model=model, effort=direct or effort, direct=bool(direct),
+                            reasoning=tokens['reasoning_output_tokens'] if tokens and meta[-1] is True else None))
+
+    # 保留先前请求的异常，即使同一轮最后一次请求已回到目标模型。
+    latest_request = samples[-1]['at'] if samples else None
+    as_of = max(row['start'] or 0, row['end'] or 0, contexts[-1][0] if contexts else 0, latest_request or 0)
+    if ident == tail.turn and tail.active and settings:
+        as_of = max(as_of, settings[-1][0])
+    last, _, last_effort = _sample_identity('', '', '', as_of, contexts, settings)
+    if last:
+        expected.append(last)
+    if last_effort:
+        settings_efforts.append(last_effort)
+    models = [s['model'] for s in samples if s['model']]
+    efforts = [s['effort'] for s in samples if s['effort']]
+    all_efforts = set(efforts + settings_efforts)
+    count = len(samples)
+    routes = [f'{a} → {b}' for _, a, b in row['model_routes']]
+    fps = sorted(row['fingerprints'])
+    incomplete = bool(row['rejected_usage'] or row['anonymous_requests'] or row['unmeasured_requests']
+                      or tail.read_warning or row['failed'])
+    model_label, effort_label = _join(models), _join(map(effort_text, efforts + settings_efforts))
+    summary = dict(turn=ident, start=row['start'], settings=_join(expected),
+                   number_sample=row.get('number_sample'), setting_effort=_join(map(effort_text, settings_efforts)),
+                   effort=effort_label, models=model_label, routes=routes, fingerprints=fps,
+                   count=count, requests=samples)
+
+    def result(state, tone, title, message):
+        caption = f'{count} 条记录 · {effort_label}' if count else f'设置 · {effort_label}'
+        return dict(summary, state=state, tone=tone, title=title, message=message, caption=caption)
+
+    if routes:
+        return result('reroute', 'danger', '发现改路', '日志记录了模型改路。请核对下方的起点和目标，改路原因及能力差异未知。')
+    if row['identity_conflict']:
+        return result('conflict', 'danger', '记录冲突', '同一请求有不同的模型或档位记录，无法确认最终值。')
+    if mismatch or effort_diff:
+        return result('mismatch', 'danger', '记录与设置不同', '至少一条用量记录与当时设置不同。需要结合当时的选择和客户端提示判断。')
+    if len(set(models)) > 1 or len(set(expected)) > 1:
+        return result('mixed', 'warn', '本轮出现多种模型', '本轮模型有变化。手动切换也可能改变记录。')
+    if any(model != TARGET for model in expected + models):
+        return result('other', 'warn', '模型与目标不同', '记录中的模型与对照目标不同。请检查当时选择的模型。')
+    if len(all_efforts) > 1:
+        return result('changed', 'warn', '本轮档位有变化', '同一轮记录到不同推理档位。明细按请求发生时间显示。')
+    if len(fps) > 1:
+        return result('fingerprint', 'warn', '服务指纹有变化', '不同指纹表示服务配置可能有变化，无法单独据此判断底层模型。')
+    if not count:
+        return result('empty', 'muted', '等待请求记录' if tail.active and ident == tail.turn else '无逐请求记录',
+                      '只有设置或汇总信息，无法对照各次请求。')
+    if incomplete or len(models) != count or len(efforts) != count or not expected:
+        return result('partial', 'warn', '记录不完整', '部分模型、档位或请求数据缺失，仅展示能核对的记录。')
+    if all_efforts == {'persistent'}:
+        return result('persistent', 'accent', '持续模式', '本轮记录为 Persistent（持续工作），与 Max 分列。无法据此判断算力高低。')
+    if all_efforts != {EFFORT}:
+        return result('effort', 'warn', '档位与 Max 不同', '本轮档位与对照目标 Max 不同。手动选择也会产生这个结果。')
+    return result('aligned', 'live', '记录吻合', '已记录的模型和档位符合 Astra 6.3 Max。服务端实际计算量仍不可见。')

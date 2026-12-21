@@ -10,6 +10,8 @@ import uuid
 from lifecycle import runtime_dir
 from routing import UUID
 
+SHOW_PANEL = 'open-astra-panel'
+
 
 def instance_name(home):
     # Keep the mutex compatible with the pre-HUD widget during an upgrade.
@@ -55,17 +57,20 @@ class WidgetRequests:
             pending.unlink(missing_ok=True)
             request.unlink(missing_ok=True)
 
-    def receive(self, select):
+    def receive(self, select, show_panel=None):
         for request in sorted(self.folder.glob('*.request'), key=lambda p: p.name):
             try:
                 if time.time() - request.stat().st_mtime > 15:
                     request.unlink(missing_ok=True)
                     continue
                 ident = request.read_text(encoding='ascii')
-                if not UUID.fullmatch(ident):
+                if ident == SHOW_PANEL and show_panel:
+                    show_panel()
+                elif UUID.fullmatch(ident):
+                    select(ident)
+                else:
                     request.unlink(missing_ok=True)
                     continue
-                select(ident)
                 # A rename is also the acknowledgement. Only the mutex owner
                 # receives these requests, so this is the actual window PID.
                 request.replace(request.with_suffix(f'.{os.getpid()}.ack'))

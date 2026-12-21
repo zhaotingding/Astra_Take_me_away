@@ -1,0 +1,174 @@
+"""Dubias 独立抽测和手动样本的本地计分。仅在用户操作后启动。"""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+
+from astra_watch import TARGET, EFFORT
+from lifecycle import KillJob
+
+
+TOOLS = Path(__file__).resolve().parent.parent / 'dubias'
+CLI = TOOLS / 'node_modules' / 'lmfpd' / 'bin' / 'fpd.js'
+NODE = TOOLS / 'node.exe'
+
+
+def native_codex():
+    # 桌面客户端更新时更换带版本号的目录，不走当前项目或环境中的同名脚本。
+    root = Path(os.environ['LOCALAPPDATA']) / 'OpenAI' / 'Codex' / 'bin'
+    candidates = [item for item in root.glob('*/codex.exe') if item.is_file()]
+    if not candidates:
+        raise FileNotFoundError('找不到桌面版 Codex CLI')
+    return max(candidates, key=lambda path: path.stat().st_mtime_ns)
+
+
+def pasted_samples(blocks):
+    result = []
+    for i, block in enumerate(blocks, 1):
+        if not block.strip():
+            continue
+        if not re.fullmatch(r'[\d\s,，、\[\];；]+', block) or len(block) > 12000:
+            raise ValueError(f'样本 {i} 请只粘贴数字序列，去掉说明文字。')
+        digits = re.findall(r'\d+', block)
+        if not 80 <= len(digits) <= 1000 or any(len(s) > 3 or not 1 <= int(s) <= 355 for s in digits):
+            raise ValueError(f'样本 {i} 需含 80 至 1000 个整数，每个在 1 到 355 之间。')
+        result.append(dict(text=' '.join(digits), expected_count=len(digits)))
+    if not result:
+        raise ValueError('请至少粘贴一组数字。')
+    return result
+
+
+def read_result(raw, code):
+    try:
+        report = json.loads(raw)
+        one = report['rounds'][0]
+        result = one.get('analysis') or {}
+        rows = result.get('results') or []
+        if result.get('decision') == 'not_model':
+            raise ValueError('未出分。数字顺序不符合参考库特征，请使用模型的原始回答。')
+        if code or not rows or report.get('scored_rounds') != 1:
+            errors = ' '.join(str(s.get('error', '')) for s in one.get('samples', []))
+            details = (errors + ' ' + str(one.get('error', ''))).lower()
+            unknown = re.search(r'unknown configuration field .([a-z0-9_.-]+)', details)
+            if unknown:
+                raise ValueError(f'Codex CLI 无法识别配置项 {unknown[1]}，未进入模型取样。')
+            if 'error loading config.toml' in details:
+                raise ValueError('Codex CLI 读取配置时失败，未进入模型取样。')
+            if 'timed out' in details:
+                raise ValueError('抽测超时，未获得完整样本。未自动重试。')
+            if any(word in details for word in ('limit', 'quota', 'rate_limit')):
+                raise ValueError('抽测受额度或频率限制，未自动重试。')
+            if any(word in details for word in ('login', 'log in', 'unauthorized', 'sign in')):
+                raise ValueError('抽测未能使用 Codex 登录，请检查桌面端登录状态。')
+            if 'config' in details:
+                raise ValueError('Codex CLI 配置检查失败。请检查当前客户端与 Dubias 的兼容性。')
+            raise ValueError('未获得有效排名。请检查样本完整性或 Codex CLI，未自动重试。')
+        used = result['used_outputs']
+        ranked = []
+        for entry in rows[:3]:
+            prob = entry.get('probability') if used == 3 else None
+            ranked.append((entry['model'], prob))
+        # 只向界面公开数量和状态，不输出原始提示、答案、会话标识或命令行错误。
+        samples = [s['count'] if s.get('state') in ('complete', 'truncated') else None
+                   for s in one.get('samples', [])]
+        return dict(used=used, ranked=ranked, bank=report['bank']['models'], counts=samples)
+    except (json.JSONDecodeError, KeyError, IndexError, TypeError, AttributeError, UnicodeError) as exc:
+        raise ValueError(f'Dubias 未返回可识别的检测报告（退出码 {code}）。') from exc
+
+
+class Detection:
+    def __init__(self, samples=None):
+        self.manual = samples is not None
+        self.start = time.monotonic()
+        self.temp = tempfile.TemporaryDirectory(prefix='astra-numbers-')
+        self.output = tempfile.TemporaryFile('w+b')
+        self.job = self.proc = None
+        try:
+            command = [str(NODE), str(CLI), '--json', '--no-update-check']
+            if self.manual:
+                path = Path(self.temp.name) / 'numbers.json'
+                path.write_text(json.dumps(samples), encoding='utf-8')
+                command.extend(['--input', str(path)])
+            else:
+                # 每个挑战单独发给已登录的本机 Codex。禁止额外重试、分词探测和自动更新。
+                command.extend(['--codex-cli-path', str(native_codex()), '--model', TARGET,
+                                '--effort', EFFORT, '--count', '3', '--repeat', '1',
+                                '--parallel', '1', '--retries', '0', '--timeout', '180'])
+            # 只传 Windows 启动与网络环境，不传 API 密钥、工作目录或当前对话标识。
+            allowed = {'SYSTEMROOT', 'WINDIR', 'PATH', 'PATHEXT', 'COMSPEC', 'USERPROFILE',
+                       'USERNAME', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'PROGRAMDATA',
+                       'PROGRAMFILES', 'HOMEDRIVE', 'HOMEPATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'}
+            env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
+            self.proc = subprocess.Popen(command, cwd=self.temp.name, env=env, stdin=subprocess.DEVNULL,
+                                         stdout=self.output, stderr=subprocess.DEVNULL,
+                                         creationflags=subprocess.CREATE_NO_WINDOW)
+            self.job = KillJob(self.proc)
+            if os.name == 'nt' and not self.job.handle:
+                raise OSError('无法管理抽测子进程')
+        except (OSError, ValueError):
+            self.close()
+            raise
+
+    def read(self):
+        self.output.seek(0)
+        return read_result(self.output.read(), self.proc.returncode)
+
+    def close(self):
+        if self.job:
+            self.job.close()
+        if self.proc and self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait(timeout=2)
+        self.output.close()
+        self.temp.cleanup()
+
+
+class TurnRanking:
+    """只对准确匹配取样题的本轮数字做离线排名。切换对话时不会串用结果。"""
+    def __init__(self):
+        self.results = {}
+        self.task = self.key = None
+
+    @staticmethod
+    def identity(thread, data):
+        sample = data.get('number_sample')
+        if sample:
+            return (thread, data['turn'], sample['expected_count'], hash(sample['text']))
+        return None
+
+    def current(self, thread, data):
+        if data.get('number_sample') is False:
+            return '样本不足或含非数字文字'
+        key = self.identity(thread, data)
+        if key:
+            return self.results.get(key, '正在本机计分…')
+        return ''
+
+    def poll(self, thread, data):
+        if self.task:
+            try:
+                if self.task.proc.poll() is not None:
+                    score = self.task.read()
+                    self.results[self.key] = '、'.join(model for model, _ in score['ranked'])
+                elif time.monotonic() - self.task.start > 45:
+                    self.results[self.key] = '本机计分超时'
+                else:
+                    return
+            except (OSError, ValueError):
+                self.results[self.key] = '未获得有效排名'
+            self.close()
+        key = self.identity(thread, data)
+        if key and key not in self.results:
+            try:
+                self.task = Detection([data['number_sample']])
+                self.key = key
+            except OSError:
+                self.results[key] = '检测器启动失败'
+
+    def close(self):
+        if self.task:
+            self.task.close()
+            self.task = self.key = None

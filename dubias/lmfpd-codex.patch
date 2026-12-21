@@ -1,0 +1,22 @@
+diff --git a/bin/detect-a0cx715z.js b/bin/detect-a0cx715z.js
+index 69bbe9a..4c078cd 100644
+--- a/bin/detect-a0cx715z.js
++++ b/bin/detect-a0cx715z.js
+@@ -62,6 +62,8 @@ async function requestCodexCliSample(executable, options, challenge, signal, upd
+     const args = [
+       "exec",
+       "--strict-config",
++      // 本地浮窗的数字抽测只使用显式参数和 Codex 登录，避免加载桌面端专用配置。
++      "--ignore-user-config",
+       "--json",
+       "--skip-git-repo-check",
+       "--sandbox",
+@@ -73,7 +75,7 @@ async function requestCodexCliSample(executable, options, challenge, signal, upd
+       "--model",
+       options.config.model,
+       "-c",
+-      "tools.web_search=false"
++      'web_search="disabled"'
+     ];
+     if (options.config.effort)
+       args.push("-c", `model_reasoning_effort=${JSON.stringify(options.config.effort)}`);

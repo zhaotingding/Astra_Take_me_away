@@ -12,6 +12,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from accounts import AccountBoundary, snapshot, windows as quota_windows
+from astra_watch import visible_watch, watch_turn
 from catalog import CatalogRefresh, read_catalog
 from composer import ComposerStrip, composer_inks, free_composer_slot
 from costs import estimate
@@ -94,6 +95,7 @@ class RuntimeEngine:
         self.price_catalog = PriceCatalog(self.meter.data)
         self.fetch_prices = False
         self.cost_key = self.cost = None
+        self.model_watch = self.watch_key = None
         self.cost_scope = None
         self.round_browser = RoundBrowser()
         self.pin = prefs['pin']
@@ -719,6 +721,11 @@ class RuntimeEngine:
             self.recent = self.tail.recent_average()
             if isinstance(self.tail, SessionTelemetry):
                 self.sync_costs(self.tail)
+                # 与计价共享已经取得的日志锁。仅在记录或轮次变动时重新核对。
+                key = (self.tail.price_epoch, self.tail.price_revision, self.tail.turn, self.tail.read_warning)
+                if self.watch_key != key:
+                    self.model_watch = self.thread, watch_turn(self.tail, self.tail.turn)
+                    self.watch_key = key
         finally:
             lock.release()
         kind = self.performance['kind']
@@ -801,6 +808,7 @@ class RuntimeEngine:
         self.last_composer_reading = None
         self.reconnecting_thread = None
         self.route_status = '登录状态变化 · 正在重新识别'
+        self.model_watch = self.watch_key = None
         self.cost_key = self.cost = None
         self.cost_scope = None
         self.round_browser = RoundBrowser()
@@ -984,6 +992,7 @@ class RuntimeEngine:
             cost=self.cost if self.tail else None,
         )
         snap['composer'] = self.composer_readout(snap)
+        snap['watch'] = visible_watch(self)
         return snap
 
     def build_status_payload(self, geometry_str=''):
@@ -991,7 +1000,9 @@ class RuntimeEngine:
         cost_status = None
         if self.cost and self.tail and not self.loading:
             cost_status = {k: v for k, v in self.cost.items() if k not in ('turn_id', 'rounds')}
+        watch = visible_watch(self)
         return {
+            'astra_watch': {k: watch[k] for k in ('state', 'title', 'count', 'models', 'effort', 'settings')},
             'pid': os.getpid(),
             'thread_id': self.thread,
             'visible_match': self.ever_matched,
@@ -1066,7 +1077,7 @@ class RuntimeEngine:
         if self.closed:
             return
         if self.open_requests:
-            self.open_requests.receive(self.open_requested_thread)
+            self.open_requests.receive(self.open_requested_thread, getattr(self, 'show_centered_panel', None))
         if self.loading:
             if self.loading_since is None:
                 self.loading_since = time.monotonic()

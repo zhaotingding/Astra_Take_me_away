@@ -13,6 +13,7 @@ import time
 from copy import deepcopy
 from heapq import nlargest
 from catalog import foreign_rollout_name
+from astra_watch import QUESTION_PATTERN, capture_answer
 from costs import price_identity
 
 FIELDS=('input_tokens','cached_input_tokens','cache_write_input_tokens','output_tokens','reasoning_output_tokens','total_tokens')
@@ -112,7 +113,9 @@ class SessionTelemetry:
                                          'fallback_complete':True,'fallback_observed':False,'elapsed_anchor':None,
                                          'revision':0,'performance_cache':None,'completion_conflict':False,
                                          'price_contexts':[], 'price_requests':{}, 'price_fallback':[], 'questions':{},
-                                         'unmeasured_requests':{}, 'anonymous_requests':False})
+                                         'unmeasured_requests':{}, 'anonymous_requests':False,
+                                         'watch_contexts':[], 'model_routes':[], 'fingerprints':set(),
+                                         'identity_conflict':False})
 
     def _remember_question(self, p, content, at, context_turn):
         meta = p.get('internal_chat_message_metadata_passthrough')
@@ -279,7 +282,16 @@ class SessionTelemetry:
                 if len(re.sub(r'\s+','',prompt))>=12 or not self.prompt:self.prompt=prompt
             return
         if typ == 'turn_context':
-            self._price_context(p.get('turn_id') or context_turn or self.turn, p, at)
+            ident = p.get('turn_id') or context_turn or self.turn
+            self._price_context(ident, p, at)
+            # 对照用的原始设置单独保留，改路后的计价模型不能覆盖它。
+            if ident:
+                contexts = self._turn(ident)['watch_contexts']
+                context = (at or 0, *price_identity(p))
+                if context not in contexts:
+                    contexts.append(context)
+                    contexts.sort(key=lambda value: value[0])
+                    self.price_revision += 1
             return
         if typ=='event_msg':
             kind=p.get('type');ident=p.get('turn_id') or context_turn or self.turn or 'unknown'
@@ -293,14 +305,28 @@ class SessionTelemetry:
                 item = p.get('item') or {}
                 if item.get('type') in ('UserMessage', 'userMessage', 'user_message'):
                     self._remember_question(p, item.get('content') or [], at, context_turn)
+                elif item.get('type') == 'AgentMessage' and item.get('phase') == 'final_answer':
+                    row = self.turns.get(ident)
+                    questions = row['questions'] if row else {}
+                    if len(questions) == 1 and QUESTION_PATTERN.fullmatch(next(iter(questions))):
+                        answer = ' '.join(part['text'] for part in item.get('content', [])
+                                          if isinstance(part, dict) and isinstance(part.get('text'), str))
+                        if answer and capture_answer(row, answer):
+                            self._touch(row)
                 return
             if kind == 'thread_settings_applied':
                 settings = p.get('thread_settings')
                 if isinstance(settings, dict) and at is not None:
                     self._price_context(None, settings, at, thread_wide=True)
                 return
-            if kind == 'model_reroute' and p.get('to_model'):
-                self._price_context(ident, dict(p, model=p['to_model']), at)
+            if kind == 'model_reroute':
+                routes = self._turn(ident)['model_routes']
+                route = (at, p.get('from_model') or '未知', p.get('to_model') or '未知')
+                if route not in routes:
+                    routes.append(route)
+                    self.price_revision += 1
+                if p.get('to_model'):
+                    self._price_context(ident, dict(p, model=p['to_model']), at)
                 return
             if kind in ('task_started','turn_started'):
                 row=self._turn(ident)
@@ -314,6 +340,8 @@ class SessionTelemetry:
                 return
             if kind in ('task_complete','task_completed','turn_complete','turn_completed','turn_aborted'):
                 row=self._turn(ident);row['complete']=True;row['failed'] |= kind=='turn_aborted' or p.get('error') is not None
+                if not row['failed']:
+                    capture_answer(row, p.get('last_agent_message'))
                 if at is not None:row['end']=max(row['end'],at) if row['end'] is not None else at
                 duration=p.get('duration_ms')
                 if isinstance(duration,int) and not isinstance(duration,bool) and duration>0:
@@ -371,6 +399,12 @@ class SessionTelemetry:
         row = self._turn(ident)
         rid = p.get('response_id')
         rid = rid if isinstance(rid, str) and rid else None
+        # 仅接收用量记录明示的指纹，不在消息正文、工具输出或模型名中搜索。
+        fingerprint = p.get('system_fingerprint')
+        if isinstance(fingerprint, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', fingerprint):
+            if fingerprint not in row['fingerprints']:
+                row['fingerprints'].add(fingerprint)
+                self.price_revision += 1
         model, tier, effort = price_identity(p)
         if model:
             self.price_models.add(model)
@@ -397,6 +431,9 @@ class SessionTelemetry:
         has_reasoning = 'reasoning_output_tokens' in p['usage']
         if key in self.requests:
             old_at, old_model, old_tier, old_effort, old_has_reasoning = row['price_requests'][rid]
+            if (old_model and model and old_model != model) or (old_effort and effort and old_effort != effort):
+                row['identity_conflict'] = True
+                self.price_revision += 1
             prior = self.requests[key]
             if any(prior[k] != values[k] for k in FIELDS if k != 'reasoning_output_tokens' or (old_has_reasoning and has_reasoning)):
                 self.rejected_records+=1;row['rejected_usage']=True;self._touch(row);return

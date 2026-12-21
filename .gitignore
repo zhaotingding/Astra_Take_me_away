@@ -1,0 +1,25 @@
+# 依赖和本地运行时
+node_modules/
+__pycache__/
+*.py[cod]
+/dubias/node.exe
+/dubias/NODE-LICENSE.txt
+/installer/dist/
+
+# 个人状态、对话日志和本机安装记录
+.data/
+/data/
+.env
+.env.*
+*.log
+*.sqlite*
+*.jsonl
+auth.json
+config.toml
+config.json
+original-hud.json
+previous-config.json
+ui-settings.json
+supervisor-state.json
+widget-status*.json
+*.lnk

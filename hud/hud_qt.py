@@ -42,6 +42,8 @@ from PySide6.QtWidgets import (
 )
 
 from composer import composer_inks
+from astra_watch import visible_watch
+from dubias_local import TurnRanking
 from hud_model import DETAIL_WIDTH, VIEW_MODES, cost_buttons, cost_detail_layout, cycle_view_mode, detail_layout, hud_dimensions
 from native_window import apply_acrylic, configure_hwnd, show_hwnd_noactivate
 from pixel import GLYPHS, digit_cells
@@ -335,6 +337,8 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         self._hover_target: str | None = None
         self._hover_tooltip: str = ''
         self._tooltip = _TooltipBubble()
+        self._watch_dialog = None
+        self._turn_rank = TurnRanking()
         self._acrylic_key = None
         self._toast_text = ''
         self._toast_until = 0.0
@@ -554,6 +558,8 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         self.draw()
 
     def _ui_hide(self):
+        if self._watch_dialog and not self._watch_dialog.keep_visible and self._watch_dialog.isVisible():
+            self._watch_dialog.hide()
         self._expand_timer.stop()
         self._collapse_timer.stop()
         self._tooltip.hide()
@@ -590,6 +596,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
     def _on_tick(self):
         g = self.geometry()
         self.tick_update(f'{g.width()}x{g.height()}+{g.x()}+{g.y()}')
+        self._turn_rank.poll(self.thread, visible_watch(self))
 
     def _show_toast(self, text, seconds=1.6):
         self._toast_text = text
@@ -664,7 +671,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         return detail_layout(
             len(snap['quotas']), snap['feedback']['visible'], len(snap['turn']['sparkline']) >= 2,
             model_height=text_height(self._font(9.5, medium=True, mono=True), header['model'], width-192, 14),
-            title_height=text_height(self._font(12, medium=True), title, width-34, 18),
+            title_height=text_height(self._font(12, medium=True), title, width-34, 18) + 53,
             amount_height=max(text_height(self._font(11, medium=True), value, col_width-8, 22) for _, value in amounts),
             note_height=text_height(self._font(9.5), cost['note'], width-34, 14),
             breakdown_height=breakdown.height,
@@ -982,7 +989,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             self._sync_pulse_timer(False)
             speed, total, waiting = snap['composer']
             self.update_composer_dots(waiting)
-            key = (self.composer_strip.logical_width, self.render_scale, self.composer_background,
+            key = (self.composer_strip.logical_width, self.render_scale, self.composer_background, snap['watch']['state'],
                    speed, total if self.composer_strip.logical_width == self.composer_strip.wide else '')
             if key == self._strip_paint_key:
                 return
@@ -1192,7 +1199,9 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         self.setCursor(Qt.ArrowCursor)
 
     def _trigger_action(self, action):
-        if action == 'theme':
+        if action in ('model-watch', 'model-probe'):
+            self.show_model_watch(probe=action == 'model-probe')
+        elif action == 'theme':
             self.cycle_skin()
         elif action == 'view':
             self.toggle_pin_view()
@@ -1223,6 +1232,41 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             self._expand_timer.stop()
             self.panel_open = False
             self._morph_to_state('pill')
+
+    def reset_account(self):
+        self._turn_rank.close()
+        self._turn_rank.results.clear()
+        if self._watch_dialog:
+            self._watch_dialog.shutdown()
+            self._watch_dialog = None
+        super().reset_account()
+
+    def show_centered_panel(self):
+        self.show_model_watch(centered=True)
+
+    def show_model_watch(self, probe=False, centered=False):
+        from astra_panel import ModelPanel
+        self._tooltip.hide()
+        if self._watch_dialog is None:
+            self._watch_dialog = ModelPanel(self)
+        self._watch_dialog.present(probe, centered)
+
+    def build_status_payload(self, geometry_str=''):
+        value = super().build_status_payload(geometry_str)
+        # 标记窗口的实际可见性，避免把“已设为展开”误当成“可见”。
+        for name, surface in (('hud', self), ('model_panel', self._watch_dialog)):
+            if not surface or not surface.isVisible() or surface.isMinimized():
+                value[name] = dict(visible=False)
+                continue
+            g = surface.frameGeometry()
+            origin = surface.screen().geometry().topLeft()
+            ratio = surface.devicePixelRatioF()
+            center = origin + ((g.center()-origin)*ratio)
+            handle = surface.windowHandle()
+            value[name] = dict(visible=True, exposed=bool(handle and handle.isExposed()),
+                               center_uncovered=self.desktop_colors.is_uncovered([(center.x(), center.y())], {int(surface.winId())}),
+                               bounds=[g.x(), g.y(), g.width(), g.height()])
+        return value
 
     def _show_context_menu(self, global_pos: QPoint):
         self._tooltip.hide()
@@ -1259,6 +1303,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
 
         act_retry = menu.addAction('重新读取当前对话数据')
         act_retry.triggered.connect(self.retry_read)
+        menu.addAction('模型指纹与档位 · Dubias').triggered.connect(lambda: self.show_model_watch())
         menu.addSeparator()
 
         panel_sub = menu.addMenu('面板设置')
@@ -1733,12 +1778,35 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             p.setPen(QColor(theme['muted']))
             p.drawText(mrect.adjusted(5, 0, -5, 0), WRAPPED_TEXT, model)
 
-        title_rect = QRectF(pad, layout.title_top, w-2*pad, layout.header_bottom-layout.title_top-8)
+        title_rect = QRectF(pad, layout.title_top, w-2*pad, layout.header_bottom-layout.title_top-61)
         self._hit_regions.append((title_rect, 'chat-title', '单击切换对话，解锁后可拖动'))
         p.setFont(self._font(12, medium=True))
         p.setPen(QColor(theme['accent'] if self._hover_target == 'chat-title' else theme['fg']))
         prefix = '' if snap['header']['follow'] else '固定 · '
         p.drawText(title_rect, WRAPPED_TEXT, prefix + snap['header']['full_title'])
+
+        # 点开本轮证据和独立抽测，原有标题区仍可用于切换对话。
+        monitor = snap['watch']
+        ink = theme[monitor['tone']]
+        bar = QRectF(pad, layout.header_bottom-53, w-2*pad, 45)
+        hovered = self._hover_target == 'model-watch'
+        self._hit_regions.append((bar, 'model-watch', '查看逐次记录、历史档位和独立数字指纹抽测'))
+        probe_box = QRectF(bar.right()-102, bar.top()+21, 102, 24)
+        self._hit_regions.append((probe_box, 'model-probe', '打开数字指纹面板，不会自动发起请求'))
+        self._draw_rounded_box(p, bar, 8, _qcolor(ink, 30 if hovered else 15), _qcolor(ink, 105 if hovered else 55))
+        p.setFont(self._font(11.5, medium=True))
+        p.setPen(QColor(theme['fg']))
+        p.drawText(bar.adjusted(10, 3, -10, -23), Qt.AlignLeft | Qt.AlignVCenter, '模型指纹')
+        p.setPen(QColor(ink))
+        p.drawText(bar.adjusted(10, 3, -10, -23), Qt.AlignRight | Qt.AlignVCenter, monitor['title'])
+        p.setFont(self._font(10.5))
+        p.setPen(QColor(theme['muted']))
+        ranked = self._turn_rank.current(self.thread, monitor)
+        info = '单样本 · ' + ranked.split('、')[0] if ranked else monitor['caption']
+        caption = QFontMetricsF(p.font()).elidedText(info, Qt.ElideRight, bar.width()-112)
+        p.drawText(bar.adjusted(10, 21, -100, -3), Qt.AlignLeft | Qt.AlignVCenter, caption)
+        p.setPen(QColor(theme['accent']))
+        p.drawText(bar.adjusted(10, 21, -10, -3), Qt.AlignRight | Qt.AlignVCenter, 'Dubias 抽测  ›')
 
         # Divider 1
         y = layout.header_bottom
@@ -2070,6 +2138,12 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         else:
             self._paint_expanded(p, w, h, snap, theme)
 
+        # 收起时独立标出需核对的模型记录，保留速度、用量原有的含义与配色。
+        watch = snap['watch']
+        if self._display_state != 'expanded' and watch['tone'] in ('danger', 'warn'):
+            p.setPen(QPen(QColor(theme[watch['tone']]), 2.5, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(w/2-13, h-3), QPointF(w/2+13, h-3))
+
     def bind(self, ident, manual=False):
         if self._demo_mode:
             if manual:
@@ -2116,6 +2190,9 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         ):
             t.stop()
         self._tooltip.close()
+        self._turn_rank.close()
+        if self._watch_dialog:
+            self._watch_dialog.shutdown()
         self._ui_close_selector()
         app = QApplication.instance()
         if app:

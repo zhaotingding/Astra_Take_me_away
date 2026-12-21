@@ -1,0 +1,7 @@
+name: codex-usage-astra
+dependencies:
+  - python=3.11.17
+  - tk
+  - pip
+  - pip:
+      - PySide6-Essentials==6.12.1
