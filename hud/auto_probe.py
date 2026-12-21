@@ -20,8 +20,10 @@ from dubias_local import BATCH_TIMEOUT, PROBE_COUNT, Detection, ProbeError
 from routing import UUID
 
 DEFAULT_PERCENT = 20
-MIN_CONFIDENCE = .90
-MIN_LEAD = .30
+HIGH_CONFIDENCE = .95
+MIN_LEAD = .50
+GRADE_RULE = (f'需 {PROBE_COUNT} 组有效。领先 ≥ {MIN_LEAD*100:g} 个百分点为较为可信，'
+              f'首选置信度 > {HIGH_CONFIDENCE:.0%} 为相当可信。')
 RETRYABLE = {'样本特征异常', '样本不足', '超时', '额度或限流', '无有效排名', '报告异常', '检测异常'}
 
 
@@ -142,21 +144,32 @@ class Probe:
     samples: list[dict] | None = None
 
     @property
+    def confidence_grade(self):
+        # 两个门槛独立判断，优先使用较高等级。不能使用已舍入的显示值。
+        if self.legacy or not self.winner or self.used != PROBE_COUNT or self.confidence is None:
+            return ''
+        if self.confidence > HIGH_CONFIDENCE:
+            return '相当可信'
+        if self.runner_up is not None and self.confidence >= self.runner_up + MIN_LEAD:
+            return '较为可信'
+        return ''
+
+    @property
     def signal(self):
         if self.legacy:
             return 'idle'
         if not self.winner or not self.target:
             return 'retry' if self.status in RETRYABLE else 'idle'
-        # 用未舍入的库内概率判定。有效样本、校准结果或第二名缺失时不下结论。
-        if (self.used != PROBE_COUNT or self.confidence is None or self.runner_up is None
-                or self.confidence < MIN_CONFIDENCE or self.confidence - self.runner_up < MIN_LEAD):
+        if not self.confidence_grade:
             return 'uncertain'
         return 'match' if self.winner == self.target else 'mismatch'
 
     @property
     def verdict(self):
-        return {'match': '一致', 'mismatch': '不一致', 'uncertain': '存疑',
-                'retry': '可重试'}.get(self.signal, '—')
+        if self.signal in ('match', 'mismatch'):
+            direction = '一致' if self.signal == 'match' else '不一致'
+            return f'{direction} · {self.confidence_grade}'
+        return {'uncertain': '存疑', 'retry': '可重试'}.get(self.signal, '—')
 
     @property
     def samples_text(self):
@@ -178,8 +191,10 @@ class Probe:
             note = '旧记录缺少有效组数或置信度，无法复核'
         elif self.used != PROBE_COUNT:
             note = '有效样本不足，只显示候选排名'
-        elif self.confidence is None or self.runner_up is None:
-            note = '未获得完整的库内校准概率'
+        elif self.confidence is None:
+            note = '未获得库内校准概率'
+        elif self.runner_up is None:
+            note = '未取得第二候选的概率'
         else:
             note = f'首选领先 {(self.confidence-self.runner_up)*100:.1f} 个百分点'
             if self.signal == 'uncertain':
@@ -447,8 +462,11 @@ class AutoProbe:
         self.cancel()
         self.history.clear()
         self.history_error = ''
+        previous = self.login
         self.login = auth_signature(self.home)
-        self.configure(False, False, DEFAULT_PERCENT)
+        # 浮窗先于 Codex 启动时，首次登录与已登录的新装使用同一默认值。换号仍停用。
+        first_login = previous is None and self.login is not None and not self.path.exists()
+        self.configure(first_login, first_login, DEFAULT_PERCENT)
         self.seen.clear()
 
     def close(self):

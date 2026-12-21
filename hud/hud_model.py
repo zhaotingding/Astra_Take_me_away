@@ -813,7 +813,7 @@ def normalize_view_mode(value, minimal=False, compact=False):
         return 'auto'
     if compact:
         return 'compact'
-    return 'auto'
+    return 'expanded'
 
 
 def cycle_view_mode(current):

@@ -1,6 +1,7 @@
 """Local appearance preferences, modern HUD glass themes, and speed motion."""
 import json
 import math
+import os
 from pathlib import Path
 
 from local_io import write_json_atomic
@@ -8,6 +9,7 @@ from sizing import normalize_scale
 from transparent import mix
 
 SKINS = {
+    'system': '跟随系统',
     'obsidian': '磨砂暗夜',
     'frosted': '凝霜浅雾',
     'transparent': '透明反色',
@@ -15,7 +17,8 @@ SKINS = {
     'forest': '森林像素',
 }
 
-DEFAULT_SKIN = 'obsidian'
+DEFAULT_SKIN = 'system'
+DEFAULT_VIEW_MODE = 'expanded'
 
 VIEW_MODE_KEYS = ('auto', 'floating', 'compact', 'expanded')
 
@@ -164,38 +167,41 @@ HUD_THEMES = {
 }
 
 
-def hud_theme(skin):
+def system_dark_mode():
+    """Tk 和无法识别配色的 Qt 使用 Windows 应用主题。"""
+    if os.name == 'nt':
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') as key:
+                return winreg.QueryValueEx(key, 'AppsUseLightTheme')[0] == 0
+        except OSError:
+            pass
+    return True
+
+
+def hud_theme(skin, *, dark=None):
     """Return full theme token dictionary for the requested skin."""
-    return dict(HUD_THEMES.get(skin, HUD_THEMES[DEFAULT_SKIN]))
+    if skin in HUD_THEMES:
+        return dict(HUD_THEMES[skin])
+    if dark is None:
+        dark = system_dark_mode()
+    bg, fg = ('#000000', '#ffffff') if dark else ('#ffffff', '#000000')
+    theme = dict(HUD_THEMES['obsidian' if dark else 'frosted'])
+    theme.update(name=SKINS['system'], bg=bg, surface=bg, fg=fg,
+                 surface_alpha=255, tile_alpha=255, acrylic=False, inner_glow_alpha=0,
+                 tile='#191919' if dark else '#f3f4f5', dim='#393939' if dark else '#d8dadd',
+                 muted='#b6b6b6' if dark else '#474b50', faint='#999999' if dark else '#60656b')
+    return theme
 
 
 def fixed_palette(skin):
     """Legacy Tk-compatible flat color dict for all non-transparent skins."""
-    theme = HUD_THEMES.get(skin)
-    if theme:
-        return dict(
-            bg=theme['bg'],
-            fg=theme['fg'],
-            muted=theme['muted'],
-            faint=theme['faint'],
-            dim=theme['dim'],
-            accent=theme['accent'],
-            tile=theme['tile'],
-            live=theme['live'],
-            ok=theme['ok'],
-            warn=theme['warn'],
-            danger=theme['danger'],
-            border=mix(theme['fg'], theme['bg'], 0.22),
-        )
-    bg, fg = ('#f7f2e8', '#514742') if skin == 'cream' else ('#20392f', '#d4e5af')
-    return dict(
-        bg=bg,
-        fg=fg,
-        muted=mix(fg, bg, 0.81),
-        faint=mix(fg, bg, 0.68),
-        dim=mix(fg, bg, 0.18),
-        accent='#885743' if skin == 'cream' else '#a8cf9b',
-    )
+    theme = hud_theme(skin)
+    return {key: theme[key] for key in ('bg', 'fg', 'muted', 'faint', 'dim', 'accent', 'tile',
+                                         'live', 'ok', 'warn', 'danger')} | {
+        'border': mix(theme['fg'], theme['bg'], 0.22),
+    }
 
 
 def read_preferences(path):
@@ -206,7 +212,7 @@ def read_preferences(path):
         pin=True,
         position=None,
         scale=1.0,
-        view_mode='auto',
+        view_mode=DEFAULT_VIEW_MODE,
         hover_opens_panel=False,
     )
     try:
@@ -222,13 +228,10 @@ def read_preferences(path):
         mode = value.get('view_mode')
         if mode in VIEW_MODE_KEYS:
             result['view_mode'] = mode
-        elif 'minimal' in value or 'compact' in value:
-            if result['minimal']:
-                result['view_mode'] = 'auto'
-            elif result['compact']:
-                result['view_mode'] = 'compact'
-            else:
-                result['view_mode'] = 'auto'
+        elif result['minimal']:
+            result['view_mode'] = 'auto'
+        elif result['compact']:
+            result['view_mode'] = 'compact'
         pos = value.get('position')
         if isinstance(pos, list) and len(pos) == 2 and all(type(n) is int and abs(n) <= 100000 for n in pos):
             result['position'] = pos
@@ -240,11 +243,11 @@ def read_preferences(path):
     return result
 
 
-def write_preferences(path, skin, minimal, compact, pin=True, position=None, scale=1.0, view_mode='auto', position_size=None, hover_opens_panel=False):
+def write_preferences(path, skin, minimal, compact, pin=True, position=None, scale=1.0, view_mode=None, position_size=None, hover_opens_panel=False):
     if skin not in SKINS:
         raise ValueError('Unknown skin')
     if view_mode not in VIEW_MODE_KEYS:
-        view_mode = 'auto'
+        view_mode = 'auto' if minimal else 'compact' if compact else DEFAULT_VIEW_MODE
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = dict(

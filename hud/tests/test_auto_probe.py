@@ -321,9 +321,10 @@ class AutoProbeTests(unittest.TestCase):
         for manual in (True, False):
             for used, first, second, expected in (
                     (1, .99, .01, 'uncertain'), (2, .98, .02, 'uncertain'),
-                    (3, None, None, 'uncertain'), (3, .99, None, 'uncertain'),
+                    (3, None, None, 'uncertain'), (3, .99, None, 'match'),
                     (3, .503, .492, 'uncertain'), (3, .698, .297, 'uncertain'),
-                    (3, .89999, .1, 'uncertain'), (3, .90, .10, 'match'),
+                    (3, .74999, .25001, 'uncertain'), (3, .75, .25, 'match'),
+                    (3, .79, .21, 'match'), (3, .89999, .1, 'match'), (3, .90, .10, 'match'),
                     (3, .95, .05, 'match')):
                 for winner in (TARGET, 'gpt-6.2-astra'):
                     p = Probe(Turn('a','1',1,True,'high'), 'test', manual=manual)
@@ -332,6 +333,18 @@ class AutoProbeTests(unittest.TestCase):
                     self.assertEqual(p.signal, wanted)
                     if used < 3:
                         self.assertIsNone(p.confidence)
+
+    def test_confidence_grade_uses_unrounded_scores_and_keeps_direction(self):
+        for top, second, grade in ((.749999,.250001,''), (.75,.25,'较为可信'),
+                                   (.789933345,.20955123,'较为可信'), (.95,.05,'较为可信'),
+                                   (.950001,.049999,'相当可信'), (.995,.004,'相当可信')):
+            for lead in (TARGET,'gpt-6.2-astra'):
+                p = Probe(Turn('chat','turn',0,True,'high'), '随机 20%')
+                p.ranked(dict(used=3, ranked=[(lead,top),('second',second)]))
+                self.assertEqual(p.confidence_grade, grade)
+                self.assertIn(grade, p.verdict)
+                self.assertEqual(p.signal, ('match' if lead == TARGET else 'mismatch') if grade else 'uncertain')
+                self.assertIn(grade or '存疑', p.explanation)
 
     def test_legacy_winners_have_no_verified_triple(self):
         rows = []

@@ -66,6 +66,14 @@ class HUDPainting:
             f.setWeight(QFont.DemiBold)
         return f
 
+    def _fit_font(self, text, width, size, **style):
+        """常用内容用大字，长数值只在本列内缩小，不改变布局高度。"""
+        font = self._font(size, **style)
+        while size > 9 and QFontMetricsF(font).horizontalAdvance(text) > width:
+            size -= 1
+            font = self._font(size, **style)
+        return font
+
     def _draw_status_dot(self, p: QPainter, cx: float, cy: float, color_hex: str, pulse: bool):
         base = QColor(color_hex)
         if pulse:
@@ -174,7 +182,7 @@ class HUDPainting:
 
         # Translucent frosted glass base with subtle top-to-bottom depth gradient
         top_c = _qcolor(theme['surface'], theme['surface_alpha'])
-        bot_c = _qcolor(theme['bg'], min(252, theme['surface_alpha'] + 14))
+        bot_c = _qcolor(theme['bg'], 255 if theme['surface_alpha'] == 255 else min(252, theme['surface_alpha'] + 14))
         grad = QLinearGradient(0, 0, 0, h)
         grad.setColorAt(0.0, top_c)
         grad.setColorAt(1.0, bot_c)
@@ -373,7 +381,7 @@ class HUDPainting:
 
     def _paint_brand(self, p, rect, theme):
         self._hit_regions.append((rect, 'chat-title', '单击切换对话，解锁后可拖动'))
-        p.setFont(self._font(11, bold=True))
+        p.setFont(self._fit_font(HUD_NAME, rect.width(), 13, bold=True))
         p.setPen(QColor(theme['accent'] if self._hover_target == 'chat-title' else theme['fg']))
         p.drawText(rect, Qt.AlignVCenter | Qt.AlignLeft, HUD_NAME)
 
@@ -447,7 +455,7 @@ class HUDPainting:
         self._draw_rounded_box(p, box, 9, fill, border, .8)
         p.save()
         x, y, width = box.x()+10, box.y(), box.width()-20
-        p.setFont(self._font(11, medium=True))
+        p.setFont(self._font(13, medium=True))
         p.setPen(QColor(theme['fg']))
         p.drawText(QRectF(x, y+5, 94, 17), Qt.AlignVCenter, '上下文窗口')
         if ctx:
@@ -455,12 +463,12 @@ class HUDPainting:
             pct = ctx['percent']
             color = theme['danger'] if pct >= 95 else theme['warn'] if pct >= 80 else theme['accent']
             p.setPen(QColor(color))
-            p.setFont(self._font(12, bold=True, mono=True))
-            p.drawText(QRectF(x+68, y+5, 62, 17), Qt.AlignVCenter, f'{pct:.1f}%')
-            p.setFont(self._font(11, medium=True, mono=True))
+            p.setFont(self._font(14, bold=True, mono=True))
+            p.drawText(QRectF(x+74, y+4, 54, 19), Qt.AlignVCenter, f'{pct:.1f}%')
+            p.setFont(self._font(13, medium=True, mono=True))
             p.setPen(QColor(theme['fg']))
             amount = f"{compact_tokens(ctx['used'])} / {compact_tokens(ctx['limit'])}"
-            p.drawText(QRectF(x+123, y+5, width-123, 17), Qt.AlignRight | Qt.AlignVCenter, amount)
+            p.drawText(QRectF(x+130, y+4, width-130, 19), Qt.AlignRight | Qt.AlignVCenter, amount)
             # 同一组累计边界同时用于绘制、鼠标命中和明细高亮，不放大小项。
             segments = context_segments(rows, ctx, bool(mix and mix['overflow']), color, theme['dim'])
             p.save()
@@ -490,17 +498,18 @@ class HUDPainting:
                     p.drawRect(bar.adjusted(.6, .6, -.6, -.6))
                 cursor = stop
             p.restore()
-            p.setFont(self._font(10))
             p.setPen(QColor(theme['muted']))
             text = f"剩余 {compact_tokens(ctx['free'])}  ·  压缩记录 {snap['compactions']} 次"
+            p.setFont(self._fit_font(text, width-76, 12))
             p.drawText(QRectF(x, y+40, width-76, 18), Qt.AlignVCenter, text)
+            p.setFont(self._font(12))
             p.setPen(QColor(theme['accent']))
             p.drawText(QRectF(x+width-72, y+40, 72, 18), Qt.AlignRight | Qt.AlignVCenter,
                        '收起  ▴' if expanded else '查看构成  ▾')
             if expanded:
                 p.setPen(QPen(border, 1))
                 p.drawLine(QPointF(x, y+62), QPointF(x+width, y+62))
-                p.setFont(self._font(10, medium=True))
+                p.setFont(self._font(11, medium=True))
                 p.setPen(QColor(theme['muted']))
                 if rows:
                     note = '分项估算超出快照 · 未叠加' if mix['overflow'] else '本地估算 · 前 3 项分色'
@@ -518,10 +527,10 @@ class HUDPainting:
                     if self._hover_target in (action, 'context-bar-'+group):
                         self._draw_rounded_box(p, region, 4, _qcolor(tint, 46))
                     self._draw_rounded_box(p, QRectF(x, pos+5, 8, 8), 2, QColor(tint))
-                    p.setFont(self._font(11))
+                    p.setFont(self._font(12))
                     p.setPen(QColor(theme['fg']))
                     p.drawText(QRectF(x+15, pos, 120, CONTEXT_ROW), Qt.AlignVCenter, title)
-                    p.setFont(self._font(11.5, mono=True))
+                    p.setFont(self._font(13, mono=True))
                     p.setPen(QColor(theme['muted']))
                     p.drawText(QRectF(x+width-160, pos, 96, CONTEXT_ROW),
                                Qt.AlignVCenter | Qt.AlignRight, compact_tokens(value))
@@ -534,14 +543,14 @@ class HUDPainting:
                 p.drawLine(QPointF(x, pos+3), QPointF(x+width, pos+3))
                 for i, (title, key) in enumerate((('缓存输入', 'cached'), ('新增输入', 'fresh'), ('本次输出', 'output'))):
                     cell = QRectF(x+i*width/3, pos+8, width/3, 16)
-                    p.setFont(self._font(10))
+                    p.setFont(self._font(12))
                     p.setPen(QColor(theme['muted']))
                     p.drawText(cell, Qt.AlignCenter, title)
                     p.setFont(self._font(12, medium=True, mono=True))
                     p.setPen(QColor(theme['fg']))
                     p.drawText(cell.translated(0, 17), Qt.AlignCenter, compact_tokens(ctx.get(key)))
         else:
-            p.setFont(self._font(10.5))
+            p.setFont(self._font(12))
             p.setPen(QColor(theme['muted']))
             p.drawText(QRectF(x, y+30, width, 19), Qt.AlignVCenter, '等待最新上下文用量及窗口上限')
         p.restore()
@@ -599,16 +608,24 @@ class HUDPainting:
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(_qcolor(theme['muted'], 68), 2.7))
         p.drawEllipse(box)
-        p.setPen(QPen(QColor(theme['accent']), 2.7, Qt.SolidLine, Qt.RoundCap))
-        if percent is not None and percent > 0:
-            p.drawArc(box, 90 * 16, -round(percent * 3.6 * 16))
-        # 5 小时周期每格一小时，7 天周期每格一天。
+        # 每格扣掉刻度宽度后再按时间填充，平头端点不会吞掉小缺口。
         center = box.center()
         radius = box.width()/2
+        separator = 1.7
+        step = 360 / ticks
+        gap = math.degrees(separator / radius)
+        remaining = (percent or 0) * ticks / 100
+        p.setPen(QPen(QColor(theme['accent']), 2.7, Qt.SolidLine, Qt.FlatCap))
+        for i in range(ticks):
+            fraction = min(1, remaining-i)
+            if fraction <= 0:
+                break
+            start = 90 - i*step - gap/2
+            p.drawArc(box, round(start*16), -round((step-gap)*fraction*16))
         for i in range(ticks):
             angle = math.tau*i/ticks
             direction = QPointF(math.sin(angle), -math.cos(angle))
-            p.setPen(QPen(QColor(theme['surface']), 1.7, Qt.SolidLine, Qt.FlatCap))
+            p.setPen(QPen(QColor(theme['surface']), separator, Qt.SolidLine, Qt.FlatCap))
             p.drawLine(center+direction*(radius-2.3), center+direction*(radius+2.3))
             p.setPen(QPen(QColor(theme['fg']), 1.25, Qt.SolidLine, Qt.RoundCap))
             p.drawLine(center+direction*(radius+1.6), center+direction*(radius+3.2))
@@ -619,7 +636,7 @@ class HUDPainting:
         colors = (dict(d='#55d2ff', h='#ffbf64', m='#72deb0', s='#e6acff') if theme['dark']
                   else dict(d='#00679c', h='#ac5100', m='#077753', s='#873c9b'))
         pieces = re.findall(r'\d+[dhms]', text) or [text]
-        p.setFont(self._font(11 if len(text) <= 5 else 9, mono=True, bold=True))
+        p.setFont(self._fit_font(text, box.width()-5, 13, mono=True, bold=True))
         fm = QFontMetricsF(p.font())
         x = center.x() - (sum(fm.horizontalAdvance(v) for v in pieces)+len(pieces)-1)/2
         for part in pieces:
@@ -635,7 +652,7 @@ class HUDPainting:
                                _qcolor(theme['border'], 30), 0.8)
         peak = max((item['rate'] for item in samples if item['valid']), default=None)
         mid_label = f'{peak/2:.1f}' if peak else '—'
-        p.setFont(self._font(10, mono=True))
+        p.setFont(self._font(12, mono=True))
         left = box.left() + 19 + QFontMetricsF(p.font()).horizontalAdvance(mid_label)
         right = box.right() - 11
         top, bottom = box.top() + 29, box.bottom() - 29
@@ -652,22 +669,23 @@ class HUDPainting:
         count = len(samples)
         stamp = time.strftime('%H:%M:%S', time.localtime(row['end'])) if row.get('end') else ''
         heading = f"近 {count} 轮    #{row.get('number', selected+1)}   {stamp}"
-        p.setFont(self._font(10.5, medium=True))
+        p.setFont(self._font(12, medium=True))
         p.setPen(QColor(theme['muted']))
         header = box.adjusted(10, 4, -10, -box.height()+22)
         p.drawText(header, Qt.AlignLeft | Qt.AlignVCenter, heading)
         detail = (f"输出 {compact_tokens(row.get('output_tokens'))} · {format_duration_ms(row.get('duration_ms'))}"
                   if row['valid'] else '记录不完整')
         space = header.width() - QFontMetricsF(p.font()).horizontalAdvance(heading) - 8
+        p.setFont(self._fit_font(detail, space, 12, medium=True))
         p.drawText(header, Qt.AlignRight | Qt.AlignVCenter,
                    QFontMetricsF(p.font()).elidedText(detail, Qt.ElideRight, max(1, space)))
         cursor = left + selected*step
-        p.setFont(self._font(10, mono=True))
+        p.setFont(self._font(12, mono=True))
         p.setPen(QColor(theme['muted']))
-        p.drawText(QRectF(box.left()+6, (top+bottom)/2-9, left-box.left()-14, 18),
+        p.drawText(QRectF(box.left()+6, (top+bottom)/2-13, left-box.left()-14, 18),
                    Qt.AlignRight | Qt.AlignVCenter, mid_label)
-        p.setFont(self._font(8.5, mono=True))
-        p.drawText(QRectF(box.left()+4, (top+bottom)/2+2, left-box.left()-11, 14),
+        p.setFont(self._font(10, mono=True))
+        p.drawText(QRectF(box.left()+4, (top+bottom)/2+1, left-box.left()-11, 14),
                    Qt.AlignRight | Qt.AlignVCenter, 'tok/s')
         p.setPen(QPen(_qcolor(theme['muted'], 74), .9, Qt.DashLine))
         p.drawLine(QPointF(left, (top+bottom)/2), QPointF(right, (top+bottom)/2))
@@ -712,12 +730,12 @@ class HUDPainting:
         p.setPen(QPen(QColor(pink), 2.5, Qt.SolidLine, Qt.RoundCap))
         key_x = box.left()+11
         p.drawLine(QPointF(key_x, cy), QPointF(key_x+10, cy))
-        p.setFont(self._font(11))
+        p.setFont(self._font(12))
         p.setPen(QColor(theme['muted']))
         p.drawText(QRectF(key_x+16, cy-9, 35, 18), Qt.AlignVCenter, '速度')
         peak_text = f'峰值  {peak:.1f} tok/s' if peak is not None else '峰值  —'
         p.drawText(QRectF(right-140, cy-9, 140, 18), Qt.AlignRight | Qt.AlignVCenter, peak_text)
-        p.setFont(self._font(13, medium=True, mono=True))
+        p.setFont(self._font(14, medium=True, mono=True))
         p.setPen(QColor(pink))
         rate = row.get('rate')
         p.drawText(QRectF(key_x+44, cy-9, 122, 18), Qt.AlignVCenter, f'{rate:.1f} tok/s' if rate is not None else '—')
@@ -748,7 +766,7 @@ class HUDPainting:
         ink = theme['accent']
         self._draw_rounded_box(p, version_box, 6, _qcolor(ink, 40 if self._hover_target == 'version' else 22),
                                _qcolor(ink, 68), .8)
-        p.setFont(self._font(9.5, medium=True, mono=True))
+        p.setFont(self._fit_font('v' + release.VERSION, version_box.width()-4, 12, medium=True, mono=True))
         p.setPen(QColor(ink))
         p.drawText(version_box, Qt.AlignCenter, 'v' + release.VERSION)
         if self.update_available:
@@ -771,7 +789,7 @@ class HUDPainting:
         if model == '模型指纹':
             model = '等待模型记录' if not strength else '模型待核对'
         self._hit_regions.append((bar, 'model-watch', tip))
-        p.setFont(self._font(12, bold=True))
+        p.setFont(self._font(13, bold=True))
         label_w = max(76, math.ceil(QFontMetricsF(p.font()).horizontalAdvance(title)) + 14)
         lamp_x = bar.right() - label_w - 27
         probe_box = QRectF(bar.right()-label_w-6, bar.top()+23, label_w, 21)
@@ -782,9 +800,9 @@ class HUDPainting:
         # 先留出档位空间，长模型名从中间省略，悬停可核对完整 ID。
         left = bar.left() + 10
         available = lamp_x - left - 19
-        p.setFont(self._font(10.5, medium=True))
+        p.setFont(self._font(12, medium=True))
         strength_w = min(available * .46, QFontMetricsF(p.font()).horizontalAdvance(strength) + 12) if strength else 0
-        p.setFont(self._font(13, bold=True))
+        p.setFont(self._font(14, bold=True))
         fm = QFontMetricsF(p.font())
         name = fm.elidedText(model, Qt.ElideMiddle, available-strength_w-7)
         name_box = QRectF(left, bar.top()+3, fm.horizontalAdvance(name)+1, 19)
@@ -794,10 +812,10 @@ class HUDPainting:
             tag = QRectF(name_box.right()+6, bar.top()+4, strength_w, 17)
             accent = theme['accent']
             self._draw_rounded_box(p, tag, 5, _qcolor(accent, 35))
-            p.setFont(self._font(10.5, medium=True))
+            p.setFont(self._font(12, medium=True))
             p.setPen(QColor(accent))
             p.drawText(tag, Qt.AlignCenter, QFontMetricsF(p.font()).elidedText(strength, Qt.ElideRight, strength_w-4))
-        p.setFont(self._font(12, bold=True))
+        p.setFont(self._font(13, bold=True))
         badge = QRectF(probe_box.left(), bar.top()+4, label_w, 19)
         if lit:
             self._draw_rounded_box(p, badge, 5, QColor(ink))
@@ -811,16 +829,19 @@ class HUDPainting:
             signal_tip = f'{latest.reason} · 目标 {latest.target} · {latest.status}\n{latest.explanation}'
         self._hit_regions.append((QRectF(lamp_x-15, bar.y()+2, bar.right()-lamp_x+13, 21),
                                   'model-probe', signal_tip))
-        p.setFont(self._font(12, bold=True))
+        p.setFont(self._font(13, bold=True))
         p.setPen(QColor(theme['fg']))
         p.drawText(QRectF(left, bar.top()+23, 54, 19), Qt.AlignLeft | Qt.AlignVCenter, '模型指纹')
-        p.setFont(self._font(10.5, medium=True))
+        p.setFont(self._font(12, medium=True))
         p.setPen(QColor(theme['muted']))
         info = '最近抽检 ' + probe_time(latest.finished_at) if latest else '暂无三组抽检结果'
         caption_rect = QRectF(left+56, bar.top()+23, available-56, 19)
+        p.setFont(self._fit_font(info, caption_rect.width(), 12, medium=True))
         p.drawText(caption_rect, Qt.AlignLeft | Qt.AlignVCenter, info)
         p.setPen(QColor(theme['accent']))
-        p.drawText(probe_box, Qt.AlignCenter, 'Dubias 抽测  ›')
+        link = 'Dubias 抽测 ›'
+        p.setFont(self._fit_font(link, probe_box.width(), 12, medium=True))
+        p.drawText(probe_box, Qt.AlignCenter, link)
 
     def _paint_turn(self, p, w, snap, theme, layout, pad, tile_fill, tile_border):
         dot_color = self._tone_color(theme, snap['header']['status_tone'])
@@ -829,7 +850,7 @@ class HUDPainting:
         p.drawLine(QPointF(pad, y), QPointF(w - pad, y))
 
         y = layout.turn_heading.top
-        p.setFont(self._font(10.5, medium=True))
+        p.setFont(self._font(13, medium=True))
         p.setPen(QColor(theme['muted']))
         p.drawText(QRectF(pad, y, 80.0, 18.0), Qt.AlignVCenter | Qt.AlignLeft, '本轮实时')
 
@@ -837,13 +858,8 @@ class HUDPainting:
         timing = snap['turn']['timing']
         latency = short_duration(timing.get('ttft_ms'))
         prefix = '≈' if timing.get('approximate') and latency != '—' else ''
-        first = QRectF(pad+54, y, 105, 18)
-        p.setFont(self._font(10))
-        p.setPen(QColor(theme['fg']))
-        p.drawText(first, Qt.AlignVCenter, f'首 Token 延迟 {prefix}{latency}')
-        self._hit_regions.append((first, 'latency', '≈ 为首个可观测模型事件估算，完成后优先用官方记录'))
         status_pill = snap['header']['status_label']
-        p.setFont(self._font(10, medium=True))
+        p.setFont(self._font(12, medium=True))
         sw = QFontMetricsF(p.font()).horizontalAdvance(status_pill) + 13
         srect = QRectF(w-pad-sw, y, sw, 18)
         self._draw_rounded_box(p, srect, 9, _qcolor(dot_color, 34))
@@ -852,12 +868,20 @@ class HUDPainting:
         mode = snap['cost'].get('speed_mode')
         text, tip = speed_label(mode)
         speed_ink = theme['accent'] if mode and mode['tier'] in ('fast','ultrafast') else theme['muted']
-        width = min(srect.left()-pad-150, QFontMetricsF(p.font()).horizontalAdvance(text)+14)
+        width = min(srect.left()-pad-166, QFontMetricsF(p.font()).horizontalAdvance(text)+14)
         badge = QRectF(srect.left()-5-width, y, width, 18)
         self._draw_rounded_box(p, badge, 6, _qcolor(speed_ink, 28))
         p.setPen(QColor(speed_ink))
         p.drawText(badge, Qt.AlignCenter, QFontMetricsF(p.font()).elidedText(text, Qt.ElideRight, width-6))
         self._hit_regions.append((badge, 'speed-mode', tip))
+        first = QRectF(pad+58, y, badge.left()-pad-62, 18)
+        first_text = f'首 Token 延迟 {prefix}{latency}'
+        if QFontMetricsF(self._font(11)).horizontalAdvance(first_text) > first.width():
+            first_text = f'首 Token {prefix}{latency}'
+        p.setFont(self._fit_font(first_text, first.width(), 12))
+        p.setPen(QColor(theme['fg']))
+        p.drawText(first, Qt.AlignVCenter, first_text)
+        self._hit_regions.append((first, 'latency', '≈ 为首个可观测模型事件估算，完成后优先用官方记录'))
 
         # 实时速度右侧平分给缓存命中率和已完成轮数。
         y = layout.speed.top
@@ -876,7 +900,7 @@ class HUDPainting:
             p.setPen(QColor(theme['fg']))
             number_width = QFontMetricsF(font).horizontalAdvance(speed)
             p.drawText(QRectF(pad, y-6, max_width+3, 49), Qt.AlignVCenter | Qt.AlignLeft, speed)
-        p.setFont(self._font(11, mono=True))
+        p.setFont(self._font(13, mono=True))
         p.setPen(QColor(theme['muted']))
         p.drawText(QRectF(pad, y+36, max(42, number_width), 16), Qt.AlignCenter, 'tok/s')
 
@@ -885,10 +909,10 @@ class HUDPainting:
         stats = [('缓存命中', session['cache_hit_text'], theme['ok']),
                  ('已完成', str(turn['completed_turns'])+' 轮' if not self.loading else '—', theme['fg'])]
         for name, value, ink in stats:
-            p.setFont(self._font(11))
+            p.setFont(self._font(13))
             p.setPen(QColor(theme['muted']))
-            p.drawText(QRectF(x, y+5, cw, 16), Qt.AlignCenter, name)
-            font = QFont(self._font(15, medium=True, mono='轮' not in value))
+            p.drawText(QRectF(x, y+4, cw, 18), Qt.AlignCenter, name)
+            font = QFont(self._font(17, medium=True, mono='轮' not in value))
             while font.pixelSize()>9 and QFontMetricsF(font).horizontalAdvance(value)>cw-4:
                 font.setPixelSize(font.pixelSize()-1)
             p.setFont(font)
@@ -908,10 +932,10 @@ class HUDPainting:
             cell_w = box.width()/4
             for i, (name, duration) in enumerate(entries):
                 x = box.left() + cell_w*i
-                p.setFont(self._font(10))
+                p.setFont(self._fit_font(name, cell_w-3, 12))
                 p.setPen(QColor(theme['muted']))
-                p.drawText(QRectF(x, y+5, cell_w, 14), Qt.AlignCenter, name)
-                p.setFont(self._font(13, medium=True, mono=True))
+                p.drawText(QRectF(x, y+3, cell_w, 17), Qt.AlignCenter, name)
+                p.setFont(self._font(15, medium=True, mono=True))
                 p.setPen(QColor(theme['fg']))
                 p.drawText(QRectF(x, y+20, cell_w, 20), Qt.AlignCenter, short_duration(duration))
             self._hit_regions.append((box, 'time-stats', '均时取近 10 轮有效样本 · 模型用时≈本轮减工具（含网络等待）· 并行工具按重叠时间去重'))
@@ -929,17 +953,17 @@ class HUDPainting:
         p.drawLine(QPointF(pad, y), QPointF(w - pad, y))
 
         y = layout.quota_title.top
-        p.setFont(self._font(10.5, medium=True))
+        p.setFont(self._font(13, medium=True))
         p.setPen(QColor(theme['muted']))
-        p.drawText(QRectF(pad, y, 80.0, 16.0), Qt.AlignVCenter | Qt.AlignLeft, '账户额度')
-        p.setFont(self._font(9.5))
+        p.drawText(QRectF(pad, y-1, 80.0, 18.0), Qt.AlignVCenter | Qt.AlignLeft, '账户额度')
+        p.setFont(self._font(12))
         p.setPen(QColor(theme['faint']))
         p.drawText(QRectF(pad+80, y, w-2*pad-80, 16), Qt.AlignVCenter | Qt.AlignRight, snap['quota_caption'])
         y = layout.quotas.top
 
         quotas = snap['quotas']
         if not quotas:
-            p.setFont(self._font(11))
+            p.setFont(self._font(12))
             p.setPen(QColor(theme['faint']))
             p.drawText(QRectF(pad, y, w - pad * 2, 18.0), Qt.AlignVCenter | Qt.AlignLeft, snap['quota_empty_text'])
         else:
@@ -949,7 +973,12 @@ class HUDPainting:
                 segments = 5 if q.get('window_minutes') == 300 else 7
                 self._paint_reset_clock(p, box, q.get('time_left_percent'), q.get('clock_text', '—'), theme, segments)
                 unit = {300: '1 小时', 10080: '1 天'}.get(q.get('window_minutes'), '周期的 1/7')
-                self._hit_regions.append((box, f'clock-{i}', f"距{q['label']}重置的剩余时间 · 圆环每格为{unit}"))
+                clock_tip = f"距{q['label']}重置的剩余时间 · 圆环每格为{unit}"
+                if q['time_left_percent'] is not None:
+                    elapsed = round((100-q['time_left_percent']) * q['window_minutes'] * 0.6)
+                    hours, mins = divmod(elapsed, 60)
+                    clock_tip += f" · 已过 {hours} 小时 {mins} 分钟"
+                self._hit_regions.append((box, f'clock-{i}', clock_tip))
                 left = pad + 51
                 gap = q['pace_gap']
                 qcolor = quota_color(gap, theme['dark'])
@@ -963,25 +992,25 @@ class HUDPainting:
                     if 10 < abs(gap) < 10.05:
                         difference = '>+10' if gap > 0 else '<−10'
                     tip += f" · 时间余 {q['time_left_percent']:.1f}% · 差值 {difference} 个百分点"
-                p.setFont(self._font(11))
+                p.setFont(self._font(12))
                 p.setPen(QColor(theme['fg']))
-                p.drawText(QRectF(left, y+2, 76, 16), Qt.AlignVCenter | Qt.AlignLeft, q['label'])
+                p.drawText(QRectF(left, y+1, 76, 18), Qt.AlignVCenter | Qt.AlignLeft, q['label'])
                 start = left + QFontMetricsF(p.font()).horizontalAdvance(q['label']) + 7
                 if q['pace_label']:
-                    p.setFont(self._font(10, medium=True))
+                    p.setFont(self._font(11, medium=True))
                     badge = QRectF(start, y+2, QFontMetricsF(p.font()).horizontalAdvance(q['pace_label']) + 10, 16)
                     self._draw_rounded_box(p, badge, 5, _qcolor(qcolor, 30))
                     p.setPen(QColor(qcolor))
                     p.drawText(badge, Qt.AlignCenter, q['pace_label'])
                     start = badge.right() + 4
                 if q['reset_text']:
-                    p.setFont(self._font(9.5))
-                    p.setPen(QColor(theme['faint']))
-                    p.drawText(QRectF(start, y+2, w-pad-start-60, 16), Qt.AlignVCenter | Qt.AlignRight, q['reset_text'])
+                    p.setFont(self._fit_font(q['reset_text'], w-pad-start-64, 12))
+                    p.setPen(QColor(theme['muted']))
+                    p.drawText(QRectF(start, y+1, w-pad-start-62, 18), Qt.AlignVCenter | Qt.AlignRight, q['reset_text'])
 
-                p.setFont(self._font(11, medium=True, mono=True))
+                p.setFont(self._fit_font(q['remaining_text'], 58, 13, medium=True, mono=True))
                 p.setPen(QColor(qcolor))
-                p.drawText(QRectF(w-pad-56, y+2, 56, 16), Qt.AlignVCenter | Qt.AlignRight, q['remaining_text'])
+                p.drawText(QRectF(w-pad-58, y+1, 58, 18), Qt.AlignVCenter | Qt.AlignRight, q['remaining_text'])
 
                 track_y = y + 24
                 track_w = w - pad - left
@@ -1010,14 +1039,14 @@ class HUDPainting:
     def _paint_cost(self, p, w, snap, theme, layout, pad, breakdown):
         cost = snap['cost']
         y = layout.cost_title.top
-        p.setFont(self._font(11, medium=True))
+        p.setFont(self._font(13, medium=True))
         p.setPen(QColor(theme['fg']))
         p.drawText(QRectF(pad, y, 150, 17), Qt.AlignVCenter, '费用估算 · 美元')
-        entry = QRectF(w-pad-94, y-1, 94, 19)
+        entry = QRectF(w-pad-111, y-1, 111, 19)
         self._hit_regions.append((entry, 'anttrail', 'AntTrail · 蚁径  —  查看 Skill 自加载介绍'))
         accent = theme['accent']
         self._draw_rounded_box(p, entry, 6, _qcolor(accent, 45 if self._hover_target == 'anttrail' else 21))
-        p.setFont(self._font(10.5, medium=True))
+        p.setFont(self._font(12, medium=True))
         p.setPen(QColor(accent))
         p.drawText(entry, Qt.AlignCenter, 'AntTrail · 蚁径  ›')
         for i, (scope, label) in enumerate(cost_buttons(cost, self.cost_scope)):
@@ -1027,7 +1056,7 @@ class HUDPainting:
             selected = self.cost_scope == scope
             if selected or self._hover_target == action:
                 self._draw_rounded_box(p, rect, 4, _qcolor(theme['accent'], 24))
-            p.setFont(self._font(11, medium=True))
+            p.setFont(self._fit_font(label, rect.width()-8, 13, medium=True))
             p.setPen(QColor(theme['accent'] if selected or self._hover_target == action else theme['fg']))
             p.drawText(rect.adjusted(4, 0, -4, 0), WRAPPED_TEXT, label)
             self._hit_regions.append((rect, action, '收起费用明细' if selected else '展开费用明细'))

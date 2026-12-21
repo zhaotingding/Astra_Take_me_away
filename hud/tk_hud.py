@@ -311,6 +311,8 @@ class Widget(RuntimeEngine):
     def tick(self):
         if self.closed:
             return
+        if self.skin == 'system' and hud_theme(self.skin)['bg'] != self.themes['header']['bg']:
+            self.apply_skin()
         self.tick_update(self.root.geometry())
         self.root.after(1000, self.tick)
 
@@ -909,13 +911,14 @@ class Widget(RuntimeEngine):
 
     def apply_skin(self):
         self.transparent_body = self.skin == 'transparent' and os.name == 'nt'
-        bg = KEY if self.transparent_body else fixed_palette(self.skin)['bg']
+        colors = fixed_palette(self.skin)
+        bg = KEY if self.transparent_body else colors['bg']
         if os.name == 'nt':
             self.root.attributes('-transparentcolor', KEY if self.transparent_body else '')
         self.root.configure(bg=bg)
         self.canvas.configure(bg=bg)
         if self.skin != 'transparent':
-            self.themes = {name: fixed_palette(self.skin) for name in self.themes}
+            self.themes = {name: dict(colors) for name in self.themes}
             self.sample_valid = False
             self.sample_count = 0
         else:

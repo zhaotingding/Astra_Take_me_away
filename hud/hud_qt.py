@@ -161,6 +161,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._appear_timer.timeout.connect(self._update_appearance)
 
         self._expanded_cache = None
+        QApplication.styleHints().colorSchemeChanged.connect(self._system_scheme_changed)
         self._apply_skin_palette()
         self._sync_size_immediate()
         self.hide()
@@ -172,7 +173,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._demo_tick_timer.timeout.connect(self._on_demo_tick)
             self._demo_tick_timer.start()
             self.show_overlay()
-            self._show_toast('单击展开详情 · 右键切换演示状态', 3.2)
+            self._show_toast('右键切换视图、主题和演示状态', 3.2)
         elif start_services:
             if not self.start_background_services():
                 return
@@ -461,10 +462,19 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 self._morph_to_state('pill')
 
     # --- Theme & transparent desktop sampling ---
-    def _apply_skin_palette(self):
+    def _system_scheme_changed(self, scheme):
+        if self.skin == 'system' and not self.closed:
+            self._apply_skin_palette(scheme)
+            self._refresh_acrylic()
+            self.update()
+
+    def _apply_skin_palette(self, scheme=None):
         self.transparent_body = self.skin == 'transparent'
         if self.skin != 'transparent':
-            t = hud_theme(self.skin)
+            if scheme is None:
+                scheme = QApplication.styleHints().colorScheme()
+            dark = None if scheme == Qt.ColorScheme.Unknown else scheme == Qt.ColorScheme.Dark
+            t = hud_theme(self.skin, dark=dark)
             self.themes = {name: dict(t) for name in ('header', 'speed', 'usage', 'quota')}
             self.sample_valid = False
             self.sample_count = 0
@@ -472,8 +482,14 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self.themes = {name: palette(DEFAULT_BG) for name in ('header', 'speed', 'usage', 'quota')}
             self.color_sample_at = 0
         self._acrylic_key = None
+        if self._watch_dialog:
+            self._watch_dialog.apply_theme()
+        if self.settings_dialog:
+            self.settings_dialog.apply_theme()
 
     def _active_theme(self):
+        if self.skin == 'system':
+            return self.themes['header']
         base = hud_theme(self.skin)
         if self.skin == 'transparent':
             sampled = palette(self.composer_background) if self.composer_strip else self.themes['header']
@@ -935,6 +951,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         value['fingerprint'] = dict(signal=latest.signal if latest else 'idle',
                                     last_at=latest.finished_at if latest else None,
                                     used=latest.used if latest else None,
+                                    grade=latest.confidence_grade if latest else '',
                                     confidence=latest.confidence if latest else None)
         # 标记窗口的实际可见性，避免把“已设为展开”误当成“可见”。
         for name, surface in (('hud', self), ('model_panel', self._watch_dialog)):

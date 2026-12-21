@@ -198,10 +198,31 @@ class PanelTests(unittest.TestCase):
         self.addCleanup(restored.close)
         self.assertEqual(restored.mode, '关闭')
 
+    def test_first_login_after_opening_hud_enables_both_defaults(self):
+        win = self.win
+        win.meter.home.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(win.auto_probe.mode, '关闭')
+        self.assertFalse(win.auto_probe.path.exists())
+        (win.meter.home/'auth.json').touch()
+        with patch('auto_probe.Detection') as detect:
+            win.auto_probe.reset_login()
+            self.click_region('model-watch')
+            panel = win._watch_dialog
+            QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
+            self.assertEqual([b.isChecked() for b in panel.toggles], [True, True])
+            self.assertEqual(panel.rate.value(), 20)
+            self.assertIn('并发请求 3 次', panel.request_hint.text())
+            self.assertIn('仅被拒的组换语言补测一次', panel.request_hint.text())
+            detect.assert_not_called()
+
     def test_auto_tab_after_login_change_is_independent_of_manual_probe(self):
         win = self.win
-        (win.meter.home/'auth.json').parent.mkdir(parents=True, exist_ok=True)
-        (win.meter.home/'auth.json').touch()
+        win.meter.home.mkdir(parents=True, exist_ok=True)
+        auth = win.meter.home/'auth.json'
+        auth.touch()
+        win.auto_probe.reset_login()
+        self.assertEqual(win.auto_probe.mode, '首轮 + 20%')
+        auth.write_text('different login')
         win.auto_probe.reset_login()
         self.click_region('model-watch')
         panel = win._watch_dialog
@@ -332,7 +353,7 @@ class PanelTests(unittest.TestCase):
             panel.poll_probe()
             self.assertEqual(self.win._probe_signal(), 'idle')
             self.win.thread = 'local'
-            self.assertEqual(self.win._probe_signal(), 'uncertain')
+            self.assertEqual(self.win._probe_signal(), 'match')
             self.assertIn('85.0%', panel.probe_records.topLevelItem(0).toolTip(4))
             self.assertIn('第2组 de→fr 成功', panel.result_msg.text())
             self.assertIn('第2组 de→fr 成功', panel.auto_table.topLevelItem(0).toolTip(4))
@@ -341,7 +362,7 @@ class PanelTests(unittest.TestCase):
                 self.assertEqual(table.topLevelItemCount(), 1)
                 row = table.topLevelItem(0)
                 self.assertEqual(row.text(2), '手动三次')
-                self.assertEqual([row.text(i) for i in (5,6,7)], ['3/3','85.0%','存疑'])
+                self.assertEqual([row.text(i) for i in (5,6,7)], ['3/3','85.0%','一致 · 较为可信'])
                 self.assertTrue(table.topLevelItem(0).font(0).bold())
             task.manual = True
             panel.inputs[0].setPlainText('1 2 3 ' * 50)

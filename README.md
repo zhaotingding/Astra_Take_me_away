@@ -22,8 +22,8 @@
 ### 快速开始
 
 1. 打开 [Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases)，在正式版附件里下载 `Astra_Take_me_away-<版本>-windows-x64.exe`。如果没有附件，说明安装包尚未发布。
-2. 运行安装包，选择安装位置和主题。安装版已包含所需的 Python 和 Node.js 运行环境。
-3. 进入 Codex 桌面版的对话，展开浮窗查看详情。点击顶部版本号可以检查更新。
+2. 运行安装包，选择安装位置。安装版已包含所需的 Python 和 Node.js 运行环境。
+3. 进入 Codex 桌面版的对话。新装默认常驻完整面板，跟随 Windows 应用主题切换白底或黑底。点击顶部版本号可以检查更新。
 
 **自动抽检会消耗额度。** 首次启动时，已登录且没有保存过设置的用户默认抽检每个新对话的首轮，后续每轮独立抽检概率为 20%。每次命中并发请求 3 次。只有题目明确被拒时，才为该组换语言补测 1 次，每批最多 6 次请求。升级保留开关和概率。只需本地监测时，在「模型指纹 → 自动抽检」点「全部关闭」。抽检按该轮记录的推理档位独立请求 Astra 6.3，不携带聊天正文，结果无法证明原回答使用的模型或算力。
 
@@ -49,8 +49,8 @@ Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it
 ### Quick start
 
 1. Open [Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) and download `Astra_Take_me_away-<version>-windows-x64.exe` from a stable release. If no installer is listed, the binary is still pending publication.
-2. Run the installer, choose a folder, and select a theme. Python and Node.js are bundled.
-3. Open a conversation in Codex Desktop and expand the overlay. Click the version number to check for updates.
+2. Run the installer and choose a folder. Python and Node.js are bundled.
+3. Open a conversation in Codex Desktop. On a new installation, the full panel stays open and follows the Windows app theme with a white or black background. Click the version number to check for updates.
 
 **Automatic probes consume quota.** On first launch, signed-in users with no saved settings get one probe on the first turn of each new chat and a 20% chance on each later turn. Each batch starts three requests concurrently. Only a prompt rejection triggers one replacement in another language for that sample, up to six requests per batch. Existing switches and probabilities are preserved. For local monitoring only, choose 模型指纹 → 自动抽检 → 全部关闭 (disable all). Each probe requests Astra 6.3 at the logged reasoning effort without sending chat text. It cannot establish which model or compute budget served the original response.
 

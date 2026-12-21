@@ -27,19 +27,6 @@ class Settings(QDialog):
         self.working = False
         self.setWindowTitle('Astra Take Me Away · 设置与更新')
         self.setMinimumWidth(390)
-        self.setStyleSheet("""
-            QDialog {background:#141922}
-            QLabel, QPushButton, QComboBox, QAbstractItemView {color:#eef5fc;font:13px 'Microsoft YaHei UI'}
-            QLabel#name {font:bold 17px 'Segoe UI'; color:#6cd6ff}
-            QLabel#hint {color:#9daec2;font-size:12px}
-            QPushButton, QComboBox, QAbstractItemView {background:#232e3f;border:1px solid #39465a;
-                border-radius:6px;padding:7px 12px}
-            QPushButton:hover, QComboBox:hover {border-color:#54caf8}
-            QPushButton#install {background:#55cefa;color:#101824;font-weight:bold}
-            QPushButton:disabled {color:#8899a8}
-            QProgressBar {border:0;background:#2b3648;border-radius:3px}
-            QProgressBar::chunk {background:#53cbfd;border-radius:3px}
-        """)
         body = QVBoxLayout(self)
         body.setContentsMargins(22, 20, 22, 20)
         body.setSpacing(13)
@@ -79,6 +66,7 @@ class Settings(QDialog):
         self.install.hide()
         actions.addWidget(self.install)
         body.addLayout(actions)
+        self.apply_theme()
         self.result.connect(self.finish)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.check)
@@ -86,8 +74,26 @@ class Settings(QDialog):
             self.timer.start(12 * 3600 * 1000)
             QTimer.singleShot(1800, self, self.check)
 
-    def present(self):
+    def apply_theme(self):
         self.theme.setCurrentIndex(self.theme.findData(self.hud.skin))
+        t = self.hud._active_theme()
+        ink = '#091b19' if t['dark'] else '#ffffff'
+        self.setStyleSheet(f"""
+            QDialog {{background:{t['surface']}}}
+            QLabel, QPushButton, QComboBox, QAbstractItemView {{color:{t['fg']};font:13px 'Microsoft YaHei UI'}}
+            QLabel#name {{font:bold 17px 'Segoe UI'; color:{t['accent']}}}
+            QLabel#hint {{color:{t['muted']};font-size:12px}}
+            QPushButton, QComboBox, QAbstractItemView {{background:{t['tile']};border:1px solid {t['dim']};
+                border-radius:6px;padding:7px 12px}}
+            QPushButton:hover, QComboBox:hover {{border-color:{t['accent']}}}
+            QPushButton#install {{background:{t['accent']};color:{ink};font-weight:bold}}
+            QPushButton:disabled {{color:{t['faint']}}}
+            QProgressBar {{border:0;background:{t['dim']};border-radius:3px}}
+            QProgressBar::chunk {{background:{t['accent']};border-radius:3px}}
+        """)
+
+    def present(self):
+        self.apply_theme()
         self.show()
         self.raise_()
         self.activateWindow()

@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from composer import ComposerStrip, composer_inks, free_composer_slot
 from placement import OverlayPlacement
+from skins import write_preferences
 
 
 def controls(left=260, right=700, top=730, height=28):
@@ -78,6 +79,7 @@ class ComposerWindowTests(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
+            write_preferences(root/'data/ui-settings.json', 'system', True, False, view_mode='auto')
             w = QtHUDWindow(home=root/'home', data=root/'data', start_services=False)
             try:
                 w.follow = False
@@ -139,6 +141,7 @@ class ComposerWindowTests(unittest.TestCase):
         from hud_qt import QtHUDWindow
         app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as folder:
+            write_preferences(Path(folder)/'data/ui-settings.json', 'system', True, False, view_mode='auto')
             w = QtHUDWindow(home=Path(folder)/'home', data=Path(folder)/'data', start_services=False)
             # Render in memory without opening another native tool window.
             w.visible = True
@@ -217,6 +220,7 @@ class ComposerWindowTests(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
+            write_preferences(root/'data/ui-settings.json', 'system', True, False, view_mode='auto')
             w = QtHUDWindow(home=root/'home', data=root/'data', start_services=False)
             try:
                 w.follow = False
@@ -254,6 +258,7 @@ class ComposerWindowTests(unittest.TestCase):
         from widget import Widget
         with tempfile.TemporaryDirectory() as folder, patch.object(Widget, 'start_background_services', return_value=False):
             root = Path(folder)
+            write_preferences(root/'data/ui-settings.json', 'system', True, False, view_mode='auto')
             w = Widget(home=root/'home', data=root/'data')
             try:
                 w.follow = False
@@ -319,6 +324,7 @@ class ComposerWindowTests(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
+            write_preferences(root/'data/ui-settings.json', 'system', True, False, view_mode='auto')
             w = QtHUDWindow(home=root/'home', data=root/'data', start_services=False)
             try:
                 w.follow = False

@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from skins import DEFAULT_SKIN, SKINS, hud_theme, motion_cells, read_preferences, write_preferences
@@ -22,11 +22,33 @@ class SkinTests(unittest.TestCase):
             p.write_text(json.dumps(dict(skin='execute', minimal='false', compact=1, view_mode='bogus', token='ignored')))
             self.assertEqual(
                 read_preferences(p),
-                dict(skin=DEFAULT_SKIN, minimal=False, compact=False, pin=True, position=None, scale=1.0, view_mode='auto', hover_opens_panel=False),
+                dict(skin=DEFAULT_SKIN, minimal=False, compact=False, pin=True, position=None, scale=1.0, view_mode='expanded', hover_opens_panel=False),
             )
 
+    def test_first_launch_and_saved_choices(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'ui-settings.json'
+            prefs = read_preferences(path)
+            self.assertEqual((prefs['view_mode'], prefs['skin']), ('expanded','system'))
+            self.assertFalse(prefs['minimal'] or prefs['compact'])
+            for mode in ('auto','compact','expanded','floating'):
+                write_preferences(path, 'transparent', mode in ('auto','floating'), mode=='compact', view_mode=mode)
+                saved = read_preferences(path)
+                self.assertEqual((saved['view_mode'], saved['skin']), (mode, 'transparent'))
+            path.write_text('{"minimal":true}')
+            self.assertEqual(read_preferences(path)['view_mode'], 'auto')
+
+    def test_system_palettes_are_opaque_and_do_not_change_manual_themes(self):
+        for dark, bg, fg in ((True,'#000000','#ffffff'),(False,'#ffffff','#000000')):
+            with patch('skins.system_dark_mode', return_value=dark):
+                theme = hud_theme('system')
+                self.assertEqual((theme['bg'], theme['surface'], theme['fg']), (bg,bg,fg))
+                self.assertTrue(theme['surface_alpha']==255 and not theme['acrylic'])
+                self.assertEqual(hud_theme('obsidian')['bg'], '#141923')
+                self.assertEqual(hud_theme('frosted')['bg'], '#f4f7fb')
+
     def test_all_modern_and_classic_skins_have_complete_tokens(self):
-        for key in ('obsidian', 'frosted', 'transparent', 'cream', 'forest'):
+        for key in ('system', 'obsidian', 'frosted', 'transparent', 'cream', 'forest'):
             self.assertIn(key, SKINS)
             theme = hud_theme(key)
             for token in ('bg', 'surface', 'tile', 'border', 'fg', 'muted', 'faint', 'dim', 'accent', 'live', 'warn', 'danger'):
@@ -43,7 +65,7 @@ class SkinTests(unittest.TestCase):
             p.write_text('{"skin":"forest","pin":false}')
             self.assertEqual(read_preferences(p)['scale'], 1.0)
             self.assertFalse(read_preferences(p)['pin'])
-            self.assertEqual(read_preferences(p)['view_mode'], 'auto')
+            self.assertEqual(read_preferences(p)['view_mode'], 'expanded')
             p.write_text('{"skin":"cream","minimal":false,"compact":true}')
             self.assertEqual(read_preferences(p)['view_mode'], 'compact')
             p.write_text('{"scale":true}')
@@ -65,7 +87,7 @@ class SkinTests(unittest.TestCase):
             p = Path(folder) / 'ui-settings.json'
             p.write_text('{broken')
             self.assertFalse(read_preferences(p)['minimal'])
-            self.assertEqual(read_preferences(p)['view_mode'], 'auto')
+            self.assertEqual(read_preferences(p)['view_mode'], 'expanded')
 
     def test_final_speed_stays_still_and_running_motion_does_not_change_rate(self):
         self.assertEqual(motion_cells(50, False, False, 0), motion_cells(50, False, False, 10))

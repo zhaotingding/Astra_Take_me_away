@@ -58,7 +58,13 @@ class HUDInteractionTests(unittest.TestCase):
         anim.setCurrentTime(anim.duration())
         self.w.repaint()
 
+    def use_pill(self):
+        if self.w.view_mode != 'auto':
+            self.w.set_view_mode('auto')
+            self.finish_animation()
+
     def expand(self):
+        self.use_pill()
         self.w.set_hover_opens_panel(True)
         self.w._set_hover(True, force=True)
         self.w._commit_hover_expand()
@@ -125,6 +131,34 @@ class HUDInteractionTests(unittest.TestCase):
                 self.assertFalse(any('均速' in x for x in drawn))
                 self.assertIn('缓存命中', drawn)
                 self.assertIn('已完成', drawn)
+
+    def test_clock_gap_tracks_elapsed_fraction_inside_one_visible_segment(self):
+        import math
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor
+        from hud_model import reset_percent, reset_clock_text
+        w = self.w
+        theme = w._active_theme()
+        now = 1700000000
+        for ticks, seconds, elapsed in [(7,86400,4*3600), (7,86400,5*3600), (5,3600,600)]:
+            def remaining_pixels(spent):
+                reset = now + ticks*seconds - spent
+                img = QImage(800,800,QImage.Format_ARGB32_Premultiplied)
+                img.fill(QColor(theme['surface']))
+                painter = QPainter(img)
+                painter.scale(16,16)
+                try:
+                    w._paint_reset_clock(painter, QRectF(6,6,38,38),
+                                         reset_percent(reset,ticks*seconds/60,now),
+                                         reset_clock_text(reset,now), theme,ticks)
+                finally:
+                    painter.end()
+                arc = [-math.tau*i/(ticks*1800) for i in range(1800)]
+                return sum(img.pixelColor(round(400+304*math.sin(a)),round(400-304*math.cos(a))).name()
+                           == theme['accent'] for a in arc)
+            full = remaining_pixels(0)
+            self.assertGreater(full, 1400)
+            self.assertAlmostEqual(1 - remaining_pixels(elapsed)/full, elapsed/seconds, delta=.012)
 
     def test_plus_dual_clocks_are_independent_and_clear_on_pro(self):
         w = self.w
@@ -398,6 +432,37 @@ class HUDInteractionTests(unittest.TestCase):
                 self.assertIn('系统提示', w._tooltip._text)
                 self.assertIn('66.00%', w._tooltip._text)
 
+    def test_fresh_expanded_panel_follows_system_until_manually_overridden(self):
+        w = self.w
+        self.assertEqual((w.view_mode, w._display_state, w.skin), ('expanded','expanded','system'))
+        w._set_hover(False, force=True)
+        w._commit_hover_collapse()
+        self.finish_animation()
+        self.assertEqual(w._display_state, 'expanded')
+        self.assertTrue(any(key == 'view' and '取消固定' in tip for _,key,tip in w._hit_regions))
+        w.show_settings()
+        self.assertEqual(w.settings_dialog.theme.currentData(), 'system')
+        w.show_model_watch()
+        for scheme, color in ((Qt.ColorScheme.Light,'#ffffff'),(Qt.ColorScheme.Dark,'#000000')):
+            w._system_scheme_changed(scheme)
+            self.assertEqual(w._active_theme()['bg'], color)
+            self.assertEqual(w._watch_dialog.palette_data['surface'], color)
+            self.assertIn(color, w.settings_dialog.styleSheet())
+        w.set_skin('forest')
+        w._system_scheme_changed(Qt.ColorScheme.Light)
+        self.assertEqual(w._active_theme()['bg'], '#1b3128')
+        self.assertEqual(read_preferences(w.preferences_path)['skin'], 'forest')
+        self.assertEqual(w.settings_dialog.theme.currentData(), 'forest')
+        w.set_skin('system')
+        w._system_scheme_changed(Qt.ColorScheme.Dark)
+        self.assertEqual(read_preferences(w.preferences_path)['skin'], 'system')
+        w.toggle_pin_view()
+        self.finish_animation()
+        self.assertEqual(w._display_state, 'pill')
+        w.toggle_pin_view()
+        self.finish_animation()
+        self.assertEqual(read_preferences(w.preferences_path)['view_mode'], 'expanded')
+
     def test_about_plugin_opens_repository_below_version_only_on_click(self):
         from PySide6.QtCore import QUrl
         w = self.w
@@ -425,6 +490,7 @@ class HUDInteractionTests(unittest.TestCase):
                     toast.assert_called_once()
 
     def test_anttrail_previews_locally_and_only_opens_the_explicit_link(self):
+        self.use_pill()
         from PySide6.QtCore import QUrl
         from PySide6.QtWidgets import QMenu
         w = self.w
@@ -545,6 +611,7 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertEqual(w.cost_scope, 'session')
 
     def test_hover_polling_and_dynamic_content_always_return_to_same_pill(self):
+        self.use_pill()
         w = self.w
         for offset in ([2029, 879], [1240, 650], [20, 25], None):
             with self.subTest(offset=offset):
@@ -654,6 +721,7 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertEqual(choose.call_count, 2)
 
     def test_drag_during_expansion_and_locked_drag(self):
+        self.use_pill()
         w = self.w
         w.set_hover_opens_panel(True)
         w.hover = True
@@ -679,6 +747,7 @@ class HUDInteractionTests(unittest.TestCase):
         self.assert_stable(held)
 
     def test_single_click_is_default_and_open_panel_survives_pointer_exit(self):
+        self.use_pill()
         w = self.w
         self.assertFalse(w.hover_opens_panel)
         w._set_hover(True, force=True)
@@ -729,6 +798,7 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertIsNone(w.selector)
 
     def test_settings_menu_enables_and_persists_hover(self):
+        self.use_pill()
         w = self.w
         def change_setting():
             menu = QApplication.activePopupWidget()
@@ -746,6 +816,7 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertFalse(w.panel_open)
 
     def test_context_menu_does_not_expand_a_pill_or_change_its_drop(self):
+        self.use_pill()
         w = self.w
         pill = w.geometry()
         observed = []

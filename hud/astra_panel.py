@@ -14,7 +14,7 @@ from astra_watch import TARGET_LABEL, TARGET_SHORT_LABEL, clock_text, effort_tex
 from accounts import auth_signature
 from dubias_local import BATCH_TIMEOUT, PROBE_COUNT, Detection, ProbeError, pasted_samples
 from round_history import speed_name
-from auto_probe import DEFAULT_PERCENT, MIN_CONFIDENCE, MIN_LEAD, Probe, Turn, probe_time
+from auto_probe import DEFAULT_PERCENT, GRADE_RULE, Probe, Turn, probe_time
 
 
 def label(text='', name='note', wrap=False):
@@ -590,8 +590,7 @@ class ModelPanel(QDialog):
         line.addLayout(horizontal(label('全部抽检记录', 'section'), self.auto_status, None, self.stop_auto))
         self.auto_table = self.record_table()
         line.addWidget(self.auto_table, 1)
-        line.addWidget(label(f'需 3 组有效、首选置信度 ≥ {MIN_CONFIDENCE:.0%} 且领先 ≥ {MIN_LEAD*100:g} 个百分点，才判一致或不一致。\n'
-                             '抽检结果仅适用于独立样本。关闭面板后抽检继续，退出浮窗后停止。', 'sub', True))
+        line.addWidget(label(GRADE_RULE + '\n抽检结果仅适用于独立样本。关闭面板后抽检继续，退出浮窗后停止。', 'sub', True))
         self.last_rows = None
         return box
 
@@ -603,11 +602,11 @@ class ModelPanel(QDialog):
         table.setHeaderLabels(['完成时间', '对话', '触发方式', '档位', '首选 / 状态', '有效', '置信度', '判定'])
         table.header().setStretchLastSection(False)
         table.header().setSectionResizeMode(1, QHeaderView.Stretch)
-        for index, width in enumerate((79, 74, 72, 78, 111, 66, 61, 57)):
+        for index, width in enumerate((74, 52, 68, 75, 104, 61, 57, 114)):
             table.setColumnWidth(index, width)
         table.headerItem().setToolTip(5, '新版每批 3 次，显示有效组数 / 3。旧版单组排名和缺失数据单独标记。')
         table.headerItem().setToolTip(6, '第一候选的库内校准概率，缺失时显示 —')
-        table.headerItem().setToolTip(7, f'需 {PROBE_COUNT} 组有效、首选至少 {MIN_CONFIDENCE:.0%} 且领先至少 {MIN_LEAD*100:g} 个百分点')
+        table.headerItem().setToolTip(7, GRADE_RULE)
         table.setMinimumHeight(108)
         return table
 

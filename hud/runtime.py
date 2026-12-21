@@ -1136,7 +1136,7 @@ class RuntimeEngine:
                 self.pin,
                 self.placement.current_offset(self.host),
                 self.scale,
-                view_mode=getattr(self, 'view_mode', 'auto'),
+                view_mode=getattr(self, 'view_mode', None),
                 position_size=self.placement.reference_size(self.host),
                 hover_opens_panel=self.hover_opens_panel,
             )
