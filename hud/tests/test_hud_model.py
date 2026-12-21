@@ -62,6 +62,18 @@ class HUDModelTests(unittest.TestCase):
             self.assertIsNone(quota_gap(50, bad))
         self.assertEqual(quota_alert_level(quota_gap(80, 0)), 'unknown')
 
+    def test_five_quota_bands_use_percentage_points_before_rounding(self):
+        now = 1_700_000_000
+        for minutes in (300, 10080):
+            for rem, label in [(80.01, '速蹬！'), (80, '可以猛用'), (60.01, '可以猛用'),
+                               (60, '正常用'), (40, '正常用'), (39.99, '慢点用'),
+                               (20, '慢点用'), (19.99, '最好有重置卡！')]:
+                with self.subTest(minutes=minutes, rem=rem):
+                    window = dict(window_minutes=minutes, remaining_percent=rem, resets_at=now+minutes*30)
+                    snap = build_hud_snapshot(windows=[window], now_wall=now)
+                    self.assertEqual(snap['quotas'][0]['pace_label'], label)
+                    self.assertEqual(snap['pill_secondary']['tone'] == 'danger', rem < 40)
+
     def test_quota_colors_keep_each_band_distinct(self):
         for dark in (True, False):
             for gap in (-40, -10.01, -10, 0, 10, 10.01, 40):
@@ -74,7 +86,16 @@ class HUDModelTests(unittest.TestCase):
                 else:
                     self.assertGreater(min(r, g), b)
                     self.assertGreater(r, g)
-            self.assertEqual(len({quota_color(g, dark) for g in (-30, -15, 0, 15, 30, None)}), 6)
+            self.assertEqual(len({quota_color(g, dark) for g in (-31, -30, -15, 0, 15, 30, 31, None)}), 8)
+
+    def test_quota_bar_colors_distinguish_both_extremes(self):
+        deep_green, light_green, yellow, pink, red = (
+            bytes.fromhex(quota_color(gap)[1:]) for gap in (40, 20, 0, -20, -40))
+        self.assertLess(sum(deep_green), sum(light_green))
+        self.assertGreater(yellow[1], yellow[2])
+        self.assertGreater(pink[1], red[1])
+        self.assertGreater(pink[2], red[2])
+        self.assertGreater(red[0], 240)
 
     def test_quota_pace_tracks_time_and_prioritizes_tightest_window(self):
         now = 1_700_000_000
@@ -85,7 +106,7 @@ class HUDModelTests(unittest.TestCase):
         self.assertEqual(snap['lowest_quota']['pace_gap'], -20)
         self.assertEqual(snap['pill_secondary']['tone'], 'danger')
         later = build_hud_snapshot(windows=windows[1:], now_wall=now+60480)
-        self.assertEqual(later['quotas'][0]['pace_label'], '正常')
+        self.assertEqual(later['quotas'][0]['pace_label'], '正常用')
         self.assertEqual(later['quotas'][0]['remaining_percent'], 60)
         missing = build_hud_snapshot(windows=[dict(window_minutes=300, remaining_percent=95)])
         self.assertEqual(missing['quotas'][0]['pace_label'], '')
@@ -169,7 +190,7 @@ class HUDModelTests(unittest.TestCase):
         # Group 3: Account quotas with reset countdown & alert levels
         self.assertEqual(snapshot['quotas'][0]['alert_level'], 'critical')
         self.assertIn('小时', snapshot['quotas'][0]['reset_text'])
-        self.assertEqual(snapshot['quotas'][1]['alert_level'], 'surplus')
+        self.assertEqual(snapshot['quotas'][1]['alert_level'], 'abundant')
         self.assertEqual(snapshot['pill_secondary']['tone'], 'danger')
         self.assertIn('22%', snapshot['pill_secondary']['text'])
 

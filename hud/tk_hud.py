@@ -670,15 +670,22 @@ class Widget(RuntimeEngine):
         self.canvas.create_line(16, 204 + dy, w - 16, 204 + dy, fill=ink['dim'])
         self.text(16, 214 + dy, '账户额度', 11, ink['muted'])
         self.text(w - 28, 214 + dy, snap['quota_caption'] if quota else snap['quota_empty_text'], 11, ink['muted'], anchor='ne')
+        # 按最长的提示预留空间，两个周期仍共用相同长度的额度条。
+        bar_x, bar_right = 88, 192
         for i, q in enumerate(snap['quotas']):
             y = 235 + dy + 24 * i
-            bar_color = quota_color(q['pace_gap'], hud_theme(self.skin)['dark'])
+            text_color = quota_color(q['pace_gap'], hud_theme(self.skin)['dark'])
             self.text(16, y, q['label'], 11, ink['muted'])
-            self.canvas.create_rectangle(96, y + 7, 192, y + 11, fill=ink['dim'], outline='')
+            label = (q['pace_label'] + ' ' + q['remaining_text']).strip()
+            item = self.text(w - 28, y, label, 11, text_color, anchor='ne')
+            bar_right = min(bar_right, self.canvas.bbox(item)[0] / self.render_scale - 6)
+        for i, q in enumerate(snap['quotas']):
+            y = 235 + dy + 24 * i
+            self.canvas.create_rectangle(bar_x, y + 7, bar_right, y + 11, fill=ink['dim'], outline='')
             rem = q['remaining_percent']
             if rem is not None and rem > 0:
-                self.canvas.create_rectangle(96, y + 7, 96 + round(min(100, rem) * 0.96), y + 11, fill=bar_color, outline='')
-            self.text(w - 28, y, (q['pace_label'] + ' ' + q['remaining_text']).strip(), 11, bar_color, anchor='ne')
+                end = bar_x + min(100, rem) * (bar_right - bar_x) / 100
+                self.canvas.create_rectangle(bar_x, y + 7, end, y + 11, fill=quota_color(q['pace_gap']), outline='')
 
         cost = snap['cost']
         y = 236 + dy + 24 * len(quota)

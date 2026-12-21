@@ -434,7 +434,7 @@ class HUDPainting:
         if lq:
             qcol = quota_color(lq['pace_gap'], theme['dark'])
             qtxt = f"{lq['short_label']} {lq['remaining_text']}"
-            urgent = lq['alert_level'] == 'critical'
+            urgent = lq['urgent']
             p.setFont(self._font(10.5, medium=urgent, mono=True))
             qw = QFontMetricsF(p.font()).horizontalAdvance(qtxt) + (12.0 if urgent else 2.0)
             qrect = QRectF(w - 16.0 - qw, 84.0, qw, 20.0)
@@ -992,7 +992,9 @@ class HUDPainting:
                 self._hit_regions.append((box, f'clock-{i}', clock_tip))
                 left = pad + 51
                 gap = q['pace_gap']
-                qcolor = quota_color(gap, theme['dark'])
+                # 横条保持五档色，浅色主题的文字加深以保证可读性。
+                bar_color = quota_color(gap)
+                qcolor = bar_color if theme['dark'] else quota_color(gap, False)
                 tip = f"额度{q['remaining_text']} · 每格为总额度的 1/{segments}"
                 if q['pending']:
                     tip = '等待 Codex 写入该周期的新额度。刷新只重读本机日志，不会请求服务器。'
@@ -1000,8 +1002,9 @@ class HUDPainting:
                     tip += time.strftime(' · 记录于 %m-%d %H:%M:%S', time.localtime(q['observed_at']))
                 if gap is not None:
                     difference = f'{gap:+.1f}'
-                    if 10 < abs(gap) < 10.05:
-                        difference = '>+10' if gap > 0 else '<−10'
+                    for threshold in (10, 30):
+                        if threshold < abs(gap) < threshold + .05:
+                            difference = f'>+{threshold}' if gap > 0 else f'<−{threshold}'
                     tip += f" · 时间余 {q['time_left_percent']:.1f}% · 差值 {difference} 个百分点"
                 p.setFont(self._font(12))
                 p.setPen(QColor(theme['fg']))
@@ -1010,16 +1013,26 @@ class HUDPainting:
                 if q['pace_label']:
                     p.setFont(self._font(11, medium=True))
                     badge = QRectF(start, y+2, QFontMetricsF(p.font()).horizontalAdvance(q['pace_label']) + 10, 16)
-                    self._draw_rounded_box(p, badge, 5, _qcolor(qcolor, 30))
+                    self._draw_rounded_box(p, badge, 5, _qcolor(bar_color, 43))
                     p.setPen(QColor(qcolor))
                     p.drawText(badge, Qt.AlignCenter, q['pace_label'])
                     start = badge.right() + 4
+                remaining_font = self._fit_font(q['remaining_text'], 58, 13, medium=True, mono=True)
                 if q['reset_text']:
-                    p.setFont(self._fit_font(q['reset_text'], w-pad-start-64, 12))
+                    # 优先完整显示提示与额度。空间不足时沿用闹钟的紧凑时间格式。
+                    remaining_width = QFontMetricsF(remaining_font).horizontalAdvance(q['remaining_text'])
+                    space = w - pad - start - remaining_width - 8
+                    reset = q['reset_text']
+                    if q['time_left_percent'] and QFontMetricsF(self._font(11)).horizontalAdvance(reset) > space:
+                        tip += ' · ' + reset
+                        reset = q['clock_text'] + '后重置'
+                        if QFontMetricsF(self._font(10)).horizontalAdvance(reset) > space:
+                            reset = q['clock_text'] + '后'
+                    p.setFont(self._fit_font(reset, space, 12))
                     p.setPen(QColor(theme['muted']))
-                    p.drawText(QRectF(start, y+1, w-pad-start-62, 18), Qt.AlignVCenter | Qt.AlignRight, q['reset_text'])
+                    p.drawText(QRectF(start, y+1, space, 18), Qt.AlignVCenter | Qt.AlignRight, reset)
 
-                p.setFont(self._fit_font(q['remaining_text'], 58, 13, medium=True, mono=True))
+                p.setFont(remaining_font)
                 p.setPen(QColor(qcolor))
                 p.drawText(QRectF(w-pad-58, y+1, 58, 18), Qt.AlignVCenter | Qt.AlignRight, q['remaining_text'])
 
@@ -1033,8 +1046,8 @@ class HUDPainting:
                 if rem is not None and rem > 0:
                     fw = max(1.0, track_w * min(100.0, rem) / 100.0)
                     fade = QLinearGradient(left, 0, left+fw, 0)
-                    fade.setColorAt(0, _qcolor(qcolor, 190))
-                    fade.setColorAt(1, QColor(qcolor))
+                    fade.setColorAt(0, _qcolor(bar_color, 205))
+                    fade.setColorAt(1, QColor(bar_color))
                     p.setBrush(QBrush(fade))
                     p.drawRoundedRect(QRectF(left, track_y, fw, 5.5), 2.75, 2.75)
                 # 横条两端就是边界，N 等分只需要 N−1 道内线。

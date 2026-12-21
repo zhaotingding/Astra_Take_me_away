@@ -160,6 +160,39 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertGreater(full, 1400)
             self.assertAlmostEqual(1 - remaining_pixels(elapsed)/full, elapsed/seconds, delta=.012)
 
+    def test_extreme_quota_labels_fit_and_hover_uses_unrounded_band(self):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QFontMetricsF
+        w = self.w
+        w.loading = False
+        now = time.time()
+        w.windows = [
+            dict(window_minutes=300, remaining_percent=19.985, resets_at=now+9000),
+            dict(window_minutes=10080, remaining_percent=80.01, resets_at=now+302400),
+        ]
+        snap = w.hud_snapshot()
+        drawn = {}
+        class Measure(QPainter):
+            def drawText(self, *args):
+                if isinstance(args[0], QRectF) and isinstance(args[-1], str):
+                    drawn[args[-1]] = (args[0], QFontMetricsF(self.font()).horizontalAdvance(args[-1]))
+                return super().drawText(*args)
+        with patch.object(w, 'hud_snapshot', return_value=snap), patch('hud_qt.QPainter', Measure):
+            self.expand()
+            w.grab()
+            for index, (label, remaining, threshold) in enumerate([
+                    ('最好有重置卡！', '余 19.985%', '<−30'), ('速蹬！', '余 80.01%', '>+30')]):
+                badge, text_width = drawn[label]
+                self.assertLessEqual(text_width, badge.width())
+                reset, width = next(value for key, value in drawn.items()
+                                    if key.endswith(('后重置', '后')) and abs(value[0].center().y()-badge.center().y()) < 2)
+                self.assertLessEqual(width, reset.width())
+                self.assertLess(badge.right(), reset.left())
+                right, amount_width = drawn[remaining]
+                self.assertLess(reset.right(), right.right()-amount_width)
+                self.mouse(QEvent.MouseMove, self.hit(f'quota-{index}'))
+                self.assertIn(threshold, w._tooltip._text)
+
     def test_plus_dual_clocks_are_independent_and_clear_on_pro(self):
         w = self.w
         now = time.time()

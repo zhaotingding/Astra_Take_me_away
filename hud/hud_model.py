@@ -247,7 +247,10 @@ def resolve_chat_title(thread, sessions, follow=True, limit=22):
     return '自动跟随对话' if follow else '未选择对话'
 
 
-PACE_LABELS = {'surplus': '可以猛用', 'normal': '正常', 'critical': '慢点用', 'unknown': ''}
+PACE_LABELS = {
+    'abundant': '速蹬！', 'surplus': '可以猛用', 'normal': '正常用',
+    'critical': '慢点用', 'severe': '最好有重置卡！', 'unknown': '',
+}
 
 
 def quota_gap(remaining, time_left):
@@ -262,26 +265,35 @@ def quota_gap(remaining, time_left):
 def quota_alert_level(gap):
     if gap is None:
         return 'unknown'
+    if gap > 30:
+        return 'abundant'
     if gap > 10:
         return 'surplus'
+    if gap < -30:
+        return 'severe'
     if gap < -10:
         return 'critical'
     return 'normal'
 
 
 def quota_color(gap, dark=True):
-    """在每个区间内渐变，越过 ±10 个百分点才切换色系。"""
+    """按额度与时间的百分点差分五档，档内渐变。"""
     level = quota_alert_level(gap)
     if level == 'unknown':
         return '#8993a3'
     if level == 'normal':
         colors = ('#ffe879', '#ffce39') if dark else ('#957700', '#936000')
         return mix(*colors, (gap + 10) / 20)
-    if level == 'surplus':
-        colors = ('#24e78d', '#64d7a1') if dark else ('#007347', '#078855')
+    if level == 'abundant':
+        colors = ('#009653', '#00b565') if dark else ('#00552f', '#00683a')
+    elif level == 'surplus':
+        colors = ('#80f7a1', '#a9f5be') if dark else ('#238245', '#34844b')
+    elif level == 'critical':
+        colors = ('#ff9098', '#ffafb1') if dark else ('#be4653', '#b94e56')
     else:
-        colors = ('#ff4058', '#ff8585') if dark else ('#bf1734', '#d34246')
-    return mix(*colors, min(1, (abs(gap) - 10) / 30))
+        colors = ('#ff2222', '#ff3939') if dark else ('#bd0000', '#cf0808')
+    fraction = (abs(gap) - 30) / 70 if abs(gap) > 30 else (abs(gap) - 10) / 20
+    return mix(*colors, fraction)
 
 
 def recent_turn_history(tail, limit=10):
@@ -528,6 +540,7 @@ def build_hud_snapshot(
                     pace_gap=gap,
                     pace_label=PACE_LABELS[alert],
                     alert_level=alert,
+                    urgent=alert in ('critical', 'severe'),
                 )
             )
 
@@ -547,7 +560,7 @@ def build_hud_snapshot(
     elif active and duration_text != '—':
         extra = f' · {compact_tokens(turn_output)}' if turn_output is not None else ''
         pill_secondary = dict(text=f'{duration_text}{extra}', tone='live', action=None)
-    elif lowest_quota and lowest_quota['alert_level'] == 'critical':
+    elif lowest_quota and lowest_quota['urgent']:
         pill_secondary = dict(
             text=f"{lowest_quota['short_label']} 余{lowest_quota['remaining_percent']:g}%",
             tone='danger', pace_gap=lowest_quota['pace_gap'],
