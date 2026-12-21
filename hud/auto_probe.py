@@ -370,9 +370,11 @@ class AutoProbe:
         if not self.task and not manual_busy and self.queue:
             self.running = self.queue.popleft()
             try:
-                self.task = Detection(effort=self.running.source.effort)
+                self.task = Detection(effort=self.running.source.effort, home=self.home)
                 self.running.attempts = 1
                 self.running.status = '抽测中'
+            except ProbeError as exc:
+                self._finish(exc.status, str(exc))
             except (OSError, ValueError):
                 self._finish('启动失败', '请检查 Codex CLI 与 Dubias 安装。')
 

@@ -96,14 +96,35 @@ def read_result(raw, code):
         raise ProbeError('报告异常', f'Dubias 未返回可识别的检测报告（退出码 {code}）。') from exc
 
 
+def _probe_home(home, workspace):
+    # --ignore-user-config 只跳过 config.toml。全局指令仍由 CODEX_HOME 单独发现。
+    if not any((home/name).is_file() for name in ('AGENTS.override.md', 'AGENTS.md')):
+        return home
+    profile = workspace / 'profile'
+    try:
+        profile.mkdir()
+        # 让原生 CLI 使用原登录和执行规则。浮窗不打开、复制或硬链接凭据。
+        (profile/'auth.json').symlink_to(home/'auth.json')
+        if (home/'rules').is_dir():
+            (profile/'rules').symlink_to(home/'rules', target_is_directory=True)
+    except OSError as exc:
+        raise ProbeError('隔离失败', '无法隔离 AGENTS.md，未发起抽检。请检查符号链接权限。') from exc
+    return profile
+
+
 class Detection:
-    def __init__(self, samples=None, *, effort=''):
+    def __init__(self, samples=None, *, effort='', home=None):
         self.manual = samples is not None
         self.effort = probe_effort(effort)
         if not self.manual and not self.effort:
             raise ValueError('当前轮次没有可用的推理档位，未发起请求。')
         self.start = time.monotonic()
-        self.temp = tempfile.TemporaryDirectory(prefix='astra-numbers-')
+        if not self.manual:
+            home = Path(home or Path.home()/'.codex').resolve()
+            if not (home/'auth.json').is_file():
+                raise ProbeError('登录异常', '未检测到当前 Codex 登录，未发起抽检。')
+        # 独立批次的临时目录位于用户自己的 Codex 目录内，完成或取消时一并清理。
+        self.temp = tempfile.TemporaryDirectory(prefix='astra-numbers-', dir=None if self.manual else home)
         self.output = tempfile.TemporaryFile('w+b')
         self.job = self.proc = None
         try:
@@ -122,6 +143,8 @@ class Detection:
                        'USERNAME', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'PROGRAMDATA',
                        'PROGRAMFILES', 'HOMEDRIVE', 'HOMEPATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'}
             env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
+            if not self.manual:
+                env['CODEX_HOME'] = str(_probe_home(home, Path(self.temp.name)))
             self.proc = subprocess.Popen(command, cwd=self.temp.name, env=env, stdin=subprocess.DEVNULL,
                                          stdout=self.output, stderr=subprocess.DEVNULL,
                                          creationflags=subprocess.CREATE_NO_WINDOW)

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dubias_local import Detection, native_codex, pasted_samples, read_result, RejectedSample
+from dubias_local import Detection, native_codex, pasted_samples, read_result, ProbeError, RejectedSample
 
 
 class DetectionTests(unittest.TestCase):
@@ -40,7 +40,12 @@ class DetectionTests(unittest.TestCase):
         env = {'API_KEY': 'test', 'CODEX_THREAD_ID': 'caller', 'OPENAI_API_KEY': 'test'}
         with patch.dict(os.environ, env), patch('dubias_local.native_codex', return_value='codex.exe'), \
                 patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn:
-            task = Detection(effort='high')
+            folder = tempfile.TemporaryDirectory()
+            self.addCleanup(folder.cleanup)
+            home = Path(folder.name)
+            (home/'auth.json').touch()
+            task = Detection(effort='high', home=home)
+            self.assertEqual(Path(spawn.call_args.kwargs['env']['CODEX_HOME']), home)
             self.addCleanup(task.close)
             argv = spawn.call_args.args[0]
             for key, value in (('--model', 'gpt-6.3-astra'), ('--effort', 'high'),
@@ -48,6 +53,48 @@ class DetectionTests(unittest.TestCase):
                 self.assertEqual(argv[argv.index(key) + 1], value)
             self.assertTrue(env.keys().isdisjoint(spawn.call_args.kwargs['env']))
             self.assertNotIn('--tokenizer', argv)
+
+    def test_only_independent_probes_get_private_instruction_context(self):
+        with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
+                patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn:
+            home = Path(folder)
+            (home/'auth.json').write_text('fixture')
+            (home/'rules').mkdir()
+            (home/'rules'/'user.rules').write_text('fixture')
+            original = os.environ.get('CODEX_HOME')
+            for filename in ('AGENTS.md', 'AGENTS.override.md'):
+                with self.subTest(filename=filename):
+                    (home/filename).write_text('private instructions')
+                    task = Detection(effort='high', home=home)
+                    try:
+                        isolated = Path(spawn.call_args.kwargs['env']['CODEX_HOME'])
+                        self.assertNotEqual(isolated, home)
+                        self.assertFalse((isolated/filename).exists())
+                        self.assertTrue((isolated/'auth.json').is_symlink())
+                        self.assertTrue((isolated/'auth.json').samefile(home/'auth.json'))
+                        self.assertTrue((isolated/'rules').samefile(home/'rules'))
+                        self.assertEqual(os.environ.get('CODEX_HOME'), original)
+                    finally:
+                        task.close()
+                    self.assertFalse(isolated.exists())
+                    self.assertEqual((home/'auth.json').read_text(), 'fixture')
+                    self.assertEqual((home/'rules'/'user.rules').read_text(), 'fixture')
+                    self.assertEqual((home/filename).read_text(), 'private instructions')
+                    (home/filename).unlink()
+            task = Detection([dict(text='1 2 3', expected_count=3)])
+            self.addCleanup(task.close)
+            self.assertNotIn('CODEX_HOME', spawn.call_args.kwargs['env'])
+
+    def test_isolation_failure_never_starts_a_paid_probe(self):
+        with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
+                patch.object(Path, 'symlink_to', side_effect=PermissionError()), patch('dubias_local.subprocess.Popen') as spawn:
+            home = Path(folder)
+            (home/'auth.json').touch()
+            (home/'AGENTS.md').touch()
+            with self.assertRaisesRegex(ProbeError, '隔离'):
+                Detection(effort='max', home=home)
+            spawn.assert_not_called()
+            self.assertEqual({p.name for p in home.iterdir()}, {'auth.json', 'AGENTS.md'})
 
     def test_no_silent_max_fallback(self):
         with patch('dubias_local.subprocess.Popen') as run:

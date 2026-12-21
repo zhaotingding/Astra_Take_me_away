@@ -141,6 +141,9 @@ def main():
                 raise ValueError(f'Version mismatch in {file}')
     else:
         release.APP_ID += '-Test'
+    # npm ci 会还原上游包，避免把缺少抽检隔离参数的 CLI 打进安装包。
+    subprocess.run(['git', 'apply', '--reverse', '--check', '--directory=dubias/node_modules/lmfpd',
+                    'dubias/lmfpd-codex.patch'], cwd=ROOT, check=True)
     signer = publisher.key(test, create=test)
     public = publisher.public(signer)
     if not test and public != release.PUBLIC_KEY:

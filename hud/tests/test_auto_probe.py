@@ -190,7 +190,7 @@ class AutoProbeTests(unittest.TestCase):
         self.detect.return_value.read.side_effect = RejectedSample()
         for _ in range(4):
             restored.tick()
-        self.detect.assert_called_once_with(effort='high')
+        self.detect.assert_called_once_with(effort='high', home=self.home)
 
     def test_new_only_and_mixed_never_double_charge(self):
         self.auto.configure(True, False)
@@ -218,7 +218,7 @@ class AutoProbeTests(unittest.TestCase):
         self.auto.tick(manual_busy=True)
         self.detect.assert_not_called()
         self.auto.tick()
-        self.detect.assert_called_once_with(effort='high')
+        self.detect.assert_called_once_with(effort='high', home=self.home)
         task = self.detect.return_value
         task.proc.poll.return_value = 0
         task.read.return_value = {'used': 3, 'ranked': [(TARGET, .96), ('other', .04)]}
@@ -247,7 +247,7 @@ class AutoProbeTests(unittest.TestCase):
         self.auto.consider([event])
         self.auto.tick()
         self.assertEqual(self.auto.lookup('a', '1').status, '启动失败')
-        self.detect.assert_called_once_with(effort='high')
+        self.detect.assert_called_once_with(effort='high', home=self.home)
 
     def test_first_and_random_use_same_three_sample_batch_and_keep_effort(self):
         self.auto.configure(True, True, 100)
@@ -257,7 +257,7 @@ class AutoProbeTests(unittest.TestCase):
         self.auto.consider([Turn('a','1',time.time()+1,True,'high'), Turn('b','2',time.time()+1,False,'max')])
         for _ in range(4):
             self.auto.tick()
-        self.assertEqual([c.kwargs for c in self.detect.call_args_list], [{'effort':'high'}, {'effort':'max'}])
+        self.assertEqual([c.kwargs for c in self.detect.call_args_list], [dict(effort='high', home=self.home), dict(effort='max', home=self.home)])
         self.assertEqual(self.auto.lookup('a','1').status, '样本特征异常')
         self.assertEqual(self.auto.lookup('b','2').signal, 'uncertain')
         self.assertEqual(len(self.auto.history), 2)
@@ -271,9 +271,18 @@ class AutoProbeTests(unittest.TestCase):
             self.auto.consider([Turn('a',str(uuid4()),time.time()+1,True,'high')])
             for _ in range(5):
                 self.auto.tick()
-            self.detect.assert_called_once_with(effort='high')
+            self.detect.assert_called_once_with(effort='high', home=self.home)
             self.assertEqual(self.auto.history[0].attempts, 1)
             self.assertEqual(self.auto.history[0].status, getattr(error, 'status', '检测异常'))
+
+    def test_isolation_error_is_visible_and_not_retried(self):
+        self.detect.side_effect = ProbeError('隔离失败', '未发起请求')
+        self.auto.consider([Turn('a','1',time.time()+1,True,'high')])
+        self.auto.tick()
+        self.auto.tick()
+        self.assertEqual(self.auto.history[0].status, '隔离失败')
+        self.assertEqual(self.auto.history[0].attempts, 0)
+        self.detect.assert_called_once()
 
     def test_three_sample_timeout_and_cancel(self):
         task = self.detect.return_value

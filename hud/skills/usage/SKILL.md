@@ -9,7 +9,7 @@ Astra Take Me Away 的 Windows 安装版使用 Qt，源码保留可选的 Tk 后
 
 需要浮窗时用当前 CODEX_THREAD_ID 调用 open_conversation_meter(thread_id)，不按最新日志猜对话。无 ID 时直接启动 widget.py。同名时按消息锚点、页面标识和 IPC 校验；不能确认则未知或手动固定。
 
-MCP 仅 stdio；浮窗不监听 TCP/UDP，不登录/登出，不读取或修改认证内容。auth.json 仅 stat 元数据，用于保守清空旧账户状态。无有效快照时不显示旧额度。
+MCP 仅 stdio；浮窗不监听 TCP/UDP，不登录/登出，不读取或修改认证内容。账号变更检查只读取 auth.json 的文件元数据。独立抽检需要隔离全局指令时，使用临时符号链接供原生 CLI 访问登录和执行规则，不复制登录内容。无有效快照时不显示旧额度。
 
 account_usage 只返回当前登录边界后的本机额度快照，非实时官方接口，不提供账户总量。超过十分钟或到重置时间后未知，不认定额度已恢复。
 

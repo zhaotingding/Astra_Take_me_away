@@ -127,7 +127,7 @@ class PanelTests(unittest.TestCase):
         self.assertIn('High', panel.identity.text())
         with patch('astra_panel.Detection') as run:
             QTest.mouseClick(panel.run_btn, Qt.LeftButton)
-            run.assert_called_once_with(effort='high')
+            run.assert_called_once_with(effort='high', home=self.win.meter.home)
             panel.cancel()
         QTest.mouseClick(panel.live_tab, Qt.LeftButton)
         self.assertIn('High', panel.identity.text())

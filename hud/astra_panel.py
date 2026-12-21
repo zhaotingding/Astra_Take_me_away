@@ -350,7 +350,7 @@ class ModelPanel(QDialog):
                 effort = watch.get('probe_effort')
                 if not effort or self.host._demo_mode:
                     raise ValueError('未读到本轮推理档位，未发起请求。')
-                self.task = Detection(effort=effort)
+                self.task = Detection(effort=effort, home=self.host.meter.home)
                 source = Turn(self.host.thread, watch['turn'], time.time(), False, effort)
                 self.pending_probe = Probe(source, '手动三次', '抽测中', manual=True, attempts=1)
         except ValueError as exc:

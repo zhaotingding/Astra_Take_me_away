@@ -1,17 +1,19 @@
 diff --git a/bin/detect-a0cx715z.js b/bin/detect-a0cx715z.js
-index 69bbe9a..4c078cd 100644
+index 69bbe9a..7c47ce6 100644
 --- a/bin/detect-a0cx715z.js
 +++ b/bin/detect-a0cx715z.js
-@@ -62,6 +62,8 @@ async function requestCodexCliSample(executable, options, challenge, signal, upd
+@@ -62,6 +62,10 @@ async function requestCodexCliSample(executable, options, challenge, signal, upd
      const args = [
        "exec",
        "--strict-config",
-+      // 本地浮窗的数字抽测只使用显式参数和 Codex 登录，避免加载桌面端专用配置。
++      // 全局指令由浮窗隔离；临时工作目录也不加载项目指令。
 +      "--ignore-user-config",
++      "-c",
++      "project_doc_max_bytes=0",
        "--json",
        "--skip-git-repo-check",
        "--sandbox",
-@@ -73,7 +75,7 @@ async function requestCodexCliSample(executable, options, challenge, signal, upd
+@@ -73,7 +77,7 @@ async function requestCodexCliSample(executable, options, challenge, signal, upd
        "--model",
        options.config.model,
        "-c",
