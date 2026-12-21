@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import time
 
-from astra_watch import TARGET, EFFORT
+from astra_watch import TARGET, probe_effort
 from lifecycle import KillJob
 
 
@@ -41,6 +41,18 @@ def pasted_samples(blocks):
     return result
 
 
+class ProbeError(ValueError):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class RejectedSample(ProbeError):
+    """Only this detector outcome qualifies for a fresh independent sample."""
+    def __init__(self):
+        super().__init__('样本特征异常', '未出分。相邻数字的变化不符合参考库特征，无法生成排名。')
+
+
 def read_result(raw, code):
     try:
         report = json.loads(raw)
@@ -48,24 +60,26 @@ def read_result(raw, code):
         result = one.get('analysis') or {}
         rows = result.get('results') or []
         if result.get('decision') == 'not_model':
-            raise ValueError('未出分。数字顺序不符合参考库特征，请使用模型的原始回答。')
+            raise RejectedSample()
         if code or not rows or report.get('scored_rounds') != 1:
             errors = ' '.join(str(s.get('error', '')) for s in one.get('samples', []))
             details = (errors + ' ' + str(one.get('error', ''))).lower()
             unknown = re.search(r'unknown configuration field .([a-z0-9_.-]+)', details)
             if unknown:
-                raise ValueError(f'Codex CLI 无法识别配置项 {unknown[1]}，未进入模型取样。')
+                raise ProbeError('配置异常', f'Codex CLI 无法识别配置项 {unknown[1]}，未进入模型取样。')
             if 'error loading config.toml' in details:
-                raise ValueError('Codex CLI 读取配置时失败，未进入模型取样。')
+                raise ProbeError('配置异常', 'Codex CLI 读取配置时失败，未进入模型取样。')
             if 'timed out' in details:
-                raise ValueError('抽测超时，未获得完整样本。未自动重试。')
+                raise ProbeError('超时', '抽测超时，未获得完整样本。未自动重试。')
+            if 'too few valid numbers' in details:
+                raise ProbeError('样本不足', '有效数字不足，未自动重试。')
             if any(word in details for word in ('limit', 'quota', 'rate_limit')):
-                raise ValueError('抽测受额度或频率限制，未自动重试。')
+                raise ProbeError('额度或限流', '抽测受额度或频率限制，未自动重试。')
             if any(word in details for word in ('login', 'log in', 'unauthorized', 'sign in')):
-                raise ValueError('抽测未能使用 Codex 登录，请检查桌面端登录状态。')
+                raise ProbeError('登录异常', '抽测未能使用 Codex 登录，请检查桌面端登录状态。')
             if 'config' in details:
-                raise ValueError('Codex CLI 配置检查失败。请检查当前客户端与 Dubias 的兼容性。')
-            raise ValueError('未获得有效排名。请检查样本完整性或 Codex CLI，未自动重试。')
+                raise ProbeError('配置异常', 'Codex CLI 配置检查失败。请检查当前客户端与 Dubias 的兼容性。')
+            raise ProbeError('无有效排名', '未获得有效排名。请检查样本完整性或 Codex CLI，未自动重试。')
         used = result['used_outputs']
         ranked = []
         for entry in rows[:3]:
@@ -76,12 +90,15 @@ def read_result(raw, code):
                    for s in one.get('samples', [])]
         return dict(used=used, ranked=ranked, bank=report['bank']['models'], counts=samples)
     except (json.JSONDecodeError, KeyError, IndexError, TypeError, AttributeError, UnicodeError) as exc:
-        raise ValueError(f'Dubias 未返回可识别的检测报告（退出码 {code}）。') from exc
+        raise ProbeError('报告异常', f'Dubias 未返回可识别的检测报告（退出码 {code}）。') from exc
 
 
 class Detection:
-    def __init__(self, samples=None, *, count=3):
+    def __init__(self, samples=None, *, count=3, effort=''):
         self.manual = samples is not None
+        self.effort = probe_effort(effort)
+        if not self.manual and not self.effort:
+            raise ValueError('当前轮次没有可用的推理档位，未发起请求。')
         self.start = time.monotonic()
         self.temp = tempfile.TemporaryDirectory(prefix='astra-numbers-')
         self.output = tempfile.TemporaryFile('w+b')
@@ -95,7 +112,7 @@ class Detection:
             else:
                 # 每个挑战单独发给已登录的本机 Codex。禁止额外重试、分词探测和自动更新。
                 command.extend(['--codex-cli-path', str(native_codex()), '--model', TARGET,
-                                '--effort', EFFORT, '--count', str(count), '--repeat', '1',
+                                '--effort', self.effort, '--count', str(count), '--repeat', '1',
                                 '--parallel', '1', '--retries', '0', '--timeout', '180'])
             # 只传 Windows 启动与网络环境，不传 API 密钥、工作目录或当前对话标识。
             allowed = {'SYSTEMROOT', 'WINDIR', 'PATH', 'PATHEXT', 'COMSPEC', 'USERPROFILE',

@@ -2,7 +2,7 @@
 
 [简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-**Windows x64** · Codex Desktop · v1.0.0
+**Windows x64** · Codex Desktop · v1.0.1
 
 ## 简体中文
 
@@ -21,7 +21,7 @@
 2. 运行安装包，选择安装位置和主题。安装版已包含所需的 Python 和 Node.js 运行环境。
 3. 进入 Codex 桌面版的对话，展开浮窗查看详情。点击顶部版本号可以检查更新。
 
-**用量与检测边界**　自动抽检默认关闭。日常监测读取本机日志，不额外调用模型。开启独立抽检后，每次命中都会通过已登录的 Codex CLI 另发请求，消耗账户额度。独立请求不携带当前聊天正文，其结果无法证明原回答使用的模型或算力。
+**用量与检测边界**　日常监测读取本机日志，不额外调用模型。自动抽检默认关闭。开启后，命中时按该轮记录的推理档位独立请求 Astra 6.3。可设置样本特征异常时最多补抽 1 或 2 次，默认不补抽。每次请求都消耗账户额度，不携带当前聊天正文。结果无法证明原回答使用的模型或算力。
 
 [使用说明](使用说明.md) · [协作规范](AGENTS.md) · [开发与发布](installer/RELEASE.md) · [第三方组件](installer/THIRD-PARTY.md)
 
@@ -42,7 +42,7 @@ Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it
 2. Run the installer, choose a folder, and select a theme. Python and Node.js are bundled.
 3. Open a conversation in Codex Desktop and expand the overlay. Click the version number to check for updates.
 
-**Usage and interpretation**　Automatic probes are off by default. Routine monitoring reads local logs without sending extra model requests. Each triggered probe sends a separate request through your signed-in Codex CLI and consumes quota. It omits the current conversation text. Its result cannot establish which model or compute budget served the original response.
+**Usage and interpretation**　Routine monitoring reads local logs without sending extra model requests. Automatic probes are off by default. Each probe requests Astra 6.3 at the reasoning effort logged for the triggering turn. You can allow one or two extra attempts if the detector rejects the number sequence. Retries are off by default. Each request consumes quota and omits the current conversation text. Results cannot establish which model or compute budget served the original response.
 
 [User guide (中文)](使用说明.md) · [Contribution guidelines (中文)](AGENTS.md) · [Development and release (中文)](installer/RELEASE.md) · [Third-party notices](installer/THIRD-PARTY.md)
 

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dubias_local import Detection, pasted_samples, read_result
+from dubias_local import Detection, pasted_samples, read_result, RejectedSample
 
 
 class DetectionTests(unittest.TestCase):
@@ -23,14 +23,21 @@ class DetectionTests(unittest.TestCase):
         env = {'API_KEY': 'test', 'CODEX_THREAD_ID': 'caller', 'OPENAI_API_KEY': 'test'}
         with patch.dict(os.environ, env), patch('dubias_local.native_codex', return_value='codex.exe'), \
                 patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn:
-            task = Detection()
+            task = Detection(effort='high')
             self.addCleanup(task.close)
             argv = spawn.call_args.args[0]
-            for key, value in (('--model', 'gpt-6.3-astra'), ('--effort', 'max'),
+            for key, value in (('--model', 'gpt-6.3-astra'), ('--effort', 'high'),
                                ('--count', '3'), ('--repeat', '1'), ('--retries', '0')):
                 self.assertEqual(argv[argv.index(key) + 1], value)
             self.assertTrue(env.keys().isdisjoint(spawn.call_args.kwargs['env']))
             self.assertNotIn('--tokenizer', argv)
+
+    def test_no_silent_max_fallback(self):
+        with patch('dubias_local.subprocess.Popen') as run:
+            for effort in ('', 'unknown'):
+                with self.assertRaisesRegex(ValueError, '推理档位'):
+                    Detection(effort=effort)
+            run.assert_not_called()
 
     def test_unknown_desktop_field_is_reported_before_quota_diagnostics(self):
         detail = 'Error loading config.toml: unknown configuration field `computer_use.windows.always_allowed_app_ids`'
@@ -51,5 +58,5 @@ class DetectionTests(unittest.TestCase):
         task = Detection(samples)
         self.addCleanup(task.close)
         task.proc.wait(timeout=30)
-        with self.assertRaisesRegex(ValueError, '未出分'):
+        with self.assertRaisesRegex(RejectedSample, '未出分'):
             task.read()

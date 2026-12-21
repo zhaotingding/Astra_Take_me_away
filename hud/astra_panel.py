@@ -10,9 +10,9 @@ from PySide6.QtWidgets import (
 )
 
 from astra_watch import clock_text, effort_text, new_question, visible_watch, watch_turn
-from dubias_local import Detection, pasted_samples
+from dubias_local import Detection, ProbeError, pasted_samples
 from round_history import speed_name
-from auto_probe import DEFAULT_PERCENT
+from auto_probe import DEFAULT_PERCENT, MAX_RETRIES
 
 
 def label(text='', name='note', wrap=False):
@@ -168,7 +168,7 @@ class ModelPanel(QDialog):
         self.probe_tab.setChecked(index == 1)
         self.auto_tab.setChecked(index == 2)
         if index:
-            self.identity.setText('独立抽测  ·  Astra 6.3 Max')
+            self.refresh_effort()
         else:
             self.rendered = None
         self.refresh()
@@ -221,6 +221,7 @@ class ModelPanel(QDialog):
         self.apply_theme()
         self.refresh_auto()
         if self.stack.currentIndex() != 0:
+            self.refresh_effort()
             return
         host = self.host
         current = visible_watch(host)
@@ -257,7 +258,7 @@ class ModelPanel(QDialog):
             selected = self.turn.currentData()
             probe = host.auto_probe.lookup(host.thread, selected or tail.turn)
             stamp = (key, selected, tail.price_revision, current['state'], len(host._turn_rank.results),
-                     probe.status if probe else None)
+                     probe.display_status if probe else None)
             if self.rendered == stamp:
                 return
             data = watch_turn(tail, selected) if selected else current
@@ -277,7 +278,7 @@ class ModelPanel(QDialog):
         values = (f"{data['settings']}  ·  {data['setting_effort']}" if data['effort'] else '等待读取',
                   data['models'] or '未记录', '；'.join(data['routes']) or ('未见改路事件' if data['turn'] else '待核对'),
                   ' / '.join(data['fingerprints']) or '日志未提供', rank or '本轮未取样',
-                  f'{probe.reason} · {probe.status}' if probe else '暂无记录')
+                  f'{probe.reason} · {effort_text(probe.source.effort)} · {probe.display_status}' if probe else '暂无记录')
         for cell, text in zip(self.fields, values):
             cell.setText(text)
         self.message.setText(data['message'])
@@ -324,13 +325,29 @@ class ModelPanel(QDialog):
         else:
             self.probe_timer.stop()
 
+    def refresh_effort(self):
+        current = visible_watch(self.host).get('probe_effort')
+        effort = self.task.effort if self.task and not self.task.manual else current
+        if self.stack.currentIndex() == 2:
+            self.identity.setText('按触发轮次的推理档位抽检')
+        else:
+            self.identity.setText('独立抽测  ·  Astra 6.3  /  ' + effort_text(effort))
+        self.run_btn.setEnabled(bool(effort) and not self.task and not self.host._demo_mode)
+        self.run_btn.setText(f'抽测 3 次 · {effort_text(effort)} · 使用额度' if effort else '等待本轮推理档位 · 暂不抽测')
+
     def run_probe(self, manual):
         if self.task:
             return
         self.empty_bars()
         try:
             samples = pasted_samples([box.toPlainText() for box in self.inputs]) if manual else None
-            self.task = Detection(samples)
+            if manual:
+                self.task = Detection(samples)
+            else:
+                effort = visible_watch(self.host).get('probe_effort')
+                if not effort or self.host._demo_mode:
+                    raise ValueError('未读到本轮推理档位，未发起请求。')
+                self.task = Detection(effort=effort)
         except ValueError as exc:
             self.result_title.setText('未开始')
             self.result_msg.setText(str(exc))
@@ -358,10 +375,10 @@ class ModelPanel(QDialog):
         try:
             result = task.read()
         except (ValueError, OSError) as exc:
-            self.result_title.setText('未出分')
+            self.result_title.setText(exc.status if isinstance(exc, ProbeError) else '检测异常')
             self.result_msg.setText(str(exc))
         else:
-            kind = '手动样本' if task.manual else '独立抽测'
+            kind = '手动样本' if task.manual else '独立抽测 · ' + effort_text(task.effort)
             self.result_title.setText(f"{kind}  ·  {clock_text(time.time())}  ·  {result['used']} 组有效")
             counts = ' / '.join(str(n) if n is not None else '失败' for n in result['counts'])
             self.result_msg.setText(f"各组数字数  {counts}    ·    库内前 3 名，共 {result['bank']} 个候选。")
@@ -397,8 +414,8 @@ class ModelPanel(QDialog):
         self.auto_mode = label('', 'section')
         self.all_off = button('全部关闭', lambda: self.set_auto(False, False))
         line.addLayout(horizontal(self.auto_mode, None, self.all_off))
-        line.addWidget(label('无论原对话选什么模型，每次命中都会单独请求 1 次 Astra 6.3 Max，'
-                             '消耗账号额度。不发送聊天正文，单样本只给排名。', 'note', True))
+        self.request_hint = label('', 'note', True)
+        line.addWidget(self.request_hint)
         card = QFrame()
         card.setObjectName('card')
         grid = QGridLayout(card)
@@ -412,7 +429,7 @@ class ModelPanel(QDialog):
             toggle = button('已关闭', self.save_auto, 'toggle')
             toggle.setCheckable(True)
             toggle.setAccessibleName(title)
-            toggle.setToolTip('单击切换，开启后每次命中会额外使用 1 次 Astra Max 请求。')
+            toggle.setToolTip('按触发轮次的推理档位独立请求 Astra 6.3，抽检和补抽都会消耗额度。')
             toggle.setFixedSize(86, 32)
             self.toggles.append(toggle)
             grid.addWidget(label(title, 'section'), i*2, 0)
@@ -435,6 +452,14 @@ class ModelPanel(QDialog):
             control.setDisabled(self.host._demo_mode)
         grid.addLayout(horizontal(label(f'每轮概率  ·  默认 {DEFAULT_PERCENT}%', 'note'), None,
                                   minus, self.rate, plus), 4, 0, 1, 2)
+        self.retries = QComboBox()
+        self.retries.setAccessibleName('样本特征异常时最多补抽次数')
+        self.retries.addItems(['不补抽        ▾'] + [f'最多 {i} 次     ▾' for i in range(1, MAX_RETRIES+1)])
+        self.retries.setCurrentIndex(self.host.auto_probe.retries)
+        self.retries.setFixedSize(144, 32)
+        self.retries.setDisabled(self.host._demo_mode)
+        self.retries.activated.connect(self.save_auto)
+        grid.addLayout(horizontal(label('样本特征异常时补抽', 'note'), None, self.retries), 5, 0, 1, 2)
         line.addWidget(card)
         self.auto_hint = label('', 'note', True)
         line.addWidget(self.auto_hint)
@@ -454,8 +479,8 @@ class ModelPanel(QDialog):
     def record_table():
         table = QTreeWidget()
         table.setRootIsDecorated(False)
-        table.setHeaderLabels(['触发时间', '对话', '触发方式', '单样本首选 / 状态'])
-        for index, width in enumerate((78, 112, 92)):
+        table.setHeaderLabels(['时间', '对话', '触发方式', '档位', '单样本首选 / 状态'])
+        for index, width in enumerate((72, 78, 81, 74)):
             table.setColumnWidth(index, width)
         table.setMinimumHeight(108)
         return table
@@ -464,7 +489,7 @@ class ModelPanel(QDialog):
         self.set_auto(*(t.isChecked() for t in self.toggles))
 
     def set_auto(self, new, random):
-        self.host.auto_probe.configure(new, random, self.rate.value())
+        self.host.auto_probe.configure(new, random, self.rate.value(), self.retries.currentIndex())
         self.refresh_auto()
         self.host.draw()
 
@@ -483,15 +508,18 @@ class ModelPanel(QDialog):
             self.rate.setValue(auto.percent)
             self.rate.blockSignals(False)
         self.rate.setDisabled(self.host._demo_mode)
+        self.retries.setCurrentIndex(auto.retries)
+        self.request_hint.setText(f'每次命中最多发起 {1+auto.retries} 次 Astra 6.3 请求。每次都消耗额度，'
+                                  '不发送聊天正文。档位未知时跳过。')
         self.auto_mode.setText('当前模式  ·  ' + auto.mode)
         self.all_off.setEnabled(enabled)
         for toggle, checked in zip(self.toggles, (auto.new, auto.random)):
             toggle.setChecked(checked)
             toggle.setText('✓ 已开启' if checked else '点击开启')
             toggle.setDisabled(self.host._demo_mode)
-        hint = f'两项可同时开启。首轮只抽一次，后续每轮有 {auto.percent}% 的概率抽检。'
+        hint = f'两项同时开启时，首轮必检，后续每轮有 {auto.percent}% 的概率抽检。'
         if auto.random and not auto.new:
-            hint = f'包括新对话首轮，每轮命中概率均为 {auto.percent}%。每轮最多一次。'
+            hint = f'包括新对话首轮，每轮独立抽签一次，命中概率为 {auto.percent}%。'
         elif auto.new and not auto.random:
             hint = '只抽新对话首轮。重开旧对话、切换窗口不会触发。'
         self.auto_hint.setText('演示模式不启动自动抽检。' if self.host._demo_mode else auto.error or hint)
@@ -499,7 +527,7 @@ class ModelPanel(QDialog):
         items = list(reversed(auto.queue)) + ([auto.running] if auto.running else []) + list(auto.history)
         names = {s['id']: s.get('name') for s in self.host.sessions} if items else {}
         rows = [(r.source.at, names.get(r.source.thread) or r.source.thread[-8:],
-                 r.reason, r.status, r.detail) for r in items]
+                 r.reason, effort_text(r.source.effort), r.display_status, r.detail) for r in items]
         self.auto_status.setText(f'本次运行最近 {len(auto.history)} 条  ·  {len(auto.queue)} 条等待中'
                                  if items or auto.queue else '暂无记录。开启后从下一轮开始，不补抽历史。')
         self.probe_status.setText(f'本次运行 · {len(auto.history)} 条已结束 · {len(auto.queue)} 条排队' if items else '本次运行暂无记录')
@@ -507,17 +535,18 @@ class ModelPanel(QDialog):
         if self.last_rows != rows:
             for table in (self.auto_table, self.probe_records):
                 table.clear()
-                for at, name, reason, status, detail in rows:
-                    item = QTreeWidgetItem([clock_text(at), name, reason, status])
+                for at, name, reason, effort, status, detail in rows:
+                    item = QTreeWidgetItem([clock_text(at), name, reason, effort, status])
                     item.setToolTip(1, name)
-                    item.setToolTip(3, detail)
+                    item.setToolTip(3, '请求推理档位 · ' + effort)
+                    item.setToolTip(4, status + ('\n' + detail if detail else ''))
                     table.addTopLevelItem(item)
             self.last_rows = rows
 
     def probe_page(self):
         box, line = page()
-        line.addWidget(label('独立抽测  ·  GPT-6.3 Astra Max', 'section'))
-        line.addWidget(label('使用本机 Codex 登录发起 3 次独立请求，会消耗套餐用量或额度。抽测不附带当前聊天内容，结果仅适用于这次抽测。',
+        line.addWidget(label('独立抽测  ·  GPT-6.3 Astra', 'section'))
+        line.addWidget(label('跟随当前对话最近记录的推理档位。独立请求消耗额度，不发送聊天正文。手动抽测不自动补抽。',
                              'note', True))
         self.run_btn = button('抽测 3 次 · 使用额度', lambda: self.run_probe(False), 'primary')
         self.stop_btn = button('停止', self.cancel)
@@ -561,7 +590,7 @@ class ModelPanel(QDialog):
             line.addLayout(horizontal(model, progress, value))
             self.bars.append((model, progress, value))
         self.empty_bars()
-        line.addWidget(label('置信度只在库内候选之间分配，无法据此核实 Max、推理预算或模型权重。', 'sub', True))
+        line.addWidget(label('置信度只在库内候选之间分配，无法据此核实推理档位、预算或模型权重。', 'sub', True))
         self.probe_status = label('', 'sub')
         line.addLayout(horizontal(label('自动抽检记录', 'section'), None, self.probe_status))
         self.probe_records = self.record_table()

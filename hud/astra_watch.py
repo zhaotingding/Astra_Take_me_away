@@ -7,7 +7,13 @@ from costs import _effective_history, _sample_identity
 
 
 TARGET = 'gpt-6.3-astra'
-EFFORT = 'max'
+PROBE_EFFORTS = {'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'}
+
+
+def probe_effort(value):
+    if value == 'extra_high':
+        return 'xhigh'
+    return value if value in PROBE_EFFORTS else ''
 
 # 仅识别用户在对话中明确发出的本机取样题。普通聊天和数字表格不进入检测器。
 QUESTION = ('请凭第一反应逐个选出 {n} 个 1 到 355 之间的整数，含两端。每个位置独立选择，可以重复。'
@@ -117,7 +123,7 @@ def watch_turn(tail, ident):
     incomplete = bool(row['rejected_usage'] or row['anonymous_requests'] or row['unmeasured_requests']
                       or tail.read_warning or row['failed'])
     model_label, effort_label = _join(models), _join(map(effort_text, efforts + settings_efforts))
-    summary = dict(turn=ident, start=row['start'], settings=_join(expected),
+    summary = dict(turn=ident, start=row['start'], settings=_join(expected), probe_effort=probe_effort(last_effort),
                    number_sample=row.get('number_sample'), setting_effort=_join(map(effort_text, settings_efforts)),
                    effort=effort_label, models=model_label, routes=routes, fingerprints=fps,
                    count=count, requests=samples)

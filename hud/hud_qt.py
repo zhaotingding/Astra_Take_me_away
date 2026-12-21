@@ -1295,7 +1295,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
     def build_status_payload(self, geometry_str=''):
         value = super().build_status_payload(geometry_str)
         auto = self.auto_probe
-        value['auto_probe'] = dict(mode=auto.mode, running=bool(auto.task), queued=len(auto.queue),
+        value['auto_probe'] = dict(mode=auto.mode, retries=auto.retries, running=bool(auto.running), queued=len(auto.queue),
                                    completed=len(auto.history), error=auto.error)
         # 标记窗口的实际可见性，避免把“已设为展开”误当成“可见”。
         for name, surface in (('hud', self), ('model_panel', self._watch_dialog)):
@@ -2156,7 +2156,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
         auto = self.auto_probe
         if auto.new or auto.random:
             item = auto.lookup(self.thread, monitor['turn'])
-            info = '独立抽检 · ' + item.status if item else f"自动 · {auto.mode}  /  {monitor['count']} 条"
+            info = '独立抽检 · ' + item.display_status if item else f"自动 · {auto.mode}  /  {monitor['count']} 条"
         caption_rect = QRectF(bar.left()+10, bar.top()+21, lamp_x-bar.left()-29, 21)
         caption = QFontMetricsF(p.font()).elidedText(info, Qt.ElideRight, caption_rect.width())
         p.drawText(caption_rect, Qt.AlignLeft | Qt.AlignVCenter, caption)
@@ -2293,7 +2293,7 @@ class QtHUDWindow(QWidget, RuntimeEngine):
             for i, q in enumerate(quotas):
                 box = QRectF(pad+3, y+3, 38, 38)
                 self._paint_reset_clock(p, box, q.get('time_left_percent'), q.get('clock_text', '—'), theme)
-                self._hit_regions.append((box, f'clock-{i}', '圆环每格为周期的 1/7，横条为可用额度'))
+                self._hit_regions.append((box, f'clock-{i}', '距重置的剩余时间 · 圆环每格为周期的 1/7'))
                 left = pad + 51
                 qcolor = quota_color(q['remaining_percent'], theme['dark'])
                 p.setFont(self._font(11))
@@ -2323,6 +2323,14 @@ class QtHUDWindow(QWidget, RuntimeEngine):
                     fade.setColorAt(1, QColor(qcolor))
                     p.setBrush(QBrush(fade))
                     p.drawRoundedRect(QRectF(left, track_y, fw, 5.5), 2.75, 2.75)
+                # 七道刻线均匀分布在额度轨道内部，不随剩余额度缩放。
+                for tick in range(1, 8):
+                    x = left + track_w * tick / 8
+                    color = '#101820' if rem and tick * 12.5 <= rem else theme['fg']
+                    p.setPen(QPen(_qcolor(color, 155), 1.1))
+                    p.drawLine(QPointF(x, track_y+.4), QPointF(x, track_y+5.1))
+                self._hit_regions.append((QRectF(left, track_y-4, track_w, 14), f'quota-{i}',
+                                          '剩余额度 · ' + q['remaining_text'] + '，左侧闹钟显示距重置时间'))
                 p.restore()
                 y += QUOTA_ROW_HEIGHT
 

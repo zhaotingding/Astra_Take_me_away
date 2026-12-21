@@ -103,7 +103,7 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(panel.stack.currentIndex(), 0)
         self.assertIsNone(panel.task)
 
-    def test_live_reference_tracks_high_after_visiting_max_probe(self):
+    def test_live_reference_and_manual_probe_follow_high(self):
         t = SessionTelemetry(Path('unused'), 'local')
         t.consume(dict(type='event_msg', payload=dict(type='task_started', turn_id='t')))
         t.consume(dict(type='turn_context', payload=dict(model=TARGET, effort='high', turn_id='t')))
@@ -116,7 +116,11 @@ class PanelTests(unittest.TestCase):
         self.assertIn('High', panel.identity.text())
         self.assertEqual(panel.table.topLevelItem(0).text(2), 'High*')
         QTest.mouseClick(panel.probe_tab, Qt.LeftButton)
-        self.assertIn('Max', panel.identity.text())
+        self.assertIn('High', panel.identity.text())
+        with patch('astra_panel.Detection') as run:
+            QTest.mouseClick(panel.run_btn, Qt.LeftButton)
+            run.assert_called_once_with(effort='high')
+            panel.cancel()
         QTest.mouseClick(panel.live_tab, Qt.LeftButton)
         self.assertIn('High', panel.identity.text())
         self.assertNotIn('Max', panel.message.text())
@@ -141,6 +145,10 @@ class PanelTests(unittest.TestCase):
             QTest.keyClicks(panel.rate, '37')
             QTest.keyClick(panel.rate, Qt.Key_Return)
             self.assertEqual(win.auto_probe.mode, '随机 37%')
+            self.assertEqual(panel.retries.currentIndex(), 0)
+            QTest.keyClick(panel.retries, Qt.Key_Down)
+            self.assertEqual(win.auto_probe.retries, 1)
+            self.assertIn('最多发起 2 次', panel.request_hint.text())
             QTest.mouseClick(panel.all_off, Qt.LeftButton)
             self.assertFalse(any(btn.isChecked() for btn in panel.toggles))
             self.assertFalse(win.auto_probe.new or win.auto_probe.random)
@@ -151,10 +159,11 @@ class PanelTests(unittest.TestCase):
         from auto_probe import Probe, Turn
         self.click_region('model-probe')
         panel = self.win._watch_dialog
-        self.win.auto_probe.history.append(Probe(Turn('thread', 'id', 1, False), '随机 37%', 'test-model'))
+        self.win.auto_probe.history.append(Probe(Turn('thread', 'id', 1, False, 'high'), '随机 37%', 'test-model'))
         panel.refresh()
         self.assertTrue(panel.probe_records.isVisible())
-        self.assertEqual(panel.probe_records.topLevelItem(0).text(3), 'test-model')
+        self.assertEqual(panel.probe_records.topLevelItem(0).text(3), 'High')
+        self.assertEqual(panel.probe_records.topLevelItem(0).text(4), 'test-model')
         QTest.mouseClick(panel.clear_btn, Qt.LeftButton)
         self.assertEqual(panel.probe_records.topLevelItemCount(), 1)
         QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
