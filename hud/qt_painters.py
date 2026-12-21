@@ -991,11 +991,13 @@ class HUDPainting:
                 segments = 5 if q.get('window_minutes') == 300 else 7
                 self._paint_reset_clock(p, box, q.get('time_left_percent'), q.get('clock_text', '—'), theme, segments)
                 unit = {300: '1 小时', 10080: '1 天'}.get(q.get('window_minutes'), '周期的 1/7')
-                clock_tip = f"距{q['label']}重置的剩余时间 · 圆环每格为{unit}"
+                clock_tip = f"{q['label']} · 圆环每格 {unit}"
                 if q['time_left_percent'] is not None:
-                    elapsed = round((100-q['time_left_percent']) * q['window_minutes'] * 0.6)
-                    hours, mins = divmod(elapsed, 60)
-                    clock_tip += f" · 已过 {hours} 小时 {mins} 分钟"
+                    period_seconds = q['window_minutes'] * 60
+                    elapsed_seconds = round(period_seconds * (100 - q['time_left_percent']) / 100)
+                    hours, remainder = divmod(elapsed_seconds, 3600)
+                    mins, secs = divmod(remainder, 60)
+                    clock_tip += f" · 本周期已过 {hours} 小时 {mins} 分 {secs} 秒"
                 self._hit_regions.append((box, f'clock-{i}', clock_tip))
                 left = pad + 51
                 gap = q['pace_gap']

@@ -193,6 +193,23 @@ class HUDInteractionTests(unittest.TestCase):
                 self.mouse(QEvent.MouseMove, self.hit(f'quota-{index}'))
                 self.assertIn(threshold, w._tooltip._text)
 
+    def test_quota_clock_hover_reports_elapsed_seconds_in_the_correct_units(self):
+        w = self.w
+        w.loading = False
+        now = 1700000000
+        w.windows = [
+            dict(window_minutes=300, remaining_percent=60, resets_at=now+5*3600-3661),
+            dict(window_minutes=10080, remaining_percent=74, resets_at=now+7*86400-27292),
+        ]
+        with patch('hud_model.time.time', return_value=now):
+            snap = w.hud_snapshot()
+        self.assertEqual(snap['quotas'][1]['clock_text'], '6d16h')
+        with patch.object(w, 'hud_snapshot', return_value=snap):
+            self.expand()
+            for i, expected in enumerate(('1 小时 1 分 1 秒', '7 小时 34 分 52 秒')):
+                self.mouse(QEvent.MouseMove, self.hit(f'clock-{i}'))
+                self.assertIn('本周期已过 ' + expected, w._tooltip._text)
+
     def test_plus_dual_clocks_are_independent_and_clear_on_pro(self):
         w = self.w
         now = time.time()
