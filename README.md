@@ -2,13 +2,13 @@
 
 [简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-**Windows x64** · Codex Desktop · v1.1.1
+**Windows x64** · Codex Desktop · v1.1.2
 
 ## 简体中文
 
 在 Codex 对话旁查看生成速度、上下文占用和剩余额度。展开浮窗，可以追踪一轮对话的时间花在哪里、哪些内容占用了上下文，以及用量日志里的模型是否与当时的设置一致。
 
-**v1.1.1** 自动和手动抽检均取 3 组数字。历史记录显示有效组数、第一候选的库内置信度和判定。样本不全、缺少校准概率或候选接近时亮黄灯，避免把不确定的排名当成模型切换。
+**v1.1.2** 自动和手动抽检均并发采集 3 组数字，独立请求隔离个人和项目的 `AGENTS.md` 指令。历史记录显示有效组数、第一候选的库内置信度和判定。样本不全、缺少校准概率或候选接近时亮黄灯，避免把不确定的排名当成模型切换。
 
 | 想了解什么 | 在浮窗里看哪里 |
 | --- | --- |
@@ -33,7 +33,7 @@
 
 Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it beside a conversation to see where time went, what fills the context window, and whether local usage records match the model settings for each turn.
 
-**v1.1.1** Automatic and manual probes both collect three samples. History shows the valid sample count, confidence within the reference bank and the verdict. A yellow light flags incomplete samples, missing calibration or inconclusive rankings.
+**v1.1.2** Automatic and manual probes collect three samples concurrently. Independent requests exclude global and project `AGENTS.md` instructions. History shows the valid sample count, confidence within the reference bank and the verdict. A yellow light flags incomplete samples, missing calibration or inconclusive rankings.
 
 | Question | Where to look in the Chinese interface |
 | --- | --- |
