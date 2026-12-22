@@ -68,6 +68,7 @@ class RuntimeEngine:
         self.view_mode = normalize_view_mode(prefs.get('view_mode'), self.minimal, self.compact)
         self.hover_opens_panel = prefs['hover_opens_panel']
         self.panel_open = False
+        self.composer_clicked = False
         self._hold_pill = False
         self.price_catalog = PriceCatalog(self.meter.data)
         self.fetch_prices = False
@@ -1164,6 +1165,7 @@ class RuntimeEngine:
         if mode not in VIEW_MODES:
             return
         self.view_mode = mode
+        self.composer_clicked = False
         self.minimal = mode in ('auto', 'floating')
         self.compact = mode == 'compact'
         self._hold_pill = False

@@ -172,9 +172,9 @@ class ComposerWindowTests(unittest.TestCase):
                         self.assertEqual(font.weight(), 400)
                         self.assertEqual(font.pixelSize(), 15)
                         box, hint_font = texts[hint]
-                        self.assertGreater(box.left(), pos.x()+QFontMetricsF(font).horizontalAdvance('28.8 tok/s'))
+                        self.assertAlmostEqual(box.left() - pos.x() - QFontMetricsF(font).horizontalAdvance('28.8 tok/s'), 4)
                         self.assertGreaterEqual(box.width(), QFontMetricsF(hint_font).horizontalAdvance(hint))
-                        self.assertLess(texts['模型不一致'][0].right(), pos.x())
+                        self.assertAlmostEqual(pos.x() - texts['模型不一致'][0].right(), 4)
                         self.assertLessEqual(box.right(), w.composer_strip.logical_width)
             finally:
                 self.close_qt_window(app, w)
@@ -315,6 +315,42 @@ class ComposerWindowTests(unittest.TestCase):
         strip = ComposerStrip.fit(mapped)
         self.assertEqual(strip.size, (212, 24))
         self.assertEqual((strip.x, strip.y), (-1536, 662))
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
+    def test_click_opens_at_right_without_pinning_and_collapses_back_to_input(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtTest import QTest
+        from hud_qt import QtHUDWindow
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            w = QtHUDWindow(home=Path(folder)/'home', data=Path(folder)/'data', start_services=False)
+            try:
+                w.follow = w.loading = False
+                w.set_view_mode('auto')
+                w.placement = OverlayPlacement([30, 45])
+                for gap, hover in ((440, False), (155, True)):
+                    w.set_hover_opens_panel(hover)
+                    w.accept_frames(self.frame(gap))
+                    w.grab()
+                    strip = w.geometry()
+                    QTest.mouseClick(w, Qt.LeftButton, pos=w.rect().center())
+                    w.grab()
+                    self.assertEqual(w.view_mode, 'auto')
+                    self.assertEqual(w._display_state, 'expanded')
+                    self.assertEqual(w.geometry().right()+1, w.composer_strip.bounds[2]-20)
+                    self.assertLess(w.geometry().bottom(), strip.top())
+                    expanded = w.geometry()
+                    w._set_hover(False, force=True)
+                    w._commit_hover_collapse()
+                    w.accept_frames(self.frame(gap))
+                    self.assertEqual(w.geometry(), expanded)
+                    rect = next(r for r,k,_ in w._hit_regions if k == 'collapse')
+                    QTest.mouseClick(w, Qt.LeftButton, pos=(rect.center()*w.render_scale).toPoint())
+                    self.assertEqual(w.geometry(), strip)
+                    self.assertEqual(w.placement.current_offset(w.host), [30, 45])
+            finally:
+                self.close_qt_window(app, w)
 
     @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
     def test_qt_changes_width_hides_recovers_and_restores_the_manual_float(self):

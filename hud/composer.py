@@ -111,7 +111,7 @@ class ComposerStrip:
         return round(self.logical_width * self.scale), round(self.height * self.scale)
 
     def text_positions(self, speed_width, pace_width):
-        label_gap = 8 if pace_width else 0
+        label_gap = 4 if pace_width else 0
         text_width = speed_width + label_gap + pace_width
         speed_x = max(1, self.dots_x - text_width)
         return speed_x, speed_x + speed_width + label_gap
@@ -126,10 +126,14 @@ class ComposerStrip:
         space = max(self.row_top-top, bottom-self.row_bottom)
         return min(preferred, (right-left)/width, max(1, space)/height)
 
-    def panel_position(self, width, height):
+    def panel_position(self, width, height, *, clicked=False):
         left, top, right, _ = self.bounds
-        center = self.x + self.size[0]/2
-        x = max(left, min(round(center-width/2), right-width))
+        # 点击后移到窗口右侧，悬停预览则贴住输入栏，方便指针移入。
+        if clicked:
+            x = max(left, right-width-20)
+        else:
+            center = self.x + self.size[0]/2
+            x = max(left, min(round(center-width/2), right-width))
         y = self.row_top-height if self.row_top-top >= height else self.row_bottom
         return x, y
 

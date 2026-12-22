@@ -234,7 +234,7 @@ class Widget(RuntimeEngine):
     def _ui_hide(self):
         self.root.withdraw()
         self.hover = False
-        self.panel_open = self._hold_pill = False
+        self.panel_open = self.composer_clicked = self._hold_pill = False
         self.visible = False
 
     def _ui_pos(self):
@@ -339,7 +339,7 @@ class Widget(RuntimeEngine):
                 changed = True
             if not hover:
                 self._hold_pill = False
-            if self.hover_opens_panel and self.view_mode in ('auto', 'floating') and not self._hold_pill:
+            if self.hover_opens_panel and self.view_mode in ('auto', 'floating') and not self._hold_pill and not self.composer_clicked:
                 if self.panel_open != hover:
                     self.panel_open = hover
                     changed = True
@@ -453,7 +453,7 @@ class Widget(RuntimeEngine):
         for size in range(15, 9, -1):
             font = ('Segoe UI', -size, 'normal')
             speed_width = measure(font, speed)
-            if speed_width + (pace_width + 8 if pace else 0) <= strip.dots_x-1:
+            if speed_width + (pace_width + 4 if pace else 0) <= strip.dots_x-1:
                 break
         speed_x, pace_x = strip.text_positions(speed_width, pace_width)
         if previous and previous[:4] == paint[:4]:
@@ -537,7 +537,7 @@ class Widget(RuntimeEngine):
         if strip:
             self.render_scale = strip.panel_scale(self.render_scale, self.logical_width, self.logical_height)
             width, height = round(self.logical_width*self.render_scale), round(self.logical_height*self.render_scale)
-            self._place_composer(strip.panel_position(width, height), width, height)
+            self._place_composer(strip.panel_position(width, height, clicked=self.composer_clicked), width, height)
         active = bool(self.tail and self.tail.active)
         quota = tuple((row['window_minutes'], row['remaining_percent'], row['alert_level'], row['reset_text'])
                       for row in snap['quotas']) if full else ()
@@ -909,6 +909,7 @@ class Widget(RuntimeEngine):
         self.draw()
 
     def set_panel_open(self, opened):
+        self.composer_clicked = opened and self.composer_strip is not None
         self.panel_open = opened
         self._hold_pill = not opened
         self.draw()

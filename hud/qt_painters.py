@@ -310,7 +310,7 @@ class HUDPainting:
         p.setPen(QColor('#ffffff' if dark else '#15191e'))
         p.drawText(rect, Qt.AlignCenter, text)
         p.restore()
-        return rect.right() + (3 if narrow else 5)
+        return rect.right()
 
     def _paint_composer_strip(self, p, w, h, snap):
         strip = self.composer_strip
@@ -322,20 +322,18 @@ class HUDPainting:
         p.fillRect(QRectF(0, 0, w, h), _qcolor(self.composer_background, 1))
         badge = self._small_probe_badge()
         right = strip.dots_x if waiting or not badge else w-2
-        left = self._paint_small_probe(p, badge, 1, h/2, narrow) if badge else 1
+        gap = 3 if narrow else 4
+        left = self._paint_small_probe(p, badge, 1, h/2, narrow) + gap if badge else 1
         font = _inline_speed_font()
+        pace_width = 0
         if pace:
-            space = right - left - QFontMetricsF(font).horizontalAdvance(speed) - 5
+            space = right - left - QFontMetricsF(font).horizontalAdvance(speed) - gap
             for size in (13, 12, 11, 10):
                 pace_font = self._font(size, medium=True)
                 pace_width = QFontMetricsF(pace_font).horizontalAdvance(pace)
                 if pace_width <= space:
                     break
-            right -= pace_width
-            p.setFont(pace_font)
-            p.setPen(QColor(pace_ink(self.composer_background, snap['lowest_quota'])))
-            p.drawText(QRectF(right, 0, pace_width+1, h), Qt.AlignVCenter | Qt.AlignLeft, pace)
-            right -= 5
+            right -= pace_width + gap
         available = right-left
         while font.pixelSize() > 10 and QFontMetricsF(font).horizontalAdvance(speed) > available:
             font.setPixelSize(font.pixelSize()-1)
@@ -346,8 +344,13 @@ class HUDPainting:
                 speed = speed.removesuffix(' t/s')
         p.setFont(font)
         p.setPen(QColor(primary))
-        x = left if badge else right - metrics.horizontalAdvance(speed)
-        p.drawText(QPointF(max(left, x), (h+metrics.ascent()-metrics.descent())/2), speed)
+        speed_width = metrics.horizontalAdvance(speed)
+        x = left if badge else max(left, right - speed_width)
+        p.drawText(QPointF(x, (h+metrics.ascent()-metrics.descent())/2), speed)
+        if pace:
+            p.setFont(pace_font)
+            p.setPen(QColor(pace_ink(self.composer_background, snap['lowest_quota'])))
+            p.drawText(QRectF(x+speed_width+gap, 0, pace_width+1, h), Qt.AlignVCenter | Qt.AlignLeft, pace)
         if waiting:
             p.setFont(self._font(12))
             p.setPen(QColor(secondary))
@@ -360,7 +363,7 @@ class HUDPainting:
         self._draw_status_dot(p, 19.0, cy, self._tone_color(theme, snap['header']['status_tone']),
                               snap['header']['pulse'])
         badge = self._small_probe_badge()
-        left = self._paint_small_probe(p, badge, 30, cy) if badge else 30
+        left = self._paint_small_probe(p, badge, 30, cy) + 5 if badge else 30
         speed = snap['turn']['speed_value']
         if theme.get('pixel_digits'):
             step = min(2.4, 57 / max(1, digit_cells(speed)))

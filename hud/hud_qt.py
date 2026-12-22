@@ -254,6 +254,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._collapse_timer.stop()
         self._tooltip.hide()
         self.panel_open = False
+        self.composer_clicked = False
         self._hold_pill = False
         self.hover = False
         self._morph_anim.stop()
@@ -370,7 +371,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if self.composer_strip:
             if self._display_state == 'pill':
                 return self.composer_strip.x, self.composer_strip.y
-            return self.composer_strip.panel_position(width, height)
+            return self.composer_strip.panel_position(width, height, clicked=self.composer_clicked)
         if self.view_mode not in ('auto', 'floating') and self.placement.is_manual(frame):
             fallback = (width, height)  # Old fixed-view settings saved the visible top-left.
         else:
@@ -490,7 +491,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._morph_to_state('expanded')
 
     def _commit_hover_collapse(self):
-        if not self.hover_opens_panel:
+        if not self.hover_opens_panel or self.composer_clicked:
             return
         if self.view_mode in ('auto', 'floating') and not self.hover and not self._menu_open and self.selector is None and self._press_pos is None:
             if self.panel_open:
@@ -736,6 +737,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             if not self.pin and self.composer_strip and (self.resize_state or draggable):
                 # 仅在实际拖动时脱离输入栏，避免下一次宿主轮询把面板拉回去。
                 self.view_mode = 'floating'
+                self.composer_clicked = False
                 self.refresh_composer_strip()
                 if self._display_state == 'pill':
                     self._target_geometry('pill', self.hud_snapshot())
@@ -966,11 +968,13 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         elif action.startswith('cost-round-'):
             self.navigate_cost_rounds(action)
         elif action == 'expand-pill':
+            self.composer_clicked = self.composer_strip is not None
             self._hold_pill = False
             self._expand_timer.stop()
             self.panel_open = True
             self._morph_to_state('expanded')
         elif action == 'collapse':
+            self.composer_clicked = False
             self._hold_pill = True
             self._expand_timer.stop()
             self.panel_open = False
