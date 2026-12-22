@@ -19,6 +19,26 @@ def controls(left=260, right=700, top=730, height=28):
 
 
 class ComposerLayoutTests(unittest.TestCase):
+    def test_foreground_overlap_uses_screen_bounds_and_excludes_own_windows(self):
+        from transparent import DesktopColors
+        from types import SimpleNamespace
+        rects = {11: (-25, 80, 100, 110), 12: (-220, 60, -24, 81)}
+        def rect(hwnd, ptr):
+            r = ptr._obj
+            r.left, r.top, r.right, r.bottom = rects[hwnd]
+            return True
+        colors = DesktopColors()
+        colors.available = True
+        colors.u = SimpleNamespace(GetForegroundWindow=lambda: 12, GetWindowRect=rect,
+                                   GetWindowThreadProcessId=lambda hwnd, pid: None)
+        self.assertTrue(colors.foreground_covers(10, 11))  # 只有一个像素相交
+        self.assertFalse(colors.foreground_covers(12, 11))
+        rects[12] = (-220, 60, -25, 81)
+        self.assertFalse(colors.foreground_covers(10, 11))
+        rects[12] = rects[11]
+        colors.u.GetWindowThreadProcessId = lambda hwnd, pid: setattr(pid._obj, 'value', os.getpid())
+        self.assertFalse(colors.foreground_covers(10, 11))
+
     def test_strip_ink_matches_the_sampled_dark_toolbar_and_adapts_to_light(self):
         self.assertEqual(composer_inks('#2e2e2e'), ('#fcfcfc', '#949494'))
         self.assertEqual(composer_inks('#ffffff')[0], '#0d0d0d')
@@ -173,6 +193,7 @@ class ComposerWindowTests(unittest.TestCase):
                         self.assertEqual(font.weight(), 400)
                         self.assertEqual(font.pixelSize(), 15)
                         box, hint_font = texts[hint]
+                        self.assertEqual(hint_font.weight(), 400)
                         self.assertAlmostEqual(box.left() - pos.x() - QFontMetricsF(font).horizontalAdvance('28.8 tok/s'), 4)
                         self.assertGreaterEqual(box.width(), QFontMetricsF(hint_font).horizontalAdvance(hint))
                         self.assertAlmostEqual(pos.x() - texts['模型不一致'][0].right(), 4)
@@ -554,6 +575,21 @@ class ComposerWindowTests(unittest.TestCase):
                     w.accept_frames(missed)
                 self.assertTrue(w.visible)
                 self.assertIsNotNone(w.composer_strip)
+
+                # 前台窗口只盖住统计条边缘，中心探测仍会命中置顶条本身。
+                with patch.object(w.desktop_colors, 'is_uncovered', return_value=True), \
+                        patch.object(w.desktop_colors, 'foreground_covers', return_value=True) as covered:
+                    w._update_appearance()
+                    self.assertFalse(w.visible)
+                    w.accept_frames(good)  # 切换前的滞后帧
+                    self.assertFalse(w.visible)
+                    w.accept_frames(dict(good, foreground_hwnd=99999, foreground_pid=88888, failures=['uia']))
+                    self.assertFalse(w.visible)
+                    covered.return_value = False
+                    with patch('widget.time.monotonic', return_value=100.0):
+                        w.accept_frames(good)
+                    self.assertTrue(w.visible)
+                    self.assertEqual(w.view_mode, 'auto')
 
                 # 超过 5 秒仍持续读不到锚点时再收起
                 with patch('widget.time.monotonic', return_value=106.0):

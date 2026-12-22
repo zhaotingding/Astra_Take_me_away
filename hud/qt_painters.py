@@ -323,7 +323,7 @@ class HUDPainting:
         if pace:
             space = right - left - QFontMetricsF(font).horizontalAdvance(speed) - gap
             for size in (13, 12, 11, 10):
-                pace_font = self._font(size, medium=True)
+                pace_font = self._font(size)
                 pace_width = QFontMetricsF(pace_font).horizontalAdvance(pace)
                 if pace_width <= space:
                     break
@@ -391,7 +391,7 @@ class HUDPainting:
         if sec.get('action'):
             self._hit_regions.append((chip_rect, sec['action'], '点击处理异常'))
             self._draw_rounded_box(p, chip_rect, 7.0, _qcolor(sec_color, 36), _qcolor(sec_color, 110), 1.0)
-        p.setFont(self._fit_font(sec['text'], chip_rect.width()-4, 11, medium=sec['tone'] in ('live','warn','danger')))
+        p.setFont(self._fit_font(sec['text'], chip_rect.width()-4, 11, medium='pace_gap' not in sec and sec['tone'] in ('live','warn','danger')))
         p.setPen(QColor(sec_color if sec['tone'] != 'muted' else theme['muted']))
         elided = QFontMetricsF(p.font()).elidedText(sec['text'], Qt.ElideRight, chip_rect.width() - 4.0)
         p.drawText(chip_rect, Qt.AlignCenter, elided)

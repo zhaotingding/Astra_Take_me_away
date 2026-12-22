@@ -588,6 +588,11 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if self.closed:
             return
         if self.visible and self.app_active:
+            if not self._demo_mode and self._small_overlay_covered(self.host):
+                self.drag_end()
+                self.app_active = False
+                self._ui_hide()
+                return
             if self.composer_strip and self._display_state == 'pill':
                 self.update_composer_dots(self._paint_snapshot['composer'][2])
             allowed = self._sampling_windows()

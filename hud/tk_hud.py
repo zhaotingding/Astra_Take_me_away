@@ -445,7 +445,7 @@ class Widget(RuntimeEngine):
         def measure(font, text):
             physical = (font[0], round(font[1]*strip.scale), *font[2:])
             return self.root.tk.call('font', 'measure', physical, text) / strip.scale
-        pace_font = ('Microsoft YaHei UI', -13, 'bold')
+        pace_font = ('Microsoft YaHei UI', -13)
         pace_width = measure(pace_font, pace)
         for size in range(15, 9, -1):
             font = ('Segoe UI', -size, 'normal')

@@ -421,6 +421,11 @@ class RuntimeEngine:
         self.route_status = str(message)
         self._ui_hide()
 
+    def _small_overlay_covered(self, host):
+        return bool(host and getattr(self, 'native_handle', None) and self.view_mode in ('auto', 'floating')
+                    and not self.panel_open
+                    and self.desktop_colors.foreground_covers(host.get('hwnd'), self.native_handle))
+
     def accept_frames(self, data):
         self.capture_diagnostic = {
             k: data.get(k) for k in ('targets', 'minimized', 'failures', 'error', 'foreground_pid', 'foreground_hwnd')
@@ -472,12 +477,14 @@ class RuntimeEngine:
                     allowed.add(int(self.native_handle))
                 if hasattr(self.desktop_colors, 'is_uncovered') and self.desktop_colors.is_uncovered(pts, allowed):
                     active = [candidate]
-        if len(active) != 1 or active[0].get('lightweight'):
+        # 采集帧可能早于切换窗口。隐藏后也检查，避免旧帧反复唤起置顶条。
+        covered = self._small_overlay_covered(active[0] if len(active) == 1 else getattr(self, 'host', None))
+        if covered or len(active) != 1 or active[0].get('lightweight'):
             self.drag_end()
             self.app_active = False
             self._confirm_background_target(frames, data)
             # Routing/loading within Codex never hides the overlay. Only leaving the app does.
-            if not data.get('failures') and not data.get('error'):
+            if covered or (not data.get('failures') and not data.get('error')):
                 self._ui_hide()
             return
         frame = active[0]

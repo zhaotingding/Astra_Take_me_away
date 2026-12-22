@@ -61,6 +61,8 @@ class DesktopColors:
         self.u.ReleaseDC.argtypes=[wintypes.HWND,wintypes.HDC]
         self.u.GetCursorPos.argtypes=[ctypes.POINTER(wintypes.POINT)]
         self.u.GetForegroundWindow.restype=wintypes.HWND
+        self.u.GetWindowRect.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.RECT)]
+        self.u.GetWindowThreadProcessId.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.DWORD)]
         self.u.GetAncestor.argtypes=[wintypes.HWND,wintypes.UINT];self.u.GetAncestor.restype=wintypes.HWND
         self.u.WindowFromPoint.argtypes=[wintypes.POINT];self.u.WindowFromPoint.restype=wintypes.HWND
         self.g.GetPixel.argtypes=[wintypes.HDC,ctypes.c_int,ctypes.c_int];self.g.GetPixel.restype=wintypes.DWORD
@@ -72,6 +74,22 @@ class DesktopColors:
 
     def foreground(self):
         return int(self.u.GetForegroundWindow() or 0) if self.available else None
+
+    def foreground_covers(self, host, overlay):
+        # 置顶统计条会命中自己。独立比较两个原生窗口的屏幕矩形，兼容不同 DPI。
+        foreground = self.foreground()
+        if not foreground or foreground in (host, overlay) or not overlay:
+            return False
+        pid = wintypes.DWORD()
+        self.u.GetWindowThreadProcessId(foreground, ctypes.byref(pid))
+        if pid.value == os.getpid():
+            return False
+        front, strip = wintypes.RECT(), wintypes.RECT()
+        if not (self.u.GetWindowRect(foreground, ctypes.byref(front))
+                and self.u.GetWindowRect(overlay, ctypes.byref(strip))):
+            return False
+        return (front.left < strip.right and strip.left < front.right
+                and front.top < strip.bottom and strip.top < front.bottom)
 
     def is_uncovered(self, points, allowed):
         # 检查目标坐标是否未被其他窗口遮挡（用于多屏场景下 Codex 失焦但仍可见时保持显示）
