@@ -31,9 +31,15 @@ class AutoProbeTests(unittest.TestCase):
         mock = patch('auto_probe.Detection')
         self.detect = mock.start()
         self.addCleanup(mock.stop)
-        self.auto = AutoProbe(self.home, self.home)
-        self.addCleanup(self.auto.close)
+        self.auto = self.make_probe()
         self.now = int(time.time()) - 3
+
+    def make_probe(self, *, demo=False):
+        probe = AutoProbe(self.home, self.home, demo=demo)
+        # 清理按逆序运行。等扫描线程释放 SQLite 句柄后，Windows 才能删除临时目录。
+        self.addCleanup(probe.pool.shutdown, wait=True)
+        self.addCleanup(probe.close)
+        return probe
 
     def create(self, origin='Codex Desktop', source='user', age=1):
         thread = str(uuid4())
@@ -137,8 +143,7 @@ class AutoProbeTests(unittest.TestCase):
         self.assertIsNone(self.auto.future)
         self.auto.configure(True, True)
         self.append(self.create()[1])
-        restored = AutoProbe(self.home, self.home)
-        self.addCleanup(restored.close)
+        restored = self.make_probe()
         self.assertTrue(restored.new and restored.random)
         self.assertEqual(restored.source.scan(), [])
         self.detect.assert_not_called()
@@ -148,8 +153,7 @@ class AutoProbeTests(unittest.TestCase):
         self.assertEqual(self.auto.mode, '每日首轮 + 新对话 + 20%')
         self.assertTrue(self.auto.path.exists())
         self.auto.configure(False, False, 37)
-        restored = AutoProbe(self.home, self.home)
-        self.addCleanup(restored.close)
+        restored = self.make_probe()
         self.assertEqual((restored.mode, restored.percent), ('关闭', 37))
         self.detect.assert_not_called()
 
@@ -167,8 +171,7 @@ class AutoProbeTests(unittest.TestCase):
         auto.cancel()
         auto.configure(False, False)
         auto.configure(False, False, daily=True)
-        restored = AutoProbe(self.home, self.home)
-        self.addCleanup(restored.close)
+        restored = self.make_probe()
         restored.source.since = before
         self.assertEqual(restored.mode, '每日首轮')
         restored.consider([Turn('old', 'three', before+.5, False, 'high')])
@@ -218,16 +221,14 @@ class AutoProbeTests(unittest.TestCase):
         for new, random in ((False,False), (True,False), (False,True), (True,True)):
             saved.update(new=new, random=random, percent=37)
             self.auto.path.write_text(json.dumps(saved))
-            restored = AutoProbe(self.home, self.home)
-            self.addCleanup(restored.close)
+            restored = self.make_probe()
             self.assertEqual((restored.new, restored.random, restored.percent), (new, random, 37))
             self.assertEqual(restored.daily, new or random)
 
     def test_demo_cannot_overwrite_settings_or_start_probes(self):
         self.auto.configure(False, False, 37)
         saved = self.auto.path.read_bytes()
-        preview = AutoProbe(self.home, self.home, demo=True)
-        self.addCleanup(preview.close)
+        preview = self.make_probe(demo=True)
         self.assertEqual(preview.mode, '每日首轮 + 新对话 + 20%')
         preview.tick()
         preview.configure(True, True)
@@ -237,14 +238,12 @@ class AutoProbeTests(unittest.TestCase):
 
     def test_missing_login_and_broken_settings_do_not_start_probes(self):
         self.auto.path.write_text('{', encoding='utf8')
-        damaged = AutoProbe(self.home, self.home)
-        self.addCleanup(damaged.close)
+        damaged = self.make_probe()
         self.assertEqual(damaged.mode, '关闭')
         self.assertTrue(damaged.error)
         self.auto.path.unlink()
         (self.home/'auth.json').unlink()
-        guest = AutoProbe(self.home, self.home)
-        self.addCleanup(guest.close)
+        guest = self.make_probe()
         self.assertEqual(guest.mode, '关闭')
         self.assertFalse(guest.path.exists())
         self.detect.assert_not_called()
@@ -260,8 +259,7 @@ class AutoProbeTests(unittest.TestCase):
     def test_custom_probability_persists_and_legacy_switches_survive(self):
         for percent in (1, 37, 100):
             self.auto.configure(True, True, percent)
-            restored = AutoProbe(self.home, self.home)
-            self.addCleanup(restored.close)
+            restored = self.make_probe()
             self.assertEqual(restored.mode, f'新对话 + {percent}%')
             with patch('auto_probe.secrets.randbelow', side_effect=range(100)):
                 restored.consider([Turn('t', str(i), time.time()+1, False, 'medium') for i in range(100)])
@@ -270,8 +268,7 @@ class AutoProbeTests(unittest.TestCase):
         del old['percent']
         old['retries'] = 2  # v1.1.0 设置不得触发额外批次
         self.auto.path.write_text(json.dumps(old))
-        restored = AutoProbe(self.home, self.home)
-        self.addCleanup(restored.close)
+        restored = self.make_probe()
         self.assertEqual(restored.mode, '新对话 + 20%')
         restored.consider([Turn('t', 'old', time.time()+1, True, 'high')])
         self.detect.return_value.proc.poll.return_value = 0
@@ -457,8 +454,7 @@ class AutoProbeTests(unittest.TestCase):
                              reason='旧抽检', winner=TARGET, status=TARGET, retry_limit=1,
                              manual=manual, attempts=1, finished_at=time.time()))
         self.auto.history_path.write_text(json.dumps(dict(login=self.auto.login,records=rows)))
-        restored = AutoProbe(self.home, self.home)
-        self.addCleanup(restored.close)
+        restored = self.make_probe()
         self.assertIsNone(restored.latest('chat'))
         self.assertEqual([p.signal for p in restored.history], ['idle', 'idle'])
         self.assertEqual([p.used for p in restored.history], [1, None])
@@ -466,8 +462,7 @@ class AutoProbeTests(unittest.TestCase):
         current = Probe(Turn('chat', 'new', 2, False, 'high'), '随机 20%', attempts=1)
         current.ranked({'used': 1, 'ranked': [(TARGET, None)]})
         restored.record(current)
-        again = AutoProbe(self.home, self.home)
-        self.addCleanup(again.close)
+        again = self.make_probe()
         self.assertEqual([p.samples_text for p in again.history], ['1/3', '旧版 1 组', '旧版 —'])
         self.assertEqual(again.latest('chat').signal, 'uncertain')
         self.detect.assert_not_called()
@@ -477,8 +472,7 @@ class AutoProbeTests(unittest.TestCase):
                    reason='随机 20%', winner=TARGET, status=TARGET, used=1, attempts=1,
                    detail='单样本排名 · ' + TARGET, finished_at=time.time())
         self.auto.history_path.write_text(json.dumps(dict(login=self.auto.login, records=[row])))
-        restored = AutoProbe(self.home, self.home)
-        self.addCleanup(restored.close)
+        restored = self.make_probe()
         self.assertIsNone(restored.latest('chat'))
         self.assertEqual(restored.history[0].samples_text, '旧版 1 组')
         self.assertNotIn('1/3', restored.history[0].explanation)
@@ -492,13 +486,11 @@ class AutoProbeTests(unittest.TestCase):
             p = Probe(Turn('chat', str(manual), time.time(), False, 'high'), '抽检', attempts=1, manual=manual)
             p.ranked(dict(used=2, ranked=[(TARGET, None)], samples=slots))
             self.auto.record(p)
-        restored = AutoProbe(self.home, self.home)
-        self.addCleanup(restored.close)
+        restored = self.make_probe()
         self.assertEqual([p.samples for p in restored.history], [slots, slots])
         self.assertEqual(restored.latest('chat').signal, 'uncertain')
         (self.home/'auth.json').write_text('different')
-        other = AutoProbe(self.home, self.home)
-        self.addCleanup(other.close)
+        other = self.make_probe()
         self.assertFalse(other.history)
         self.detect.assert_not_called()
 
@@ -508,8 +500,7 @@ class AutoProbeTests(unittest.TestCase):
             probe.ranked({'used': 3, 'ranked': [(TARGET, .98), ('next', .01)], 'rawText': 'NEVER_SAVE_SAMPLE'})
             self.auto.record(probe)
         self.assertNotIn('NEVER_SAVE_SAMPLE', self.auto.history_path.read_text(encoding='utf8'))
-        restored = AutoProbe(self.home, self.home)
-        self.addCleanup(restored.close)
+        restored = self.make_probe()
         self.assertEqual(len(restored.history), 30)
         self.assertEqual(restored.latest('chat').source.turn, '32')
         self.assertEqual(restored.latest('chat').signal, 'match')
@@ -520,8 +511,7 @@ class AutoProbeTests(unittest.TestCase):
         restored.tick()
         self.detect.assert_not_called()
         (self.home/'auth.json').write_text('different login')
-        other = AutoProbe(self.home, self.home)
-        self.addCleanup(other.close)
+        other = self.make_probe()
         self.assertFalse(other.history)
         self.assertEqual(other.mode, '关闭')
         restored.reset_login()
@@ -543,8 +533,7 @@ class AutoProbeTests(unittest.TestCase):
 
     def test_broken_history_is_not_a_completed_probe(self):
         self.auto.history_path.write_text('{"records":')
-        restored = AutoProbe(self.home, self.home)
-        self.addCleanup(restored.close)
+        restored = self.make_probe()
         self.assertTrue(restored.history_error)
         self.assertFalse(restored.history)
         self.detect.assert_not_called()
