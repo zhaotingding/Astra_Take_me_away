@@ -343,18 +343,15 @@ class Widget(RuntimeEngine):
                 if self.panel_open != hover:
                     self.panel_open = hover
                     changed = True
-            if self.skin == 'transparent' and self.composer_strip and self.panel_open:
-                theme = palette(self.composer_background)
-                if self.themes['header'] != theme:
-                    self.themes = dict.fromkeys(self.themes, theme)
-                    changed = True
-            elif self.skin == 'transparent' and not self.composer_strip and time.monotonic() - self.color_sample_at >= 1:
+            inline = self.composer_strip and not self.panel_open
+            if self.skin == 'transparent' and not inline and time.monotonic() - self.color_sample_at >= 1:
                 self.color_sample_at = time.monotonic()
                 valid = 0
                 self.sample_count = 0
-                hero_end = (96 if self.minimal else 114) + self.feedback_height
+                minimal = self.minimal and not self.panel_open
+                hero_end = (96 if minimal else 114) + self.feedback_height
                 bands = {'header': (0, 25), 'speed': (26, hero_end - 3)}
-                if not self.compact and not self.minimal:
+                if not self.compact and not minimal:
                     bands.update(
                         usage=(hero_end + 2, 199 + self.feedback_height),
                         quota=(202 + self.feedback_height, self.logical_height - 4),
@@ -910,6 +907,8 @@ class Widget(RuntimeEngine):
 
     def set_panel_open(self, opened):
         self.composer_clicked = opened and self.composer_strip is not None
+        if self.composer_clicked:
+            self.color_sample_at = 0
         self.panel_open = opened
         self._hold_pill = not opened
         self.draw()

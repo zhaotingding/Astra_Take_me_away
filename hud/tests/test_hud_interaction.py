@@ -916,6 +916,42 @@ class HUDInteractionTests(unittest.TestCase):
         w._commit_hover_expand()
         self.assertEqual(w._display_state, 'expanded')
 
+    def test_transparent_panel_samples_its_own_position_instead_of_input(self):
+        w = self.w
+        w.host['composer_slot'] = (-3280, w.host['y']+880, -2810, w.host['y']+908)
+        w.set_skin('transparent')
+        w.set_view_mode('auto')
+        w.composer_background = '#565656'
+        self.finish_animation()
+        self.assertEqual(w._active_theme()['surface'], '#565656')
+        with patch.object(w.desktop_colors, 'sample', return_value=['#181818']*6) as sample:
+            point = w.geometry().center()
+            self.mouse(QEvent.MouseButtonPress, point)
+            self.mouse(QEvent.MouseButtonRelease, point)
+            self.assertEqual(w._active_theme()['surface'], '#181818')
+            self.assertEqual(w._display_state, 'expanded')
+            self.assertTrue(sample.called)
+            self.assertTrue(all(x > point.x() for x, _ in sample.call_args.args[0]))
+            sample.return_value = ['#fafafa'] * 6
+            w.color_sample_at = 0
+            w._update_appearance()
+            self.assertEqual(w._active_theme()['surface'], '#fafafa')
+            sample.return_value = []
+            w.color_sample_at = 0
+            w._update_appearance()
+            self.assertEqual(w._active_theme()['surface'], '#fafafa')
+            w._trigger_action('collapse')
+            self.assertEqual(w._active_theme()['surface'], '#565656')
+            sample.return_value = ['#181818']*6
+            w._set_hover(False, force=True)
+            self.expand()
+            self.assertEqual(w._display_state, 'expanded')
+            opened = w._active_theme()
+            self.assertEqual(opened['surface'], '#181818')
+            w.toggle_pin_view()
+            self.finish_animation()
+            self.assertEqual(w._active_theme(), opened)
+
     def test_drag_or_resize_open_composer_panel_detaches_and_survives_poll(self):
         w = self.w
         w.host['composer_slot'] = (-3280, w.host['y']+880, -2810, w.host['y']+908)

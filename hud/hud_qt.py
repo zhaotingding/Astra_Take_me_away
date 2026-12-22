@@ -458,6 +458,9 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             return
         if not self.isVisible() or self.composer_strip:
             self.setGeometry(target)
+            if self.composer_strip and new_state == 'expanded' and self.skin == 'transparent':
+                # 在第一帧前按展开后的实际位置取色，不沿用输入栏背景。
+                self._sample_panel_background(self._sampling_windows())
             self._refresh_acrylic()
             self.update()
             return
@@ -530,7 +533,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             return self.themes['header']
         base = hud_theme(self.skin)
         if self.skin == 'transparent':
-            sampled = palette(self.composer_background) if self.composer_strip else self.themes['header']
+            inline = self.composer_strip and self._display_state == 'pill'
+            sampled = palette(self.composer_background) if inline else self.themes['header']
             dark_bg = sampled['fg'].lower() in ('#ffffff', '#dee0e0') or QColor(sampled['bg']).lightness() < 128
             base.update(
                 dark=dark_bg,
@@ -584,10 +588,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if self.visible and self.app_active:
             if self.composer_strip and self._display_state == 'pill':
                 self.update_composer_dots(self._paint_snapshot['composer'][2])
-            g = self.geometry()
-            allowed = {int(self.host['hwnd'])} if self.host else set()
-            if self.native_handle:
-                allowed.add(self.native_handle)
+            allowed = self._sampling_windows()
             inside = self._pointer_inside()
             fg_ok = self._demo_mode or (not self.host) or (self.desktop_colors.foreground() in allowed)
             self._set_hover(inside and fg_ok)
@@ -595,29 +596,33 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             if (inside and fg_ok and self._press_pos is None and not self._menu_open
                     and self._hover_target and self._hover_target.startswith('context-')):
                 self._update_pointer_target(self._logical_pos(self.mapFromGlobal(QCursor.pos())))
-            if self.skin == 'transparent' and not self.composer_strip and time.monotonic() - self.color_sample_at >= 1.0:
-                self.color_sample_at = time.monotonic()
-                origin = self.screen().geometry().topLeft()
-                ratio = self.devicePixelRatioF()
-                # Sample alongside the card, outside its composited surface.
-                points = sample_points(g.x()-7, g.y(), g.width()+14, 4, max(12, g.height()-4))
-                native_points = [(origin.x() + round((x-origin.x())*ratio),
-                                  origin.y() + round((y-origin.y())*ratio)) for x, y in points]
-                colors = self.desktop_colors.sample(native_points, allowed)
-                self.sample_count = len(colors)
-                bg = background_color(colors)
-                if bg:
-                    p = palette(bg)
-                    changed = any(self.themes[k] != p for k in self.themes)
-                    for k in self.themes:
-                        self.themes[k] = p
-                    self.sample_valid = True
-                    if changed:
-                        self.update()
-                else:
-                    self.sample_valid = False
+            inline = self.composer_strip and self._display_state == 'pill'
+            if self.skin == 'transparent' and not inline and time.monotonic() - self.color_sample_at >= 1.0:
+                self._sample_panel_background(allowed)
         else:
             self._set_hover(False)
+
+    def _sampling_windows(self):
+        allowed = {int(self.host['hwnd'])} if self.host else set()
+        if self.native_handle:
+            allowed.add(self.native_handle)
+        return allowed
+
+    def _sample_panel_background(self, allowed):
+        self.color_sample_at = time.monotonic()
+        g = self.geometry()
+        origin = self.screen().geometry().topLeft()
+        ratio = self.devicePixelRatioF()
+        points = sample_points(g.x()-7, g.y(), g.width()+14, 4, max(12, g.height()-4))
+        native_points = [(origin.x() + round((x-origin.x())*ratio),
+                          origin.y() + round((y-origin.y())*ratio)) for x, y in points]
+        colors = self.desktop_colors.sample(native_points, allowed)
+        self.sample_count = len(colors)
+        bg = background_color(colors)
+        self.sample_valid = bool(bg)
+        if bg and self.themes['header']['bg'] != bg:
+            self.themes = {name: palette(bg) for name in self.themes}
+            self.update()
 
     # --- Preference actions ---
     def apply_skin(self):
