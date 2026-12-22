@@ -37,7 +37,7 @@
 
 **自动抽检会消耗额度。** 抽检自动核对对话服务商与本机配置，自定义线路可能按 API 计费。收到 `model_not_found` 时暂停该线路的自动抽检，手动抽测取得排名后恢复。 默认抽检本地每天首次发送的消息（含续聊）和每个新对话首轮，其余轮次抽检概率为 20%。三项均可独立关闭。任一开关开启时，安装或更新后读到当前对话档位会自动测一批，同轮只测一次。每批并发请求 3 次。只有题目明确被拒时，才为该组换语言补测 1 次，每批最多 6 次请求。升级保留开关和概率。只需本地监测时，在「模型指纹 → 自动抽检」点「全部关闭」。抽检按该轮记录的推理档位独立请求 Astra 6.3，不携带聊天正文，结果无法证明原回答使用的模型或算力。
 
-**[AntTrail · 蚁径](https://github.com/zhaotingding/anttrail)**　第一次跑通测试，Agent 把步骤写成 Skill。换个对话或客户端，再说一句「跑测试」，下一位 Agent 就能按需自动加载这份经验。点击浮窗费用标题右侧的 AntTrail 查看介绍和项目链接。
+**[AntTrail · 蚁径](https://github.com/zhaotingding/anttrail)**　第一次跑通测试，Agent 把步骤写成 Skill。换个对话或客户端，再说一句「跑测试」，下一位 Agent 就能按需自动加载这份经验。点击浮窗费用标题右侧的小蚂蚁图标查看介绍和项目链接。
 
 [使用说明](使用说明.md) · [协作规范](AGENTS.md) · [开发与发布](installer/RELEASE.md) · [第三方组件](installer/THIRD-PARTY.md)
 
@@ -74,7 +74,7 @@ Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it
 
 **Automatic probes consume quota.** Probes check the chat provider against the active local configuration. Custom providers may incur API charges. A `model_not_found` error pauses automatic probes for that provider until a manual probe returns a ranking. By default, the first message each local day (including in an existing chat) and the first turn of each new chat trigger a probe. Other turns have a 20% chance. Each option can be disabled separately. With any switch enabled, the first known chat effort after installation or an update triggers one batch. Automatic probes for the same turn share this batch. Each batch starts three requests concurrently. Only a prompt rejection triggers one replacement in another language for that sample, up to six requests per batch. Existing switches and probabilities are preserved. For local monitoring only, choose 模型指纹 → 自动抽检 → 全部关闭 (disable all). Each probe requests Astra 6.3 at the logged reasoning effort without sending chat text. It cannot establish which model or compute budget served the original response.
 
-**[AntTrail](https://github.com/zhaotingding/anttrail)** lets an agent save a working setup as a project skill. An agent in a new chat or another client can load the steps when needed, cite the source, and update them as the project changes. Click AntTrail beside the cost heading for details and a link to the project.
+**[AntTrail](https://github.com/zhaotingding/anttrail)** lets an agent save a working setup as a project skill. An agent in a new chat or another client can load the steps when needed, cite the source, and update them as the project changes. Click the ant icon beside the cost heading for details and a link to the project.
 
 [User guide (中文)](使用说明.md) · [Contribution guidelines (中文)](AGENTS.md) · [Development and release (中文)](installer/RELEASE.md) · [Third-party notices](installer/THIRD-PARTY.md)
 

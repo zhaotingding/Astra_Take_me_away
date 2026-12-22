@@ -569,6 +569,9 @@ class HUDInteractionTests(unittest.TestCase):
         height = w.logical_height
         rects = {action: rect for rect, action, _ in w._hit_regions}
         self.assertLess(rects['anttrail'].bottom(), rects['cost-session'].top())
+        self.assertLessEqual(rects['anttrail'].width(), 36)
+        self.mouse(QEvent.MouseMove, self.hit('anttrail'))
+        self.assertIn('AntTrail · 蚁径', w._tooltip._text)
         with patch('qt_dialogs.QDesktopServices.openUrl', return_value=True) as browser:
             for dismiss in (True, False):
                 point = self.hit('anttrail')

@@ -1092,19 +1092,33 @@ class HUDPainting:
                 self._hit_regions.append((QRectF(left, y+1, track_w, 33), f'quota-{i}', tip))
                 p.restore()
 
+    def _paint_anttrail(self, p, rect, theme):
+        self._hit_regions.append((rect, 'anttrail', 'AntTrail · 蚁径  —  查看 Skill 自加载介绍'))
+        ink = QColor(theme['accent'])
+        if self._hover_target == 'anttrail':
+            self._draw_rounded_box(p, rect, 6, _qcolor(ink, 38))
+        p.save()
+        p.translate(rect.center())
+        p.setPen(QPen(ink, 1.25, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        # 俯视小蚂蚁，六足与触角沿身体两侧镜像。
+        for side in (-1, 1):
+            for x, knee, tip in ((-3, -5, -8), (-2, -2, -1), (0, 2, 5)):
+                p.drawPolyline([QPointF(x, side), QPointF(knee, 5*side), QPointF(tip, 7*side)])
+            p.drawPolyline([QPointF(6, side), QPointF(9, 4.5*side), QPointF(12, 3.5*side)])
+        p.setPen(Qt.NoPen)
+        p.setBrush(ink)
+        p.drawEllipse(QPointF(-8, 0), 4.3, 3.25)
+        p.drawEllipse(QPointF(-1.6, 0), 2.9, 2.3)
+        p.drawEllipse(QPointF(4.3, 0), 3.3, 3.15)
+        p.restore()
+
     def _paint_cost(self, p, w, snap, theme, layout, pad, breakdown):
         cost = snap['cost']
         y = layout.cost_title.top
         p.setFont(self._font(13, medium=True))
         p.setPen(QColor(theme['fg']))
         p.drawText(QRectF(pad, y, 150, 17), Qt.AlignVCenter, '费用估算 · 美元')
-        entry = QRectF(w-pad-111, y-1, 111, 19)
-        self._hit_regions.append((entry, 'anttrail', 'AntTrail · 蚁径  —  查看 Skill 自加载介绍'))
-        accent = theme['accent']
-        self._draw_rounded_box(p, entry, 6, _qcolor(accent, 45 if self._hover_target == 'anttrail' else 21))
-        p.setFont(self._font(12, medium=True))
-        p.setPen(QColor(accent))
-        p.drawText(entry, Qt.AlignCenter, 'AntTrail · 蚁径  ›')
+        self._paint_anttrail(p, QRectF(w-pad-34, y-1, 34, 19), theme)
         for i, (scope, label) in enumerate(cost_buttons(cost, self.cost_scope)):
             col = (w-2*pad)/2
             action = 'cost-' + scope
