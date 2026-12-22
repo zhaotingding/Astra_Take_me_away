@@ -166,8 +166,11 @@ class Settings(QDialog):
         if error:
             self.status.setText(error)
         elif isinstance(value, dict) or value is None:
-            self.hud.update_available = value
-            self.hud.update()
+            # 通知独立于用量快照。隐藏时只记状态，恢复显示由 show_overlay 统一绘制。
+            if self.hud.update_available != value:
+                self.hud.update_available = value
+                if self.hud.visible:
+                    self.hud.draw()
             self.status.setText(f"发现新版 v{value['version']} · 签名已验证" if value else '已是最新稳定版')
         elif busy(self.hud):
             self.status.setText('抽测尚未结束，已暂停更新。完成后请重试。')

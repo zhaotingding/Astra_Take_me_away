@@ -531,6 +531,23 @@ class PanelTests(unittest.TestCase):
                 self.assertFalse(results)
                 self.assertIsNone(w.update_available)
 
+    def test_hidden_update_survives_restore_and_mode_changes(self):
+        from update_panel import Settings
+        w = self.win
+        w.settings_dialog = Settings(w)
+        w._ui_hide()
+        w.settings_dialog.finish(dict(version='1.3.0'), '')
+        self.assertFalse(w.isVisible())
+        w.host = dict(hwnd=1, x=0, y=0, width=1100, height=850, work=[0,0,1100,850],
+                      composer_slot=(200,740,640,768))
+        w.show_overlay()
+        for mode in ('expanded', 'auto', 'floating', 'compact'):
+            w.set_view_mode(mode)
+            w._morph_anim.setCurrentTime(w._morph_anim.duration())
+            self.app.processEvents()
+            self.assertEqual([k for _,k,_ in w._hit_regions].count('update-notice'), 1, mode)
+        self.assertFalse(w.settings_dialog.isVisible())
+
     def test_all_views_show_clickable_signed_update_without_installing(self):
         from update_panel import Settings
         from composer import ComposerStrip
@@ -545,9 +562,18 @@ class PanelTests(unittest.TestCase):
                                   composer_slot=(200,740,200+gap,768) if gap else None)
                     w.set_view_mode(mode)
                     w._sync_size_immediate()
-                    w.settings_dialog.finish(dict(version='1.2.2'), '')
-                    w.draw()
-                    w.grab()
+                    w._morph_anim.setCurrentTime(w._morph_anim.duration())
+                    self.app.processEvents()
+                    self.assertNotIn('update-notice', [k for _,k,_ in w._hit_regions])
+                    # 由后台定时检查触发，禁止用手工 draw/grab 掩盖漏刷。
+                    check.return_value = dict(version='1.3.0')
+                    w.settings_dialog.next_check = 0
+                    w.settings_dialog.check_if_due()
+                    for _ in range(100):
+                        QTest.qWait(10)
+                        if any(k == 'update-notice' for _, k, _ in w._hit_regions):
+                            break
+                    self.assertFalse(w.settings_dialog.isVisible())
                     rect = next(r for r,k,_ in w._hit_regions if k=='update-notice')
                     self.assertEqual(w._hit_test(rect.center())[0], 'update-notice')
                     self.assertLessEqual(rect.right(), w.logical_width)
@@ -556,17 +582,17 @@ class PanelTests(unittest.TestCase):
                     w._update_pointer_target(rect.center())
                     w._commit_hover_expand()
                     self.assertFalse(w.panel_open)
-                    self.click_region('update-notice')
+                    QTest.mouseClick(w, Qt.LeftButton, pos=(rect.center()*w.render_scale).toPoint())
+                    self.app.processEvents()
                     self.assertTrue(w.settings_dialog.install.isVisible())
-                    self.assertIn('1.2.2', w.settings_dialog.status.text())
+                    self.assertIn('1.3.0', w.settings_dialog.status.text())
                     self.assertFalse(w.panel_open)
                     w.settings_dialog.hide()
                     w.settings_dialog.finish(None, '')
-                    w.draw()
-                    w.grab()
+                    QTest.qWait(30)
                     self.assertNotIn('update-notice', [k for _,k,_ in w._hit_regions])
             download.assert_not_called()
-            check.assert_not_called()
+            self.assertEqual(check.call_count, 5)
 
     def test_version_opens_settings_and_checks_again_after_minimize(self):
         with patch('updates.check', return_value=None) as check:
