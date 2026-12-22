@@ -624,7 +624,11 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._show_toast(f'主题：{SKINS[self.skin]}')
 
     def _ui_view_changed(self):
-        self.panel_open = self.minimal and self.hover and self.hover_opens_panel
+        # 切回胶囊时鼠标还在原面板内，须等它移出后才能再次悬停展开。
+        self._expand_timer.stop()
+        self._collapse_timer.stop()
+        self.panel_open = False
+        self._hold_pill = self.minimal and self.hover_opens_panel
         self._morph_to_state(self._target_display_state())
         self._show_toast(f'视图：{VIEW_MODES[self.view_mode].split("（")[0]}')
 
@@ -695,8 +699,10 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._sync_pulse_timer(False)
             speed, total, waiting = snap['composer']
             self.update_composer_dots(waiting)
-            key = (self.composer_strip.logical_width, self.render_scale, self.composer_background, self._probe_signal(),
-                   speed, total if self.composer_strip.logical_width == self.composer_strip.wide else '')
+            badge = self._small_probe_badge()
+            key = (self.composer_strip.logical_width, self.render_scale, self.composer_background,
+                   badge, bool(badge and waiting), speed,
+                   total if self.composer_strip.logical_width == self.composer_strip.wide else '')
             if key == self._strip_paint_key:
                 return
             self._strip_paint_key = key
@@ -724,13 +730,20 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             if (gp - self._press_pos).manhattanLength() < QApplication.startDragDistance():
                 return
             self._passed_drag_threshold = True
+            draggable = self._pressed_action not in ('theme', 'view', 'settings', 'close', 'collapse', 'version')
+            if not self.pin and self.composer_strip and (self.resize_state or draggable):
+                # 仅在实际拖动时脱离输入栏，避免下一次宿主轮询把面板拉回去。
+                self.view_mode = 'floating'
+                self.refresh_composer_strip()
+                if self._display_state == 'pill':
+                    self._target_geometry('pill', self.hud_snapshot())
             if self.resize_state:
                 self._morph_anim.stop()
-            elif not self.pin and not self.composer_strip and self._pressed_action in (None, 'chat-title', 'expand-pill'):
+            elif not self.pin and draggable:
                 shown = self.geometry()
                 grab = self._press_pos - shown.topLeft()
                 self._morph_anim.stop()
-                if self.view_mode in ('auto', 'floating'):
+                if self.view_mode in ('auto', 'floating') and self.hover_opens_panel:
                     self.panel_open = False
                     self._hold_pill = True
                     self._target_geometry('pill', self.hud_snapshot())
@@ -786,9 +799,9 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 self.setCursor(Qt.SizeFDiagCursor)
             elif action and action.startswith('trend-'):
                 self.setCursor(Qt.CrossCursor)
-            elif action:
+            elif action and action != 'drag-title':
                 self.setCursor(Qt.PointingHandCursor)
-            elif not self.pin and not self.composer_strip:
+            elif not self.pin:
                 self.setCursor(Qt.OpenHandCursor)
             else:
                 self.setCursor(Qt.ArrowCursor)
@@ -833,7 +846,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 scale=self.render_scale,
                 origin=(shown.x(), shown.y()),
                 size=(shown.width(), shown.height()),
-                base=(shown.width()/self.render_scale, shown.height()/self.render_scale),
+                base=(self.logical_width, self.logical_height),
             )
             self._refresh_acrylic(force_disable=True)
             self.setCursor(Qt.SizeFDiagCursor)
@@ -914,9 +927,16 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self.settings_dialog = Settings(self)
         self.settings_dialog.present()
 
+    def show_updates(self):
+        self.show_settings()
+        self.settings_dialog.check()
+
     def _trigger_action(self, action):
         if action == 'version':
-            self.show_settings()
+            self.show_updates()
+        elif action == 'settings':
+            rect = next(r for r, key, _ in self._hit_regions if key == 'settings')
+            self._show_context_menu(self.mapToGlobal((rect.bottomLeft()*self.render_scale).toPoint()))
         elif action == 'anttrail':
             self._show_anttrail()
         elif action.startswith('context-'):
@@ -928,9 +948,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self.cycle_skin()
         elif action == 'view':
             self.toggle_pin_view()
-        elif action == 'pin':
-            self.toggle_pin()
-        elif action in ('chat', 'chat-title', 'choose'):
+        elif action == 'choose':
             self.choose()
         elif action == 'retry':
             if self._demo_mode:
@@ -1046,7 +1064,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._paint_expanded(p, w, h, snap, theme)
 
         signal = self._probe_signal()
-        if self._display_state != 'expanded' and signal in ('mismatch', 'retry', 'uncertain'):
+        if self._display_state == 'compact' and signal in ('mismatch', 'retry', 'uncertain'):
             p.setPen(QPen(QColor(self._lamp_color(signal, theme)), 2.5, Qt.SolidLine, Qt.RoundCap))
             p.drawLine(QPointF(w/2-13, h-3), QPointF(w/2+13, h-3))
 

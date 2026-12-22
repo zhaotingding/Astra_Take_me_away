@@ -121,7 +121,7 @@ class ComposerWindowTests(unittest.TestCase):
             p = QPainter(sample)
             p.setRenderHint(QPainter.Antialiasing)
             try:
-                QtHUDWindow._paint_composer_strip(SimpleNamespace(composer_strip=strip, composer_background=bg),
+                QtHUDWindow._paint_composer_strip(SimpleNamespace(composer_strip=strip, composer_background=bg, _small_probe_badge=lambda: None),
                                                   p, *strip.size, snap)
             finally:
                 p.end()
@@ -132,6 +132,60 @@ class ComposerWindowTests(unittest.TestCase):
                                 for x in range(55) for y in range(sample.height())))
             self.assertTrue(all(sample.pixelColor(x,0).name() == bg for x in range(sample.width())))
             self.assertTrue(all(sample.pixelColor(0,y).name() == bg for y in range(sample.height())))
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
+    def test_small_fingerprint_labels_fit_and_repaint_when_only_grade_changes(self):
+        from auto_probe import Probe, Turn
+        from astra_watch import TARGET
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QImage, QPainter, QFontMetricsF
+        from PySide6.QtWidgets import QApplication
+        from hud_qt import QtHUDWindow
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            w = QtHUDWindow(thread='a', home=root/'home', data=root/'data', start_services=False)
+            try:
+                w.set_view_mode('auto')
+                w.follow = False
+                w.loading = False
+                probe = Probe(Turn('a','t',1,False,'high'), '每日首轮', attempts=1, finished_at=2)
+                w.auto_probe.history.append(probe)
+                for gap in (440, 155):
+                    w.accept_frames(self.frame(gap))
+                    strip = w.composer_strip
+                    texts = {}
+                    class Capture(QPainter):
+                        def drawText(self, *args):
+                            fm = QFontMetricsF(self.font())
+                            rect = args[0]
+                            x = rect.left() if isinstance(rect, QRectF) else rect.x()
+                            texts[args[-1]] = (x, x+fm.horizontalAdvance(args[-1]))
+                            return super().drawText(*args)
+                    for winner, confidence, label, tint in (
+                            (TARGET, .99, '一致', '#067341'), (TARGET, .80, '一致', '#99edb7'),
+                            ('other', .99, '不一致', '#db1427'), ('other', .80, '不一致', '#ffa6af'),
+                            ('other', .54, '存疑', '#ffdb53')):
+                        probe.ranked(dict(used=3, ranked=[(winner,confidence), ('next',1-confidence)]))
+                        with patch.object(w,'update') as repaint:
+                            w.draw()
+                            self.assertTrue(repaint.called)
+                        self.assertEqual(w._small_probe_badge()[:2], (label, tint))
+                        texts.clear()
+                        sample = QImage(*strip.size, QImage.Format_RGB32)
+                        sample.fill(0)
+                        with Capture(sample) as p:
+                            w._paint_composer_strip(p, *strip.size, dict(composer=('~22.8 tok/s','累计 765.22M',False)))
+                        self.assertEqual('累计 765.22M' in texts, gap==440)
+                        self.assertIn('~22.8 tok/s', texts)
+                        self.assertIn(label, texts)
+                        regions = sorted(texts.values())
+                        self.assertTrue(all(a[1] <= b[0] for a,b in zip(regions, regions[1:])))
+                        self.assertLessEqual(regions[-1][1], strip.logical_width)
+                w.thread = 'other'
+                self.assertIsNone(w._small_probe_badge())
+            finally:
+                self.close_qt_window(app, w)
 
     @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
     def test_switch_and_reconnect_animate_only_the_fixed_ellipsis_pixels(self):

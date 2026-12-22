@@ -370,6 +370,7 @@ class DialogActions:
                 demo_sub.addAction(act)
             menu.addSeparator()
 
+        menu.addAction('切换或跟随对话…').triggered.connect(self.choose)
         act_retry = menu.addAction('重新读取当前对话数据')
         act_retry.triggered.connect(self.retry_read)
         menu.addAction('模型指纹与档位 · Dubias').triggered.connect(lambda: self.show_model_watch())
@@ -389,7 +390,7 @@ class DialogActions:
             vg.addAction(act)
             view_sub.addAction(act)
 
-        menu.addAction(f'版本与更新 · v{release.VERSION}', self.show_settings)
+        menu.addAction(f'检查更新 · v{release.VERSION}').triggered.connect(self.show_updates)
         menu.addAction('关于本插件').triggered.connect(self._open_homepage)
         skin_sub = menu.addMenu('外观主题')
         sg = QActionGroup(skin_sub)
@@ -409,19 +410,11 @@ class DialogActions:
             size_sub.addAction(act)
 
         menu.addSeparator()
-        act_pin = QAction('锁定位置', menu, checkable=True, checked=self.pin)
-        act_pin.triggered.connect(self.toggle_pin)
-        menu.addAction(act_pin)
+        menu.addAction('解锁位置' if self.pin else '锁定位置').triggered.connect(self.toggle_pin)
         act_dock = menu.addAction('恢复独立浮窗右下角位置')
         act_dock.triggered.connect(self.redock)
 
-        chat_sub = menu.addMenu('对话与额度')
-        chat_sub.addAction('自动跟随当前对话').triggered.connect(self.enable_follow)
-        chat_sub.addAction('手动选择对话…').triggered.connect(self.choose)
-        chat_sub.addAction('刷新额度快照').triggered.connect(lambda: self.request_quota_refresh())
-        chat_sub.addSeparator()
-        info = chat_sub.addAction('速度按整轮耗时计算，含工具与等待')
-        info.setEnabled(False)
+        menu.addAction('刷新额度快照').triggered.connect(lambda: self.request_quota_refresh())
 
         menu.addSeparator()
         menu.addAction('暂停此对话浮窗').triggered.connect(lambda: self.close(manual=True))

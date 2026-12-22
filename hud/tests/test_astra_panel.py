@@ -410,12 +410,24 @@ class PanelTests(unittest.TestCase):
             win._check_install_probe(dict(turn='t', probe_effort='high'), False)
             self.assertFalse(win.auto_probe.queue)
 
-    def test_version_opens_settings(self):
-        self.click_region('version')
-        dialog = self.win.settings_dialog
-        self.assertTrue(dialog.isVisible())
-        self.assertEqual(dialog.theme.currentData(), self.win.skin)
-        self.assertFalse(dialog.timer.isActive())
+    def test_version_opens_settings_and_checks_again_after_minimize(self):
+        with patch('updates.check', return_value=None) as check:
+            for index in range(3):
+                self.click_region('version')
+                dialog = self.win.settings_dialog
+                QTest.qWait(60)
+                self.assertTrue(dialog.isVisible())
+                self.assertFalse(dialog.isMinimized())
+                self.assertTrue(dialog.screen().availableGeometry().contains(dialog.frameGeometry().center()))
+                self.assertEqual(dialog.theme.currentData(), self.win.skin)
+                self.assertFalse(dialog.timer.isActive())
+                self.assertEqual(check.call_count, index+1)
+                self.assertIn('已是最新', dialog.status.text())
+                if index == 0:
+                    dialog.showMinimized()
+                elif index == 1:
+                    dialog.hide()
+                    dialog.move(-20000, -20000)
 
     def test_manual_probe_belongs_to_starting_conversation_in_both_tables(self):
         import time

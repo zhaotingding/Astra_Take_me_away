@@ -146,26 +146,13 @@ class HUDPainting:
                 p.fillRect(QRectF(cx - 3.2, cy - 2.4, 6.4, 4.8), color)
             else:
                 p.drawLine(QPointF(cx - 2.6, cy + 1.2), QPointF(cx + 2.6, cy + 1.2))
-        elif kind == 'pin':
-            # Padlock: closed when locked (active), open when unlocked
-            body = QRectF(cx - 4.4, cy - 0.6, 8.8, 6.0)
-            p.drawRoundedRect(body, 1.6, 1.6)
-            shackle = QPainterPath()
-            if active:
-                shackle.moveTo(cx - 2.7, cy - 0.6)
-                shackle.lineTo(cx - 2.7, cy - 3.0)
-                shackle.arcTo(QRectF(cx - 2.7, cy - 5.6, 5.4, 5.2), 180, -180)
-                shackle.lineTo(cx + 2.7, cy - 0.6)
-            else:
-                shackle.moveTo(cx - 2.7, cy - 0.6)
-                shackle.lineTo(cx - 2.7, cy - 3.2)
-                shackle.arcTo(QRectF(cx - 2.7, cy - 5.8, 5.4, 5.2), 180, -145)
-            p.drawPath(shackle)
-        elif kind == 'chat':
-            # Clean conversation lines icon
-            p.drawLine(QPointF(cx - 4.8, cy - 3.2), QPointF(cx + 4.8, cy - 3.2))
-            p.drawLine(QPointF(cx - 4.8, cy), QPointF(cx + 3.2, cy))
-            p.drawLine(QPointF(cx - 4.8, cy + 3.2), QPointF(cx + 1.6, cy + 3.2))
+        elif kind == 'settings':
+            p.translate(cx, cy)
+            p.drawEllipse(QPointF(0, 0), 4.7, 4.7)
+            p.drawEllipse(QPointF(0, 0), 1.6, 1.6)
+            for _ in range(8):
+                p.drawLine(QPointF(0, -4.8), QPointF(0, -6.2))
+                p.rotate(45)
         elif kind == 'collapse':
             p.drawLine(QPointF(cx - 4, cy - 2), QPointF(cx, cy + 2))
             p.drawLine(QPointF(cx, cy + 2), QPointF(cx + 4, cy - 2))
@@ -199,18 +186,15 @@ class HUDPainting:
         p.setBrush(Qt.NoBrush)
         p.drawPath(path)
 
-    def _draw_toolbar(self, p: QPainter, w: float, y: float, theme: dict, show_all=True):
+    def _draw_toolbar(self, p: QPainter, w: float, y: float, theme: dict):
         pinned_open = self.view_mode == 'expanded'
         items = [
             ('theme', f'切换主题（当前：{SKINS.get(self.skin, self.skin)}）', False),
-            ('view', '取消固定，回到自动胶囊' if pinned_open else '固定完整面板常驻', pinned_open),
-            ('pin', '位置已锁定（点击解锁拖拽）' if self.pin else '位置已解锁（拖动空白处移动）', self.pin),
-            ('chat', '切换或跟随对话', not self.follow),
+            ('view', '取消固定并收起' if pinned_open else '固定完整面板常驻', pinned_open),
+            ('settings', '设置（也可右键打开）', False),
             ('collapse', '收起详情面板', False) if self.view_mode in ('auto', 'floating')
             else ('close', '暂停显示浮窗', False),
         ]
-        if not show_all:
-            items = items[-2:]
         btn_size = 22.0
         gap = 3.0
         right = w - 12.0
@@ -225,13 +209,13 @@ class HUDPainting:
                 p.setPen(Qt.NoPen)
                 p.setBrush(bg)
                 p.drawRoundedRect(rect, 6.0, 6.0)
-            elif is_active and action in ('view', 'chat'):
+            elif is_active:
                 p.setPen(Qt.NoPen)
                 p.setBrush(_qcolor(theme['accent'], 34))
                 p.drawRoundedRect(rect, 6.0, 6.0)
             if hovered and action == 'close':
                 icon_col = QColor(theme['danger'])
-            elif is_active and action in ('view', 'chat'):
+            elif is_active:
                 icon_col = QColor(theme['accent'])
             elif hovered:
                 icon_col = QColor(theme['fg'])
@@ -241,7 +225,7 @@ class HUDPainting:
         return start_x
 
     def _draw_resize_grips(self, p: QPainter, w: float, h: float, theme: dict):
-        if self.composer_strip:
+        if self.pin:
             return
         size = 15.0
         inset = 7.0
@@ -295,19 +279,55 @@ class HUDPainting:
         elided = QFontMetricsF(p.font()).elidedText(fb['message'], Qt.ElideRight, msg_rect.width())
         p.drawText(msg_rect, Qt.AlignVCenter | Qt.AlignLeft, elided)
 
+    def _small_probe_badge(self):
+        probe = self._latest_probe()
+        if not probe or probe.signal == 'idle':
+            return None
+        strong = probe.confidence_grade == '相当可信'
+        if probe.signal == 'match':
+            return '一致', '#067341' if strong else '#99edb7', strong
+        if probe.signal == 'mismatch':
+            return '不一致', '#db1427' if strong else '#ffa6af', strong
+        return '存疑', '#ffdb53', False
+
+    def _paint_small_probe(self, p, badge, right, cy):
+        text, color, dark = badge
+        p.save()
+        p.setFont(self._font(11, bold=True))
+        width = math.ceil(QFontMetricsF(p.font()).horizontalAdvance(text)) + 9
+        rect = QRectF(right-width, cy-8.5, width, 17)
+        self._draw_rounded_box(p, rect, 5, QColor(color))
+        p.setPen(QColor('#ffffff' if dark else '#15191e'))
+        p.drawText(rect, Qt.AlignCenter, text)
+        p.restore()
+        return rect.left()-5
+
     def _paint_composer_strip(self, p, w, h, snap):
         strip = self.composer_strip
         speed, total, waiting = snap['composer']
         if strip.logical_width != strip.wide:
             total = ''
-        font = QFont('Segoe UI')
-        font.setPixelSize(13)
-        p.setFont(font)
-        metrics = QFontMetricsF(font)
-        speed_x, total_x = strip.text_positions(metrics.horizontalAdvance(speed), metrics.horizontalAdvance(total))
         primary, secondary = composer_inks(self.composer_background)
-        # The almost transparent fill makes the entire text row clickable.
         p.fillRect(QRectF(0, 0, w, h), _qcolor(self.composer_background, 1))
+        badge = self._small_probe_badge()
+        right = strip.dots_x
+        if badge:
+            right = self._paint_small_probe(p, badge, strip.dots_x if waiting else w-2, h/2)
+        # 宽栏保留累计值；窄栏优先保留速率和完整判定，不越过输入栏原有按钮。
+        font = QFont('Segoe UI')
+        for size in (13, 12, 11, 10):
+            font.setPixelSize(size)
+            metrics = QFontMetricsF(font)
+            if metrics.horizontalAdvance(speed) + (metrics.horizontalAdvance(total)+5 if total else 0) <= right-1:
+                break
+        else:
+            total = ''
+            speed = speed.replace(' tok/s', ' t/s')
+            if metrics.horizontalAdvance(speed) > right-1:
+                speed = speed.removesuffix(' t/s')
+        p.setFont(font)
+        total_x = right - metrics.horizontalAdvance(total)
+        speed_x = max(1, total_x - (5 if total else 0) - metrics.horizontalAdvance(speed))
         baseline = h/2 + metrics.capHeight()/2
         p.setPen(QColor(primary))
         p.drawText(QPointF(speed_x, baseline), speed)
@@ -352,7 +372,8 @@ class HUDPainting:
         p.setFont(self._font(10, mono=True))
         p.setPen(QColor(theme['muted']))
         p.drawText(QRectF(sx, 1.5, 36, h), Qt.AlignVCenter | Qt.AlignLeft, 'tok/s')
-        sep_x = max(130.0, sx + 38.0)
+        badge = self._small_probe_badge()
+        sep_x = max(104.0 if badge else 130.0, sx + 38.0)
 
         # Hairline vertical separator
         p.setPen(QPen(_qcolor(theme['border'], max(34, theme['border_alpha'])), 1.0))
@@ -362,11 +383,14 @@ class HUDPainting:
         sec = snap['pill_secondary']
         sec_color = (quota_color(sec['pace_gap'], theme['dark']) if 'pace_gap' in sec
                      else self._tone_color(theme, sec['tone']))
-        chip_rect = QRectF(sep_x + 8.0, 8.0, w - sep_x - 35.0, h - 16.0)
+        chip_right = w - 27
+        if badge:
+            chip_right = self._paint_small_probe(p, badge, chip_right, cy)
+        chip_rect = QRectF(sep_x + 8.0, 8.0, chip_right - sep_x - 8, h - 16.0)
         if sec.get('action'):
             self._hit_regions.append((chip_rect, sec['action'], '点击处理异常'))
             self._draw_rounded_box(p, chip_rect, 7.0, _qcolor(sec_color, 36), _qcolor(sec_color, 110), 1.0)
-        p.setFont(self._font(11, medium=sec['tone'] in ('live', 'warn', 'danger'), mono=False))
+        p.setFont(self._fit_font(sec['text'], chip_rect.width()-4, 11, medium=sec['tone'] in ('live','warn','danger')))
         p.setPen(QColor(sec_color if sec['tone'] != 'muted' else theme['muted']))
         elided = QFontMetricsF(p.font()).elidedText(sec['text'], Qt.ElideRight, chip_rect.width() - 4.0)
         p.drawText(chip_rect, Qt.AlignCenter, elided)
@@ -380,9 +404,9 @@ class HUDPainting:
         p.drawLine(QPointF(cx, cy2 - 1.8), QPointF(cx + 3.2, cy2 + 1.5))
 
     def _paint_brand(self, p, rect, theme):
-        self._hit_regions.append((rect, 'chat-title', '单击切换对话，解锁后可拖动'))
+        self._hit_regions.append((rect, 'drag-title', '位置已锁定，右键可解锁' if self.pin else '拖动移动面板'))
         p.setFont(self._fit_font(HUD_NAME, rect.width(), 13, bold=True))
-        p.setPen(QColor(theme['accent'] if self._hover_target == 'chat-title' else theme['fg']))
+        p.setPen(QColor(theme['fg']))
         p.drawText(rect, Qt.AlignVCenter | Qt.AlignLeft, HUD_NAME)
 
     # --- State 2: Compact Card ---
@@ -391,7 +415,7 @@ class HUDPainting:
         # Header
         dot_color = self._tone_color(theme, snap['header']['status_tone'])
         self._draw_status_dot(p, 18.0, 22.0, dot_color, snap['header']['pulse'])
-        tb_left = self._draw_toolbar(p, w, 11.0, theme, show_all=True)
+        tb_left = self._draw_toolbar(p, w, 11.0, theme)
 
         self._paint_brand(p, QRectF(29, 11, tb_left-35, 22), theme)
 
@@ -767,8 +791,8 @@ class HUDPainting:
         toolbar = layout.toolbar
         dot_color = self._tone_color(theme, snap['header']['status_tone'])
         self._draw_status_dot(p, pad + 4.0, toolbar.top + toolbar.height/2, dot_color, snap['header']['pulse'])
-        self._draw_toolbar(p, w, toolbar.top, theme, show_all=True)
-        version_box = QRectF(w-191, toolbar.top, 52, toolbar.height)
+        toolbar_left = self._draw_toolbar(p, w, toolbar.top, theme)
+        version_box = QRectF(toolbar_left-66, toolbar.top, 58, toolbar.height)
         self._paint_brand(p, QRectF(30, toolbar.top, version_box.left()-35, toolbar.height), theme)
         ink = theme['accent']
         self._draw_rounded_box(p, version_box, 6, _qcolor(ink, 40 if self._hover_target == 'version' else 22),
@@ -780,7 +804,7 @@ class HUDPainting:
             p.setPen(Qt.NoPen)
             p.setBrush(QColor('#269aff'))
             p.drawEllipse(version_box.topRight(), 4, 4)
-        tip = f"可更新至 v{self.update_available['version']}" if self.update_available else '基础设置与检查更新'
+        tip = f"可更新至 v{self.update_available['version']}" if self.update_available else '检查更新'
         self._hit_regions.append((version_box, 'version', tip))
 
     def _paint_fingerprint(self, p, w, snap, theme, layout, pad):

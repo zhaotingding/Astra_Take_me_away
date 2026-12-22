@@ -14,7 +14,7 @@ class SkinTests(unittest.TestCase):
     def test_preferences_survive_restart_and_ignore_untrusted_fields(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / 'ui-settings.json'
-            write_preferences(p, 'forest', True, False, view_mode='compact', hover_opens_panel=True)
+            write_preferences(p, 'forest', True, False, pin=True, view_mode='compact', hover_opens_panel=True)
             self.assertEqual(
                 read_preferences(p),
                 dict(skin='forest', minimal=True, compact=False, pin=True, position=None, scale=1.0, view_mode='compact', hover_opens_panel=True),
@@ -22,7 +22,7 @@ class SkinTests(unittest.TestCase):
             p.write_text(json.dumps(dict(skin='execute', minimal='false', compact=1, view_mode='bogus', token='ignored')))
             self.assertEqual(
                 read_preferences(p),
-                dict(skin=DEFAULT_SKIN, minimal=False, compact=False, pin=True, position=None, scale=1.0, view_mode='expanded', hover_opens_panel=False),
+                dict(skin=DEFAULT_SKIN, minimal=False, compact=False, pin=False, position=None, scale=1.0, view_mode='expanded', hover_opens_panel=False),
             )
 
     def test_first_launch_and_saved_choices(self):
@@ -30,7 +30,7 @@ class SkinTests(unittest.TestCase):
             path = Path(folder)/'ui-settings.json'
             prefs = read_preferences(path)
             self.assertEqual((prefs['view_mode'], prefs['skin']), ('expanded','system'))
-            self.assertFalse(prefs['minimal'] or prefs['compact'])
+            self.assertFalse(prefs['minimal'] or prefs['compact'] or prefs['pin'])
             for mode in ('auto','compact','expanded','floating'):
                 write_preferences(path, 'transparent', mode in ('auto','floating'), mode=='compact', view_mode=mode)
                 saved = read_preferences(path)
@@ -79,7 +79,7 @@ class SkinTests(unittest.TestCase):
             self.assertFalse(prefs['pin'])
             self.assertEqual(prefs['position'], [-700, 180])
             p.write_text(json.dumps(dict(pin='false', position=[True, 1e99])))
-            self.assertTrue(read_preferences(p)['pin'])
+            self.assertFalse(read_preferences(p)['pin'])
             self.assertIsNone(read_preferences(p)['position'])
 
     def test_broken_preferences_fall_back_without_preventing_startup(self):

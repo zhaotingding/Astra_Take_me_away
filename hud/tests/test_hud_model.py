@@ -324,7 +324,7 @@ class QtHUDSmokeTests(unittest.TestCase):
                             self.assertGreaterEqual(w.logical_height-last.bottom(), 12)
                             title = snap['header']['full_title']
                             self.assertNotIn('…', title)
-                            brand = regions['chat-title']
+                            brand = regions['drag-title']
                             self.assertGreaterEqual(brand.width(), QFontMetricsF(w._font(11, bold=True)).horizontalAdvance('Astra-Take-me-away'))
                             self.assertLess(brand.right(), regions['version'].left())
                             self.assertEqual(brand.top(), regions['version'].top())

@@ -292,8 +292,7 @@ class HUDInteractionTests(unittest.TestCase):
                                          event(now-10,week)+'{bad}\n', encoding='utf8')
         def refresh_from_menu():
             menu = self.app.activePopupWidget()
-            sub = next(a.menu() for a in menu.actions() if a.text() == '对话与额度')
-            next(a for a in sub.actions() if a.text() == '刷新额度快照').trigger()
+            next(a for a in menu.actions() if a.text() == '刷新额度快照').trigger()
             menu.close()
 
         QTimer.singleShot(0, refresh_from_menu)
@@ -551,7 +550,7 @@ class HUDInteractionTests(unittest.TestCase):
                     patch.object(w, '_show_toast') as toast:
                 QTimer.singleShot(0, choose_about)
                 w._show_context_menu(w.geometry().center())
-                version = next(i for i, label in enumerate(actions) if label.startswith('版本与更新'))
+                version = next(i for i, label in enumerate(actions) if label.startswith('检查更新'))
                 self.assertEqual(actions[version+1], '关于本插件')
                 browser.assert_called_once_with(QUrl('https://github.com/zhaotingding/Astra_Take_me_away'))
                 if opens:
@@ -741,7 +740,7 @@ class HUDInteractionTests(unittest.TestCase):
     def test_dragging_title_previews_drop_and_survives_release_polling_and_restart(self):
         w = self.w
         self.expand()
-        press = self.hit('chat-title')
+        press = self.hit('drag-title')
         with patch.object(w, 'choose') as choose:
             self.mouse(QEvent.MouseButtonPress, press)
             self.mouse(QEvent.MouseMove, press+QPoint(2, 1))
@@ -782,13 +781,13 @@ class HUDInteractionTests(unittest.TestCase):
         self.mouse(QEvent.MouseButtonRelease, pos+QPoint(1, 0))
         self.assertNotEqual(w.skin, old)
         with patch.object(w, 'choose') as choose:
-            pos = self.hit('chat-title')
+            pos = self.hit('drag-title')
             self.mouse(QEvent.MouseButtonPress, pos)
             choose.assert_not_called()
             self.mouse(QEvent.MouseButtonRelease, pos)
-            choose.assert_called_once()
+            choose.assert_not_called()
             w._trigger_action('choose')
-            self.assertEqual(choose.call_count, 2)
+            choose.assert_called_once()
 
     def test_drag_during_expansion_and_locked_drag(self):
         self.use_pill()
@@ -866,6 +865,80 @@ class HUDInteractionTests(unittest.TestCase):
             self.app.processEvents()
             follow.assert_called_once()
             self.assertIsNone(w.selector)
+
+    def test_gear_and_right_click_share_picker_lock_and_update_actions(self):
+        w = self.w
+        menus = []
+        def run_menu(label, gear=False):
+            def select():
+                menu = self.app.activePopupWidget()
+                menus.append([a.text() for a in menu.actions()])
+                action = next((a for a in menu.actions() if a.text().startswith(label)), None)
+                if action:
+                    QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
+                menu.close()
+            QTimer.singleShot(0, select)
+            if gear:
+                pos = self.hit('settings')
+                self.mouse(QEvent.MouseButtonPress, pos)
+                self.mouse(QEvent.MouseButtonRelease, pos)
+            else:
+                QTest.mouseClick(w, Qt.RightButton, pos=QPoint(40, 20))
+            self.assertTrue(any(text.startswith(label) for text in menus[-1]))
+        self.assertFalse({'chat', 'pin'} & {k for _, k, _ in w._hit_regions})
+        with patch.object(w, 'choose') as choose:
+            run_menu('切换或跟随对话', gear=True)
+            choose.assert_called_once()
+        run_menu('锁定位置')
+        self.assertEqual(menus[0], menus[1])
+        self.assertTrue(w.pin)
+        run_menu('解锁位置', gear=True)
+        self.assertFalse(read_preferences(w.preferences_path)['pin'])
+        with patch('updates.check', side_effect=OSError('offline')) as check:
+            run_menu('检查更新')
+            QTest.qWait(80)
+            check.assert_called_once()
+            self.assertIn('检查失败', w.settings_dialog.status.text())
+            self.assertTrue(w.settings_dialog.refresh.isEnabled())
+
+    def test_unpin_does_not_reopen_under_stationary_pointer(self):
+        w = self.w
+        w.set_hover_opens_panel(True)
+        w._set_hover(True, force=True)
+        w.toggle_pin_view()
+        self.finish_animation()
+        w._set_hover(True, force=True)
+        w._commit_hover_expand()
+        self.assertFalse(w.panel_open)
+        self.assertEqual(w._display_state, 'pill')
+        w._set_hover(False, force=True)
+        w._set_hover(True, force=True)
+        w._commit_hover_expand()
+        self.assertEqual(w._display_state, 'expanded')
+
+    def test_drag_or_resize_open_composer_panel_detaches_and_survives_poll(self):
+        w = self.w
+        w.host['composer_slot'] = (-3280, w.host['y']+880, -2810, w.host['y']+908)
+        for action in ('drag-title', 'resize-se'):
+            w.set_view_mode('auto')
+            self.assertIsNotNone(w.composer_strip)
+            w._trigger_action('expand-pill')
+            self.finish_animation()
+            before = w.geometry()
+            start = self.hit(action)
+            end = start + (QPoint(-100, -75) if action=='drag-title' else QPoint(45, 60))
+            self.mouse(QEvent.MouseButtonPress, start)
+            self.mouse(QEvent.MouseMove, end)
+            self.mouse(QEvent.MouseButtonRelease, end)
+            self.assertIsNone(w.composer_strip)
+            self.assertEqual(w._display_state, 'expanded')
+            self.assertEqual(read_preferences(w.preferences_path)['view_mode'], 'floating')
+            if action == 'drag-title':
+                self.assertEqual(w.pos(), before.topLeft()+end-start)
+            else:
+                self.assertGreater(w.geometry().width(), before.width())
+            w.refresh_composer_strip()
+            self.assert_stable(w.geometry())
 
     def test_settings_menu_enables_and_persists_hover(self):
         self.use_pill()

@@ -209,7 +209,7 @@ def read_preferences(path):
         skin=DEFAULT_SKIN,
         minimal=False,
         compact=False,
-        pin=True,
+        pin=False,
         position=None,
         scale=1.0,
         view_mode=DEFAULT_VIEW_MODE,
@@ -243,7 +243,7 @@ def read_preferences(path):
     return result
 
 
-def write_preferences(path, skin, minimal, compact, pin=True, position=None, scale=1.0, view_mode=None, position_size=None, hover_opens_panel=False):
+def write_preferences(path, skin, minimal, compact, pin=False, position=None, scale=1.0, view_mode=None, position_size=None, hover_opens_panel=False):
     if skin not in SKINS:
         raise ValueError('Unknown skin')
     if view_mode not in VIEW_MODE_KEYS:

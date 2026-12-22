@@ -5,7 +5,7 @@ from threading import Thread
 from urllib.error import HTTPError
 
 from PySide6.QtCore import Qt, Signal, QTimer
-from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QLabel,
                                QProgressBar, QPushButton, QVBoxLayout)
 import release
 from skins import SKINS
@@ -94,7 +94,16 @@ class Settings(QDialog):
 
     def present(self):
         self.apply_theme()
-        self.show()
+        # 重新打开时恢复最小化的窗口，并跟随浮窗所在屏幕。
+        self.showNormal()
+        self.adjustSize()
+        anchor = self.hud.frameGeometry().center()
+        screen = QApplication.screenAt(anchor) or QApplication.primaryScreen()
+        area = screen.availableGeometry()
+        frame = self.frameGeometry()
+        frame.moveCenter(anchor if area.contains(anchor) else area.center())
+        self.move(max(area.left(), min(frame.left(), area.right()-frame.width()+1)),
+                  max(area.top(), min(frame.top(), area.bottom()-frame.height()+1)))
         self.raise_()
         self.activateWindow()
 
