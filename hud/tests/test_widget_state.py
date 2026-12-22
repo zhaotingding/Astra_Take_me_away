@@ -126,7 +126,8 @@ class WidgetStateTests(unittest.TestCase):
         self.assertTrue(w.loading)  # Details still require a confirmed route.
         snap['turn']['speed_value'] = '--'
         snap['lowest_quota'] = None
-        self.assertEqual(w.composer_readout(snap), ('41.2 tok/s', '正常用', True))
+        self.assertEqual(w.composer_readout(snap), ('41.2 tok/s', '', True))
+        snap['lowest_quota'] = {'pace_label':'正常用'}
         w.accept_ipc(dict(connected=True, ids=[A]))
         self.assertEqual(w.composer_readout(snap), ('41.2 tok/s', '正常用', True))
         w.tail = SimpleNamespace(prompt='')
@@ -136,7 +137,7 @@ class WidgetStateTests(unittest.TestCase):
         self.assertEqual(w.composer_readout(snap), ('45.0 tok/s', '慢点用', False))
         w.accept_ipc(dict(connected=False, ids=[]))
         w.accept_ipc(dict(connected=True, ids=[B]))
-        self.assertEqual(w.composer_readout(snap), ('读取中', '', True))
+        self.assertEqual(w.composer_readout(snap), ('读取中', '慢点用', True))
 
     def test_inline_drops_cached_values_on_a_different_header_during_reconnect(self):
         w = self.widget()

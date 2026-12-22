@@ -419,8 +419,12 @@ class ModelPanel(QDialog):
         latest = self.host._latest_probe()
         blocked = (latest and latest.preflight_failed and latest.source.provider == watch.get('provider', '')
                    and not self.task and not self.host.auto_probe.running)
-        self.route_hint.setText('上次未发请求 · ' + latest.detail.splitlines()[-1] if blocked and latest.detail else '')
-        self.route_hint.setVisible(bool(self.route_hint.text()))
+        hint = '上次未发请求 · ' + latest.detail.splitlines()[-1] if blocked and latest.detail else ''
+        if not effort and not self.task and not hint:
+            if str(self.host.error).endswith('FileNotFoundError') or self.host.route_status == '等待当前对话的本地记录':
+                hint = '未找到这条对话的本地日志。日志仅保存在远端时，无法读取档位或发起独立抽检。'
+        self.route_hint.setText(hint)
+        self.route_hint.setVisible(bool(hint))
         if self.host.auto_probe.running:
             self.run_btn.setEnabled(False)
             self.run_btn.setText('自动抽检中 · 本批结束后可手动抽测')
@@ -686,11 +690,14 @@ class ModelPanel(QDialog):
         names = {s['id']: s.get('name') for s in self.host.sessions} if items else {}
         summary = f'{len(items)} 条' if items else '暂无抽检记录'
         if latest:
-            summary += ' · 首行对应浮窗'
+            summary += ' · 本对话历史抽检' if self.host.loading or self.host.error else ' · 首行对应浮窗'
         elif not self.host.loading and any(p.legacy and p.source.thread == self.host.thread for p in auto.history):
             summary += ' · 旧版记录仅供查看'
         elif items:
-            summary += ' · 本对话暂无抽检' if not self.host.loading else ' · 读取对话中'
+            if self.host.loading and self.host.follow and (not self.host.thread or self.host.thread != self.host.confirmed_thread):
+                summary += ' · 待确认对话'
+            else:
+                summary += ' · 本对话暂无抽检'
         if auto.queue:
             summary += f' · {len(auto.queue)} 排队'
         for status in (self.auto_status, self.probe_status):

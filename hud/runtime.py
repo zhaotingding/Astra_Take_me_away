@@ -940,21 +940,22 @@ class RuntimeEngine:
         verified = self.thread is not None and self.thread == self.load_target and (
             not self.follow or self.confirmed_thread == self.thread)
         reconnecting = self.thread is not None and self.thread == self.reconnecting_thread
+        quota = snap.get('lowest_quota')
+        pace = quota['pace_label'] if quota else ''
         if self.loading or reconnecting:
             last = self.last_composer_reading
             if last and last[0] == self.thread and (verified or reconnecting):
-                return (*last[1], True)
+                return last[1], pace, True
             if last:
                 self.last_composer_reading = None
                 self.composer_dots_started = None
-            return '读取中', '', True
+            return '读取中', pace, True
 
         speed = snap['turn']['speed_value']
-        quota = snap.get('lowest_quota')
-        labels = (speed + ' tok/s', quota['pace_label'] if quota else '')
-        if verified and (speed != '--' or labels[1]):
-            self.last_composer_reading = (self.thread, labels)
-        return (*labels, False)
+        label = speed + ' tok/s'
+        if verified and (speed != '--' or pace):
+            self.last_composer_reading = (self.thread, label)
+        return label, pace, False
 
     def update_composer_dots(self, waiting):
         dots = ''
@@ -1083,7 +1084,8 @@ class RuntimeEngine:
         if self.account_boundary.poll(time.time()):
             self.reset_account()
         self.refresh_official()
-        if (self.app_active and any(row.get('pending') for row in self.windows)
+        # 直接启动在无本地日志的会话时，也能从同一登录的其他会话找回有效快照。
+        if (self.app_active and (not self.windows or any(row.get('pending') for row in self.windows))
                 and time.monotonic() >= self.next_quota_scan):
             self.request_quota_refresh(manual=False)
         self.sync_performance()

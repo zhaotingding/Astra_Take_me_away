@@ -368,7 +368,7 @@ def classify_feedback(error, notice, loading, loading_since, route_status, tail,
     now = time.monotonic() if now is None else now
     if error:
         if str(error).endswith('FileNotFoundError'):
-            msg = '暂未找到对话日志，正在重试'
+            msg = '本机未找到该对话日志，正在重试'
         elif str(error).endswith('PermissionError'):
             msg = '暂时无法打开日志，正在重试'
         else:
@@ -515,7 +515,8 @@ def build_hud_snapshot(
 
     # Account quotas with reset countdown & alert colors
     quota_items = []
-    if not loading and windows:
+    # 额度已由登录边界和重置时间校验，当前对话的日志加载状态与它无关。
+    if windows:
         for row in list(windows)[:2]:
             minutes = row.get('window_minutes')
             rem = row.get('remaining_percent')
@@ -639,7 +640,7 @@ def build_hud_snapshot(
         quotas=quota_items,
         lowest_quota=lowest_quota,
         quota_caption=quota_caption,
-        quota_empty_text='等待读取额度' if loading else '暂无有效额度快照',
+        quota_empty_text='暂无有效额度快照',
         feedback=feedback,
         pill_secondary=pill_secondary,
     )

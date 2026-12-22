@@ -498,7 +498,7 @@ class Widget(RuntimeEngine):
         status = self.speed_status(feedback)
         speed = self.speed_readout()
         completed = '—' if self.loading else f"{snap['turn']['completed_turns']} 轮"
-        windows = self.windows[:2] if full and not self.loading else []
+        windows = snap['quotas'] if full else []
         usage = None
         if full:
             totals = self.tail.totals if self.tail and not self.loading else {}

@@ -308,6 +308,34 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertEqual(w.windows[0]['resets_at'], now+17200)
         self.assertIn('已更新', w._toast_text)
 
+    def test_missing_session_log_can_load_local_account_quota_without_chat_values(self):
+        from accounts import AccountBoundary
+        w = self.w
+        w.meter.home.mkdir(exist_ok=True)
+        (w.meter.home/'auth.json').touch()
+        w.account_boundary = AccountBoundary(w.meter.home)
+        w.loading = True
+        w.error = '日志读取失败 · FileNotFoundError'
+        w.rate, w.total = 77, 2000
+        now = time.time()
+        snapshot = dict(plan_type='plus',
+                        primary=dict(window_minutes=300, used_percent=65, resets_at=now+10000),
+                        secondary=dict(window_minutes=10080, used_percent=54, resets_at=now+420000))
+        with patch('runtime.threading.Thread') as worker:
+            w.tick_update()
+            worker.assert_called_once()
+            w._on_quota_scan(0, False, [(snapshot, now)])
+            w.tick_update()
+            worker.assert_called_once()
+        w.grab()
+        snap = w.hud_snapshot()
+        self.assertEqual([q['remaining_percent'] for q in snap['quotas']], [35,46])
+        self.assertEqual(snap['session']['total_text'], '—')
+        self.assertIsNone(snap['context_window'])
+        self.assertIn('quota-1', [key for _,key,_ in w._hit_regions])
+        self.assertEqual(snap['composer'], ('读取中', '慢点用', True))
+        self.assertIn('本机未找到',snap['feedback']['message'])
+
     def test_pending_quota_scan_throttled_and_dropped_after_login_change(self):
         from accounts import AccountBoundary
         w = self.w

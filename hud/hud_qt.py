@@ -1036,7 +1036,13 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         return value
 
     def _latest_probe(self):
-        return None if self.loading or self.error else self.auto_probe.latest(self.thread)
+        # 已确认会话可回看独立抽检。若仍在切换或有同名歧义，不能沿用上一条对话的灯。
+        if self.loading or self.error:
+            if not self.thread or self.thread != self.load_target:
+                return None
+            if self.follow and self.thread != self.confirmed_thread:
+                return None
+        return self.auto_probe.latest(self.thread)
 
     def _probe_signal(self):
         probe = self._latest_probe()

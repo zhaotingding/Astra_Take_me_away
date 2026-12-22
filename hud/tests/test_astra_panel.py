@@ -665,6 +665,35 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(panel.auto_table.topLevelItem(0).text(5), '3/3')
         self.assertEqual(panel.auto_table.topLevelItem(1).text(5), '旧版 1 组')
 
+    def test_missing_log_preserves_only_confirmed_history_and_never_enables_sampling(self):
+        import time
+        from auto_probe import Probe, Turn
+        w = self.win
+        p = Probe(Turn('local','t',1,True,'low'), '安装抽检', attempts=1, finished_at=time.time())
+        p.ranked(dict(used=3, ranked=[(TARGET,.998),('other',.002)]))
+        w.auto_probe.history.append(p)
+        self.click_region('model-probe')
+        panel = w._watch_dialog
+        w.load_target = w.confirmed_thread = 'local'
+        w.loading = True
+        w.error = '日志读取失败 · FileNotFoundError'
+        panel.refresh()
+        self.assertIs(w._latest_probe(), p)
+        self.assertIn('历史抽检', panel.probe_status.text())
+        self.assertIn('本地日志', panel.route_hint.text())
+        self.assertFalse(panel.run_btn.isEnabled())
+        w.confirmed_thread = None
+        panel.refresh()
+        self.assertIsNone(w._latest_probe())
+        self.assertIsNone(panel.sample_source)
+        self.assertIn('待确认对话', panel.probe_status.text())
+        self.assertEqual(panel.probe_records.topLevelItemCount(), 1)
+        w.thread = w.load_target = w.confirmed_thread = 'another'
+        panel.refresh()
+        self.assertIsNone(w._latest_probe())
+        self.assertIn('本对话暂无抽检', panel.probe_status.text())
+        self.assertFalse(panel.probe_records.topLevelItem(0).font(0).bold())
+
     def test_both_tables_pin_hud_completion_across_threads_and_pending_jobs(self):
         import time
         from auto_probe import Probe, Turn, probe_time

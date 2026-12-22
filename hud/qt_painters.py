@@ -874,6 +874,8 @@ class HUDPainting:
             info = f'正在采集 {PROBE_COUNT} 组'
         elif self.install_reason:
             info = self.install_reason + '待就绪'
+        elif latest and (self.loading or self.error):
+            info = '历史抽检 ' + probe_time(latest.finished_at)
         elif latest and latest.reason in INSTALL_REASONS.values():
             info = latest.reason + ' ' + probe_time(latest.finished_at)
         caption_rect = QRectF(left+56, bar.top()+23, available-56, 19)
