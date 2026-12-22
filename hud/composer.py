@@ -2,13 +2,27 @@
 from dataclasses import dataclass
 import math
 
-from transparent import luminance, mix
+from hud_model import quota_color
+from transparent import contrast, luminance, mix
 
 
 def composer_inks(background):
     """Primary and secondary text colors on the host toolbar."""
     text = '#fcfcfc' if luminance(background) < .20 else '#0d0d0d'
     return text, mix(text, background, .495)
+
+
+def pace_ink(background, quota):
+    # 输入栏跟随宿主底色，深绿和大红在中灰底上需适当提亮。
+    primary, secondary = composer_inks(background)
+    if not quota or quota['pace_gap'] is None:
+        return secondary
+    color = quota_color(quota['pace_gap'], primary == '#fcfcfc')
+    for amount in (0, .25, .5, .75):
+        ink = mix(primary, color, amount)
+        if contrast(ink, background) >= 3.5:
+            return ink
+    return primary
 
 
 def free_composer_slot(controls):
@@ -96,9 +110,9 @@ class ComposerStrip:
     def size(self):
         return round(self.logical_width * self.scale), round(self.height * self.scale)
 
-    def text_positions(self, speed_width, total_width):
-        label_gap = 5 if total_width else 0
-        text_width = speed_width + label_gap + total_width
+    def text_positions(self, speed_width, pace_width):
+        label_gap = 8 if pace_width else 0
+        text_width = speed_width + label_gap + pace_width
         speed_x = max(1, self.dots_x - text_width)
         return speed_x, speed_x + speed_width + label_gap
 

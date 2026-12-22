@@ -945,9 +945,10 @@ class RuntimeEngine:
                 self.composer_dots_started = None
             return '读取中', '', True
 
-        speed, total = snap['turn']['speed_value'], snap['session']['total_text']
-        labels = (speed + ' tok/s', '累计 ' + total)
-        if verified and (speed != '--' or total != '—'):
+        speed = snap['turn']['speed_value']
+        quota = snap.get('lowest_quota')
+        labels = (speed + ' tok/s', quota['pace_label'] if quota else '')
+        if verified and (speed != '--' or labels[1]):
             self.last_composer_reading = (self.thread, labels)
         return (*labels, False)
 
@@ -1006,7 +1007,7 @@ class RuntimeEngine:
             'estimated_cost_usd': cost_status,
             'composer_strip': (
                 {'x': self.composer_strip.x, 'y': self.composer_strip.y,
-                 'size': self.composer_strip.size, 'show_total': self.composer_strip.logical_width == ComposerStrip.wide}
+                 'size': self.composer_strip.size, 'show_total': False}
                 if self.composer_strip else None
             ),
             'throughput': self.performance,

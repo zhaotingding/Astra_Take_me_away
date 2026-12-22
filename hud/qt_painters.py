@@ -19,7 +19,7 @@ from PySide6.QtGui import (
     QRadialGradient,
 )
 
-from composer import composer_inks
+from composer import composer_inks, pace_ink
 from astra_watch import fingerprint_card
 from auto_probe import INSTALL_REASONS, PROBE_COUNT, probe_time
 from hud_model import QUOTA_ROW_HEIGHT, compact_tokens, format_duration_ms, quota_color
@@ -304,39 +304,46 @@ class HUDPainting:
 
     def _paint_composer_strip(self, p, w, h, snap):
         strip = self.composer_strip
-        speed, total, waiting = snap['composer']
+        speed, pace, waiting = snap['composer']
         if strip.logical_width != strip.wide:
-            total = ''
+            pace = ''
         primary, secondary = composer_inks(self.composer_background)
         p.fillRect(QRectF(0, 0, w, h), _qcolor(self.composer_background, 1))
         badge = self._small_probe_badge()
         right = strip.dots_x
         if badge:
             right = self._paint_small_probe(p, badge, strip.dots_x if waiting else w-2, h/2)
-        # 宽栏保留累计值；窄栏优先保留速率和完整判定，不越过输入栏原有按钮。
+
+        # 先给完整指纹和额度提示留位，优先让速度保持 16 px 粗体。
         font = QFont('Segoe UI')
-        for size in (13, 12, 11, 10):
-            font.setPixelSize(size)
-            metrics = QFontMetricsF(font)
-            if metrics.horizontalAdvance(speed) + (metrics.horizontalAdvance(total)+5 if total else 0) <= right-1:
-                break
-        else:
-            total = ''
+        font.setBold(True)
+        font.setPixelSize(16)
+        if pace:
+            space = right - QFontMetricsF(font).horizontalAdvance(speed) - 9
+            for size in (13, 12, 11):
+                pace_font = self._font(size, medium=True)
+                pace_width = QFontMetricsF(pace_font).horizontalAdvance(pace)
+                if pace_width <= space:
+                    break
+            right -= pace_width
+            p.setFont(pace_font)
+            p.setPen(QColor(pace_ink(self.composer_background, snap['lowest_quota'])))
+            p.drawText(QRectF(right, 0, pace_width+1, h), Qt.AlignVCenter | Qt.AlignLeft, pace)
+            right -= 8
+        while font.pixelSize() > 10 and QFontMetricsF(font).horizontalAdvance(speed) > right-1:
+            font.setPixelSize(font.pixelSize()-1)
+        metrics = QFontMetricsF(font)
+        if metrics.horizontalAdvance(speed) > right-1:
             speed = speed.replace(' tok/s', ' t/s')
             if metrics.horizontalAdvance(speed) > right-1:
                 speed = speed.removesuffix(' t/s')
         p.setFont(font)
-        total_x = right - metrics.horizontalAdvance(total)
-        speed_x = max(1, total_x - (5 if total else 0) - metrics.horizontalAdvance(speed))
-        baseline = h/2 + metrics.capHeight()/2
         p.setPen(QColor(primary))
-        p.drawText(QPointF(speed_x, baseline), speed)
-        if total:
-            p.setPen(QColor(secondary))
-            p.drawText(QPointF(total_x, baseline), total)
+        p.drawText(QPointF(max(1, right-metrics.horizontalAdvance(speed)), h/2+metrics.capHeight()/2), speed)
         if waiting:
+            p.setFont(self._font(12))
             p.setPen(QColor(secondary))
-            p.drawText(QPointF(strip.dots_x, baseline), self.composer_dots)
+            p.drawText(QPointF(strip.dots_x, h/2+4), self.composer_dots)
 
     # --- State 1: Pill HUD ---
     def _paint_pill(self, p: QPainter, w: float, h: float, snap: dict, theme: dict):

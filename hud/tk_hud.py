@@ -6,7 +6,7 @@ import webbrowser
 from tkinter import ttk
 
 import release
-from composer import composer_inks
+from composer import composer_inks, pace_ink
 from hud_model import (
     HUD_NAME,
     compact_tokens, quota_color,
@@ -434,24 +434,32 @@ class Widget(RuntimeEngine):
         self.logical_width, self.logical_height = strip.logical_width, strip.height
         self.render_scale = self.canvas.ui_scale = strip.scale
         self._place_composer((strip.x, strip.y), *strip.size)
-        speed, total, waiting = snap['composer']
+        speed, pace, waiting = snap['composer']
         if strip.logical_width != strip.wide:
-            total = ''
+            pace = ''
         self.update_composer_dots(waiting)
         bg = self.composer_background
-        paint = ('composer', strip.logical_width, strip.scale, bg, speed, total)
+        tint = pace_ink(bg, snap['lowest_quota'])
+        paint = ('composer', strip.logical_width, strip.scale, bg, speed, pace, tint)
         previous = getattr(self, 'last_paint', None)
         if paint == previous:
             return
         w, h = strip.logical_width, strip.height
-        font = ('Segoe UI', -13)
-        physical_font = (font[0], -round(13*strip.scale))
-        speed_width = self.root.tk.call('font', 'measure', physical_font, speed) / strip.scale
-        total_width = self.root.tk.call('font', 'measure', physical_font, total) / strip.scale
-        speed_x, total_x = strip.text_positions(speed_width, total_width)
+        def measure(font, text):
+            physical = (font[0], round(font[1]*strip.scale), *font[2:])
+            return self.root.tk.call('font', 'measure', physical, text) / strip.scale
+        pace_font = ('Microsoft YaHei UI', -13, 'bold')
+        pace_width = measure(pace_font, pace)
+        for size in range(16, 9, -1):
+            font = ('Segoe UI', -size, 'bold')
+            speed_width = measure(font, speed)
+            if speed_width + (pace_width + 8 if pace else 0) <= strip.dots_x-1:
+                break
+        speed_x, pace_x = strip.text_positions(speed_width, pace_width)
         if previous and previous[:4] == paint[:4]:
-            for tag, label, pos in (('composer-speed', speed, speed_x), ('composer-total', total, total_x)):
-                self.canvas.itemconfigure(tag, text=label)
+            self.canvas.itemconfigure('composer-speed', text=speed, font=(font[0], -round(size*strip.scale), 'bold'))
+            self.canvas.itemconfigure('composer-pace', text=pace, fill=tint)
+            for tag, pos in (('composer-speed', speed_x), ('composer-pace', pace_x)):
                 self.canvas.coords(tag, round(pos*strip.scale), round(h/2*strip.scale))
             self.last_paint = paint
             return
@@ -463,8 +471,8 @@ class Widget(RuntimeEngine):
         self.canvas.create_rectangle(0, 0, w, h, fill=bg, outline='', tags=hit)
         self.canvas.create_text(speed_x, h/2, text=speed, font=font, fill=primary, anchor='w', tags=hit+('composer-speed',))
         if strip.logical_width == strip.wide:
-            self.canvas.create_text(total_x, h/2, text=total, font=font, fill=secondary, anchor='w', tags=hit+('composer-total',))
-        self.canvas.create_text(strip.dots_x, h/2, text=self.composer_dots, font=font, fill=secondary, anchor='w',
+            self.canvas.create_text(pace_x, h/2, text=pace, font=pace_font, fill=tint, anchor='w', tags=hit+('composer-pace',))
+        self.canvas.create_text(strip.dots_x, h/2, text=self.composer_dots, font=('Segoe UI', -12), fill=secondary, anchor='w',
                                 tags=hit+('composer-dots',))
         self.last_paint = paint
 

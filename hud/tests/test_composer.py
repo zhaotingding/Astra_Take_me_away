@@ -3,11 +3,12 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from composer import ComposerStrip, composer_inks, free_composer_slot
+from composer import ComposerStrip, composer_inks, free_composer_slot, pace_ink
 from placement import OverlayPlacement
 from skins import write_preferences
 
@@ -95,7 +96,7 @@ class ComposerWindowTests(unittest.TestCase):
                         w.draw()
                     repaint.assert_not_called()
                     self.assertFalse(w._pulse_timer.isActive())
-                    snap['composer'] = ('37.9 tok/s', '累计 —', False)
+                    snap['composer'] = ('37.9 tok/s', '', False)
                     w.draw()
                     repaint.assert_called_once()
             finally:
@@ -107,31 +108,74 @@ class ComposerWindowTests(unittest.TestCase):
         return dict(targets=1, foreground_pid=22, foreground_hwnd=77, frames=[frame])
 
     @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
-    def test_native_strip_keeps_the_toolbar_surface_and_uses_neutral_text_on_both_themes(self):
+    def test_native_strip_keeps_toolbar_surface_and_distinct_pace_text_on_both_themes(self):
         from types import SimpleNamespace
         from PySide6.QtGui import QColor, QImage, QPainter
         from PySide6.QtWidgets import QApplication
         from hud_qt import QtHUDWindow
         app = QApplication.instance() or QApplication([])
         strip = ComposerStrip.fit(dict(x=0, y=0, width=500, height=100, composer_slot=(20,60,460,88)))
-        snap = dict(composer=('38.6 tok/s', '累计 1.24M', False))
+        snap = dict(composer=('38.6 tok/s', '正常用', False), lowest_quota=dict(pace_gap=0))
         for bg in ('#2e2e2e', '#fafafa'):
             sample = QImage(*strip.size, QImage.Format_RGB32)
             sample.fill(QColor(bg))
             p = QPainter(sample)
             p.setRenderHint(QPainter.Antialiasing)
             try:
-                QtHUDWindow._paint_composer_strip(SimpleNamespace(composer_strip=strip, composer_background=bg, _small_probe_badge=lambda: None),
-                                                  p, *strip.size, snap)
+                view = SimpleNamespace(composer_strip=strip, composer_background=bg, _small_probe_badge=lambda: None,
+                                       _font=QtHUDWindow._font)
+                QtHUDWindow._paint_composer_strip(view, p, *strip.size, snap)
             finally:
                 p.end()
             ink = {sample.pixelColor(x,y).name() for x in range(sample.width()) for y in range(sample.height())}
-            primary, secondary = composer_inks(bg)
-            self.assertTrue({primary, secondary}.issubset(ink))
+            primary, _ = composer_inks(bg)
+            self.assertTrue({primary, pace_ink(bg, snap['lowest_quota'])}.issubset(ink))
             self.assertTrue(all(sample.pixelColor(x,y).name() == bg
                                 for x in range(55) for y in range(sample.height())))
             self.assertTrue(all(sample.pixelColor(x,0).name() == bg for x in range(sample.width())))
             self.assertTrue(all(sample.pixelColor(0,y).name() == bg for y in range(sample.height())))
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
+    def test_wide_strip_draws_bold_speed_and_five_quota_hints_without_totals(self):
+        from PySide6.QtGui import QImage, QPainter, QFontMetricsF
+        from PySide6.QtWidgets import QApplication
+        from hud_model import build_hud_snapshot
+        from hud_qt import QtHUDWindow
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            w = QtHUDWindow(home=Path(folder)/'home', data=Path(folder)/'data', start_services=False)
+            try:
+                w.set_view_mode('auto')
+                w.follow = w.loading = False
+                w.accept_frames(self.frame(440))
+                sample = QImage(*w.composer_strip.size, QImage.Format_RGB32)
+                texts = {}
+                class Measure(QPainter):
+                    def drawText(self, *args):
+                        texts[args[-1]] = (args[0], self.font())
+                        return super().drawText(*args)
+                with patch.object(w, '_small_probe_badge', return_value=('不一致','#db1427',True)):
+                    for remaining, hint in [(95,'速蹬！'),(70,'可以猛用'),(50,'正常用'),
+                                            (30,'慢点用'),(15,'最好有重置卡！')]:
+                        snap = build_hud_snapshot(windows=[
+                            dict(window_minutes=300, remaining_percent=99, resets_at=1900),
+                            dict(window_minutes=10080, remaining_percent=remaining, resets_at=302500)
+                        ], now_wall=100, total=802410000)
+                        snap['turn']['speed_value'] = '28.8'
+                        snap['composer'] = w.composer_readout(snap)
+                        texts.clear()
+                        with Measure(sample) as painter:
+                            w._paint_composer_strip(painter, *w.composer_strip.size, snap)
+                        self.assertEqual(set(texts), {'28.8 tok/s', hint, '不一致'})
+                        pos, font = texts['28.8 tok/s']
+                        self.assertTrue(font.bold())
+                        self.assertEqual(font.pixelSize(), 16)
+                        box, hint_font = texts[hint]
+                        self.assertGreater(box.left(), pos.x()+QFontMetricsF(font).horizontalAdvance('28.8 tok/s'))
+                        self.assertGreaterEqual(box.width(), QFontMetricsF(hint_font).horizontalAdvance(hint))
+                        self.assertLess(box.right(), texts['不一致'][0].left())
+            finally:
+                self.close_qt_window(app, w)
 
     @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
     def test_small_fingerprint_labels_fit_and_repaint_when_only_grade_changes(self):
@@ -175,8 +219,10 @@ class ComposerWindowTests(unittest.TestCase):
                         sample = QImage(*strip.size, QImage.Format_RGB32)
                         sample.fill(0)
                         with Capture(sample) as p:
-                            w._paint_composer_strip(p, *strip.size, dict(composer=('~22.8 tok/s','累计 765.22M',False)))
-                        self.assertEqual('累计 765.22M' in texts, gap==440)
+                            w._paint_composer_strip(p, *strip.size, dict(composer=('~22.8 tok/s','慢点用',False),
+                                                                       lowest_quota=dict(pace_gap=-15)))
+                        self.assertEqual('慢点用' in texts, gap==440)
+                        self.assertFalse(any('累计' in t for t in texts))
                         self.assertIn('~22.8 tok/s', texts)
                         self.assertIn(label, texts)
                         regions = sorted(texts.values())
@@ -228,7 +274,7 @@ class ComposerWindowTests(unittest.TestCase):
                             w.draw()
                             repaint.assert_called_once()
                             self.assertGreaterEqual(repaint.call_args.args[0].left(), first_dot)
-                    self.assertEqual(w._paint_snapshot['composer'], ('38.6 tok/s', '累计 1.24M', True))
+                    self.assertEqual(w._paint_snapshot['composer'], ('38.6 tok/s', '', True))
                     full = pixels()
                     self.assertEqual(body(before), body(full))
                     self.assertNotEqual(before, full)
@@ -308,7 +354,7 @@ class ComposerWindowTests(unittest.TestCase):
                 self.close_qt_window(app, w)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows Tk window')
-    def test_tk_displays_total_only_in_the_wide_strip_and_opens_from_its_click_target(self):
+    def test_tk_displays_pace_only_in_the_wide_strip_and_opens_from_its_click_target(self):
         from widget import Widget
         with tempfile.TemporaryDirectory() as folder, patch.object(Widget, 'start_background_services', return_value=False):
             root = Path(folder)
@@ -320,13 +366,14 @@ class ComposerWindowTests(unittest.TestCase):
                 def painted():
                     return [w.canvas.itemcget(item, 'text') for item in w.canvas.find_all()
                             if w.canvas.type(item) == 'text' and w.canvas.itemcget(item,'text')]
+                w.windows = [dict(window_minutes=300, remaining_percent=50, resets_at=time.time()+9000)]
                 w.accept_frames(self.frame(440))
-                self.assertIn('累计 —', painted())
+                self.assertIn('正常用', painted())
                 w.accept_frames(self.frame(155))
                 self.assertEqual(painted(), ['-- tok/s'])
                 before = w.canvas.find_all()
                 snap = w.hud_snapshot()
-                snap['composer'] = ('41.2 tok/s', '累计 —', False)
+                snap['composer'] = ('41.2 tok/s', '正常用', False)
                 w._draw_composer_strip(w.composer_strip, snap)
                 self.assertEqual(before, w.canvas.find_all())
                 self.assertEqual(painted(), ['41.2 tok/s'])
@@ -352,7 +399,7 @@ class ComposerWindowTests(unittest.TestCase):
                 self.assertIn('费用估算 · 美元', painted())
                 w.button_actions['collapse']()
                 w.accept_frames(self.frame(440))
-                self.assertIn('累计 —', painted())
+                self.assertIn('正常用', painted())
                 snap = w.hud_snapshot()
                 note = '更新失败，沿用缓存 · 128 条待定价 · 用量记录不完整 · 未记速度按标准档' * 3
                 snap['cost'] = dict(turn='$37.28', session='$123,456,789.99（部分）', currency='USD', note=note)

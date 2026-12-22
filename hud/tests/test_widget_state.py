@@ -118,20 +118,20 @@ class WidgetStateTests(unittest.TestCase):
         w.host = dict(hwnd=1, headers=[])
         w.ipc = dict(connected=True, ids=[A])
         w.sessions = [dict(id=A, name='甲'), dict(id=B, name='乙')]
-        snap = dict(turn={'speed_value':'41.2'}, session={'total_text':'1.24M'})
-        self.assertEqual(w.composer_readout(snap), ('41.2 tok/s', '累计 1.24M', False))
+        snap = dict(turn={'speed_value':'41.2'}, lowest_quota={'pace_label':'正常用'})
+        self.assertEqual(w.composer_readout(snap), ('41.2 tok/s', '正常用', False))
         w.accept_ipc(dict(connected=False, ids=[]))
         self.assertTrue(w.loading)  # Details still require a confirmed route.
         snap['turn']['speed_value'] = '--'
-        snap['session']['total_text'] = '—'
-        self.assertEqual(w.composer_readout(snap), ('41.2 tok/s', '累计 1.24M', True))
+        snap['lowest_quota'] = None
+        self.assertEqual(w.composer_readout(snap), ('41.2 tok/s', '正常用', True))
         w.accept_ipc(dict(connected=True, ids=[A]))
-        self.assertEqual(w.composer_readout(snap), ('41.2 tok/s', '累计 1.24M', True))
+        self.assertEqual(w.composer_readout(snap), ('41.2 tok/s', '正常用', True))
         w.tail = SimpleNamespace(prompt='')
         w._route_frame(w.host)
         snap['turn']['speed_value'] = '45.0'
-        snap['session']['total_text'] = '1.25M'
-        self.assertEqual(w.composer_readout(snap), ('45.0 tok/s', '累计 1.25M', False))
+        snap['lowest_quota'] = {'pace_label':'慢点用'}
+        self.assertEqual(w.composer_readout(snap), ('45.0 tok/s', '慢点用', False))
         w.accept_ipc(dict(connected=False, ids=[]))
         w.accept_ipc(dict(connected=True, ids=[B]))
         self.assertEqual(w.composer_readout(snap), ('读取中', '', True))
@@ -165,11 +165,11 @@ class WidgetStateTests(unittest.TestCase):
         w.sync_performance = Mock()
         tail = SimpleNamespace(session=A, turn='t1', last_exact=None, totals={'total_tokens':100})
         Widget.accept_tail(w, tail)
-        self.assertEqual(w.composer_readout(snap), ('25.0 tok/s', '累计 100', True))
+        self.assertEqual(w.composer_readout(snap), ('25.0 tok/s', '', True))
         tail.totals['total_tokens'] = 160
         Widget.accept_tail(w, tail)
         snap['session']['total_text'] = '160'
-        self.assertEqual(w.composer_readout(snap), ('25.0 tok/s', '累计 160', False))
+        self.assertEqual(w.composer_readout(snap), ('25.0 tok/s', '', False))
     def test_mcp_reuses_widget_across_data_directories_and_receives_its_pid(self):
         with tempfile.TemporaryDirectory() as tmp, patch('widget_control.runtime_dir',return_value=Path(tmp)):
             home = Path(tmp) / 'home'

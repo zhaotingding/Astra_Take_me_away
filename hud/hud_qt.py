@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from astra_watch import visible_watch
+from composer import pace_ink
 from dubias_local import PROBE_COUNT, TurnRanking
 from auto_probe import AutoProbe, INSTALL_REASONS
 from hud_model import (
@@ -697,12 +698,13 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         inline = self.composer_strip and self._display_state == 'pill'
         if inline:
             self._sync_pulse_timer(False)
-            speed, total, waiting = snap['composer']
+            speed, pace, waiting = snap['composer']
             self.update_composer_dots(waiting)
             badge = self._small_probe_badge()
+            wide = self.composer_strip.logical_width == self.composer_strip.wide
             key = (self.composer_strip.logical_width, self.render_scale, self.composer_background,
-                   badge, bool(badge and waiting), speed,
-                   total if self.composer_strip.logical_width == self.composer_strip.wide else '')
+                   badge, bool(badge and waiting), speed, pace if wide else '',
+                   pace_ink(self.composer_background, snap['lowest_quota']) if wide and pace else None)
             if key == self._strip_paint_key:
                 return
             self._strip_paint_key = key
