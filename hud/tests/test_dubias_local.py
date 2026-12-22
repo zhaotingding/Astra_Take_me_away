@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dubias_local import CLI, NODE, Detection, native_codex, pasted_samples, read_result, ProbeError, RejectedSample
+from dubias_local import CLI, NODE, Detection, native_codex, pasted_samples, read_result, ProbeError, RejectedSample, _provider_env
 
 
 class DetectionTests(unittest.TestCase):
@@ -42,6 +42,46 @@ class DetectionTests(unittest.TestCase):
                 versions[p.resolve()] = version
             with patch('local_io.cli_version', side_effect=versions.get):
                 self.assertEqual(versions[native_codex(for_probe=True)], '0.179.0')
+
+    def test_native_custom_provider_omits_url_without_changing_provider_or_login(self):
+        with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
+                patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn:
+            home = Path(folder)
+            (home/'auth.json').touch()
+            config = home/'config.toml'
+            config.write_text('model_provider="custom"\n[model_providers.custom]\n'
+                              'wire_api="responses"\nrequires_openai_auth=true\n')
+            before = config.read_bytes()
+            task = Detection(effort='medium', home=home, provider='custom')
+            try:
+                self.assertEqual(json.loads(spawn.call_args.kwargs['env']['ASTRA_PROVIDER']),
+                                 dict(name='custom', wire_api='responses', requires_openai_auth=True))
+                self.assertEqual(config.read_bytes(), before)
+                self.assertNotIn('base_url', str(spawn.call_args.args))
+            finally:
+                task.close()
+
+    def test_missing_ambiguous_empty_and_invalid_provider_addresses_are_distinct(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            for extra, auth, expected in [
+                ('', '', '缺少 base_url'), ('', 'requires_openai_auth=false', '缺少 base_url'),
+                ('', 'requires_openai_auth=true\nenv_key="TEST_API_KEY"', '缺少 base_url'),
+                ('openai_base_url="https://example.invalid"', 'requires_openai_auth=true', '地址覆盖'),
+                ('chatgpt_base_url="https://example.invalid"', 'requires_openai_auth=true', '地址覆盖'),
+                ('', 'requires_openai_auth=true\nbase_url="  "', 'base_url 为空'),
+                ('', 'requires_openai_auth=true\nbase_url=42', 'base_url 无效'),
+                ('', 'requires_openai_auth=true\nbase_url="https://x.invalid/?private_token"', 'base_url 无效'),
+                ('', 'requires_openai_auth=true\nbase_url="http://remote.invalid"', 'base_url 无效'),
+            ]:
+                with self.subTest(extra=extra, auth=auth):
+                    (home/'config.toml').write_text(f'{extra}\nmodel_provider="custom"\n[model_providers.custom]\n{auth}\n')
+                    env = {}
+                    with self.assertRaisesRegex(ProbeError, expected) as err:
+                        _provider_env(home, 'custom', env)
+                    self.assertIn('[model_providers.custom]', str(err.exception))
+                    self.assertNotIn('private_token', str(err.exception))
+                    self.assertEqual(env, {})
 
     def test_only_matching_configured_provider_and_referenced_key_are_forwarded(self):
         with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex',return_value='codex.exe'), \

@@ -158,6 +158,10 @@ class Probe:
     samples: list[dict] | None = None
 
     @property
+    def preflight_failed(self):
+        return not self.attempts and self.status in ('线路待核对', '配置异常', '登录异常', '隔离失败')
+
+    @property
     def confidence_grade(self):
         # 两个门槛独立判断，优先使用较高等级。不能使用已舍入的显示值。
         if self.legacy or not self.winner or self.used != PROBE_COUNT or self.confidence is None:
@@ -340,11 +344,16 @@ class AutoProbe:
             self.history.clear()
             self.history_error = '本地抽检记录读取失败。'
 
-    def record(self, probe, *, used_compat=False, cli_version=''):
+    def record(self, probe, *, used_compat=False, cli_version='', native_url=False):
         if self.login != auth_signature(self.home):
             return
+        if probe.preflight_failed:
+            probe.detail = f'预检停止 · 模型请求 0 次 · {probe.source.provider or "默认"} · {probe.target}\n' + probe.detail
         if isinstance(cli_version, str) and cli_version:
-            probe.detail = f"线路 {probe.source.provider or 'openai'} · {probe.target} · CLI {cli_version}\n" + probe.detail
+            route = probe.source.provider or 'openai'
+            if native_url:
+                route += '（CLI 按登录方式选择默认地址）'
+            probe.detail = f"线路 {route} · {probe.target} · CLI {cli_version}\n" + probe.detail
         if used_compat:
             probe.detail = '系统限制符号链接，本批沿用原登录目录，可能包含全局 AGENTS.md 指令。\n' + probe.detail
         probe.finished_at = probe.finished_at or time.time()
@@ -369,7 +378,7 @@ class AutoProbe:
         """仅新版批次参与当前对话的灯色、完成时间与首行置顶。"""
         if thread:
             return max((p for p in self.history if not p.legacy and p.source.thread == thread
-                        and (p.attempts or p.reason in INSTALL_REASONS.values() or p.status == '线路待核对')
+                        and (p.attempts or p.reason in INSTALL_REASONS.values() or p.preflight_failed)
                         and p.finished_at and p.status != '已停止'), key=lambda p: p.finished_at, default=None)
 
     @property
@@ -527,7 +536,7 @@ class AutoProbe:
         self.running.status = status
         self.running.detail = detail
         self.record(self.running, used_compat=bool(self.task and self.task.used_compat),
-                    cli_version=getattr(self.task, 'cli_version', ''))
+                    cli_version=getattr(self.task, 'cli_version', ''), native_url=getattr(self.task, 'native_url', False))
         self.task = self.running = None
 
     def cancel(self):

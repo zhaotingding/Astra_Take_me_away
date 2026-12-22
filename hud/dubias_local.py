@@ -208,30 +208,9 @@ def _probe_home(home, workspace):
     return profile, False
 
 
-def _provider_env(home, provider, env):
-    """只信任用户主目录中当前选中的服务商，不执行配置命令或载入工作区配置。"""
-    config = home/'config.toml'
-    try:
-        settings = tomllib.loads(config.read_text(encoding='utf-8-sig'))
-    except FileNotFoundError:
-        settings = {}
-    except (OSError, ValueError):
-        raise ProbeError('配置异常', '无法核对 Codex 服务商配置，未发起请求。') from None
-    active = settings.get('model_provider', 'openai')
-    if active == 'openai' and provider in ('', 'openai'):
-        if settings.get('openai_base_url'):
-            raise ProbeError('线路待核对', '检测到自定义 OpenAI 地址，无法确认原对话线路，未发起请求。')
-        return
-    if not provider or provider != active or not re.fullmatch('[a-zA-Z0-9_-]{1,64}', provider):
-        raise ProbeError('线路待核对', '原对话与当前服务商配置不一致。请在当前线路发送一条新消息后再测。')
-    providers = settings.get('model_providers')
-    row = providers.get(provider) if isinstance(providers, dict) else None
-    if not isinstance(row, dict) or row.get('wire_api', 'responses') != 'responses':
-        raise ProbeError('线路待核对', f'缺少 {provider} 的 Responses 线路配置，未回退到其他服务商。')
-    if any(row.get(k) for k in ('experimental_bearer_token', 'http_headers', 'env_http_headers',
-                                'query_params', 'auth', 'auth_command')):
-        raise ProbeError('线路待核对', '该线路含额外认证或自定义请求参数，无法隔离复用。未发送请求。')
-    url = row.get('base_url')
+def _provider_url(section, url):
+    if isinstance(url, str) and not url.strip():
+        raise ProbeError('线路待核对', f'{section} 的 base_url 为空。请核对服务商提供的 Responses 基址。')
     try:
         parsed = urlsplit(url if isinstance(url, str) else '')
         local = parsed.hostname in ('localhost', '127.0.0.1', '::1')
@@ -243,12 +222,46 @@ def _provider_env(home, provider, env):
     except ValueError:
         valid = False
     if not valid:
-        raise ProbeError('线路待核对', '服务商地址不可用。仅支持 HTTPS 或本机回环地址，不传递地址中的凭据和查询参数。')
-    options = dict(name=provider, base_url=url, wire_api='responses')
+        raise ProbeError('线路待核对', f'{section} 的 base_url 无效。仅支持 HTTPS 或本机回环地址，不能含凭据、查询参数或片段。')
+    return url
+
+
+def _provider_env(home, provider, env):
+    """只传当前服务商的白名单字段，返回是否由原生 CLI 补全自定义线路地址。"""
+    config = home/'config.toml'
+    try:
+        settings = tomllib.loads(config.read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        settings = {}
+    except (OSError, ValueError):
+        raise ProbeError('配置异常', '无法核对 Codex 服务商配置，未发起请求。') from None
+    active = settings.get('model_provider', 'openai')
+    if active == 'openai' and provider in ('', 'openai'):
+        if settings.get('openai_base_url'):
+            raise ProbeError('线路待核对', '检测到自定义 OpenAI 地址，无法确认原对话线路，未发起请求。')
+        return False
+    if not provider or provider != active or not re.fullmatch('[a-zA-Z0-9_-]{1,64}', provider):
+        raise ProbeError('线路待核对', '原对话与当前服务商配置不一致。请在当前线路发送一条新消息后再测。')
+    providers = settings.get('model_providers')
+    row = providers.get(provider) if isinstance(providers, dict) else None
+    if not isinstance(row, dict) or row.get('wire_api', 'responses') != 'responses':
+        raise ProbeError('线路待核对', f'缺少 {provider} 的 Responses 线路配置，未回退到其他服务商。')
+    if any(row.get(k) for k in ('experimental_bearer_token', 'http_headers', 'env_http_headers',
+                                'query_params', 'auth', 'auth_command')):
+        raise ProbeError('线路待核对', '该线路含额外认证或自定义请求参数，无法隔离复用。未发送请求。')
+    section = f'[model_providers.{provider}]'
+    options = dict(name=provider, wire_api='responses')
     if 'requires_openai_auth' in row:
         if type(row['requires_openai_auth']) is not bool:
             raise ProbeError('配置异常', '服务商认证设置无效。')
         options['requires_openai_auth'] = row['requires_openai_auth']
+    # 仅原生登录允许缺省。保留服务商名称，由 CLI 根据登录方式解析地址。
+    if 'base_url' in row:
+        options['base_url'] = _provider_url(section, row['base_url'])
+    elif not options.get('requires_openai_auth') or 'env_key' in row:
+        raise ProbeError('线路待核对', f'{section} 缺少 base_url。无法确认线路，请核对服务商提供的 Responses 基址。')
+    elif settings.get('openai_base_url') or settings.get('chatgpt_base_url'):
+        raise ProbeError('线路待核对', f'{section} 缺少 base_url，且存在全局地址覆盖，无法确认原对话线路。')
     if 'env_key' in row:
         key = row['env_key']
         if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key) or not os.getenv(key):
@@ -257,12 +270,14 @@ def _provider_env(home, provider, env):
         options['env_key'] = 'ASTRA_PROVIDER_API_KEY'
         env['ASTRA_PROVIDER_API_KEY'] = os.environ[key]
     env['ASTRA_PROVIDER'] = json.dumps(options, ensure_ascii=False)
+    return 'base_url' not in options
 
 
 class Detection:
     def __init__(self, samples=None, *, effort='', home=None, provider=''):
         self.manual = samples is not None
         self.used_compat = False
+        self.native_url = False
         self.effort = probe_effort(effort)
         self.cli_version = ''
         if not self.manual and not self.effort:
@@ -291,7 +306,7 @@ class Detection:
             else:
                 # 先校验线路，再启动任何 CLI 子进程。
                 provider_env = {}
-                _provider_env(home, provider, provider_env)
+                self.native_url = _provider_env(home, provider, provider_env)
                 # 通用重试保持关闭，只有明确的题目拒绝允许在原位置换题一次。
                 executable = native_codex(for_probe=True)
                 self.cli_version = cli_version(executable)

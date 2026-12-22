@@ -416,6 +416,11 @@ class ModelPanel(QDialog):
         else:
             provider = self.pending_probe.source.provider if self.pending_probe else watch.get('provider')
             self.identity.setText(f"独立抽测  ·  {TARGET_SHORT_LABEL} / {effort_text(effort)} · {provider or '默认'}")
+        latest = self.host._latest_probe()
+        blocked = (latest and latest.preflight_failed and latest.source.provider == watch.get('provider', '')
+                   and not self.task and not self.host.auto_probe.running)
+        self.route_hint.setText('上次未发请求 · ' + latest.detail.splitlines()[-1] if blocked and latest.detail else '')
+        self.route_hint.setVisible(bool(self.route_hint.text()))
         if self.host.auto_probe.running:
             self.run_btn.setEnabled(False)
             self.run_btn.setText('自动抽检中 · 本批结束后可手动抽测')
@@ -449,16 +454,23 @@ class ModelPanel(QDialog):
                 if auto.login != auth_signature(auto.home):
                     raise ValueError('登录状态已变化，请重新打开面板。')
                 provider = watch.get('provider', '')
-                self.task = Detection(effort=effort, home=auto.home, provider=provider)
                 source = Turn(self.host.thread, watch['turn'], time.time(), False, effort, provider)
-                self.pending_probe = Probe(source, '手动三次', '抽测中', manual=True, attempts=1)
+                self.pending_probe = Probe(source, '手动抽测', '抽测中', manual=True)
+                self.task = Detection(effort=effort, home=auto.home, provider=provider)
+                self.pending_probe.reason = '手动三次'
+                self.pending_probe.attempts = 1
         except ValueError as exc:
             self.result_title.setText(exc.status if isinstance(exc, ProbeError) else '未开始')
             self.result_msg.setText(str(exc))
+            if self.pending_probe:
+                self.finish_probe(exc.status if isinstance(exc, ProbeError) else '启动失败',
+                                  str(exc) if isinstance(exc, ProbeError) else '请检查抽测配置。')
             return
         except OSError as exc:
             self.result_title.setText('无法启动检测')
             self.result_msg.setText(f'请检查本机 Codex 和 Dubias 安装（{type(exc).__name__}）。')
+            if self.pending_probe:
+                self.finish_probe('启动失败', self.result_msg.text())
             return
         self.busy(True)
         self.result_title.setText('正在本机计分…' if manual else '正在独立抽测…')
@@ -512,6 +524,7 @@ class ModelPanel(QDialog):
     def finish_probe(self, status='', detail=''):
         used_compat = bool(self.task and self.task.used_compat)
         cli_version = getattr(self.task, 'cli_version', '')
+        native_url = getattr(self.task, 'native_url', False)
         if self.task:
             self.task.close()
             self.task = None
@@ -519,7 +532,7 @@ class ModelPanel(QDialog):
             if status:
                 self.pending_probe.status, self.pending_probe.detail = status, detail
             self.host.auto_probe.record(self.pending_probe, used_compat=used_compat,
-                                        cli_version=cli_version)
+                                        cli_version=cli_version, native_url=native_url)
             latest = self.host._latest_probe()
             if latest is self.pending_probe or self.host.thread != self.sample_thread:
                 self.show_samples(latest, follow=True)
@@ -724,6 +737,9 @@ class ModelPanel(QDialog):
         self.stop_btn = button('停止', self.cancel)
         self.stop_btn.hide()
         line.addLayout(horizontal(self.run_btn, self.stop_btn))
+        self.route_hint = label('', 'note', True)
+        self.route_hint.hide()
+        line.addWidget(self.route_hint)
         divider = QFrame()
         divider.setFixedHeight(1)
         divider.setObjectName('rule')

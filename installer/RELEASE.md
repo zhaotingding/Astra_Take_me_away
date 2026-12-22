@@ -20,6 +20,12 @@ v1.1.0 的 [源码入口](../hud/widget.py) 按需加载 [Tk](../hud/tk_hud.py)�
 
 更新[离线基准](../hud/rate_card.py)时，分别核对[企业美元费率](https://help.openai.com/en/articles/20001415-chatgpt-rate-card-for-enterprise-usd-pricing)和[速度倍率](https://learn.chatgpt.com/docs/pricing.md)，同步日期与使用说明。检查初次离线、已有缓存与未知型号，缺价时应提示待定价。
 
+### 线路预检
+
+v1.2.2 起，只有对话与配置匹配、使用 Responses 和原生认证且无密钥引用或全局地址覆盖时，才允许自定义线路省略 `base_url`。保留原服务商名，让 CLI 自行解析地址。显式空值和非法地址均停止。检查手动及自动历史中的 `attempts = 0`，与启动抽测后返回的 `model_not_found` 分开验证。
+
+2026-12-22 使用原生 CLI 0.179.0、虚拟 ChatGPT 登录和拒绝转发的本机代理复核了缺省地址。三组会话均保留 `custom`，观察到 ChatGPT 相关连接目标。另用显式回环地址和合成响应验证了三组计分、模型拒绝及不追加请求。上述检查不验证真实账号的模型权限或收费方式。
+
 ### 可选的本地防误推
 
 [pre-push](../tools/hooks/pre-push) 供协作者自行安装，默认关闭。启用后会拦截推往 `main`（忽略大小写）及本地记录的 `origin/HEAD` 的操作。混合推送包含受保护目标时整次拒绝。钩子只作用于安装它的本地仓库。

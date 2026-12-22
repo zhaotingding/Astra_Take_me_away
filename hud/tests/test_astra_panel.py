@@ -165,6 +165,39 @@ class PanelTests(unittest.TestCase):
             self.assertIn('线路 custom',row.toolTip(4))
             self.assertNotEqual(row.text(7),'可重试')
 
+    def test_manual_preflight_failure_visible_and_saved_without_request(self):
+        import json
+        auto = self.win.auto_probe
+        auto.home.mkdir(exist_ok=True)
+        (auto.home/'auth.json').touch()
+        auto.reset_login()
+        config = auto.home/'config.toml'
+        config.write_text('model_provider="custom"\n[model_providers.custom]\nbase_url=""\n')
+        self.click_region('model-probe')
+        panel = self.win._watch_dialog
+        with patch('astra_panel.visible_watch', return_value=dict(turn='t', probe_effort='medium', provider='custom')), \
+                patch('dubias_local.native_codex', return_value='codex.exe'), patch('dubias_local.KillJob'), \
+                patch('dubias_local.subprocess.Popen') as spawn:
+            panel.refresh()
+            QTest.mouseClick(panel.run_btn, Qt.LeftButton)
+            spawn.assert_not_called()
+            self.assertIsNone(panel.pending_probe)
+            self.assertEqual(len(auto.history), 1)
+            record = auto.history[0]
+            self.assertEqual((record.manual, record.attempts, record.status), (True, 0, '线路待核对'))
+            self.assertIn('base_url 为空', record.detail)
+            self.assertIn('0 次', record.detail)
+            self.assertEqual(json.loads(auto.history_path.read_text(encoding='utf-8'))['records'][0]['attempts'], 0)
+            self.assertEqual(panel.probe_records.topLevelItemCount(), 1)
+            self.assertTrue(panel.route_hint.isVisible())
+            self.assertIn('base_url 为空', panel.route_hint.text())
+            self.assertTrue(panel.run_btn.isEnabled())
+            config.write_text('model_provider="custom"\n[model_providers.custom]\nrequires_openai_auth=true\n')
+            QTest.mouseClick(panel.run_btn, Qt.LeftButton)
+            self.assertEqual(spawn.call_count, 1)
+            self.assertTrue(panel.route_hint.isHidden())
+            panel.cancel()
+
     def test_manual_probe_adapts_to_link_denial_with_one_click(self):
         from PySide6.QtWidgets import QCheckBox
         win = self.win

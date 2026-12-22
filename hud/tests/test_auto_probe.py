@@ -355,6 +355,31 @@ class AutoProbeTests(unittest.TestCase):
         restored.record(success)
         self.assertFalse(restored.paused_providers)
 
+    def test_custom_preflight_failure_records_zero_then_native_default_starts(self):
+        from dubias_local import Detection
+        self.detect.side_effect = Detection
+        auto = self.auto
+        config = self.home/'config.toml'
+        config.write_text('model_provider="custom"\n[model_providers.custom]\nwire_api="responses"\n')
+        with patch('dubias_local.native_codex', return_value='codex.exe'), patch('dubias_local.cli_version', return_value='0.179.0'), \
+                patch('dubias_local.KillJob'), \
+                patch('dubias_local.subprocess.Popen') as spawn:
+            auto.queue_install('更新抽检', 'a', '1', 'high', 'custom')
+            auto.tick()
+            spawn.assert_not_called()
+            self.assertEqual(auto.history[0].attempts, 0)
+            self.assertIn('缺少 base_url', auto.history[0].detail)
+            self.assertIn('0 次', auto.history[0].detail)
+            self.assertFalse(auto.paused_providers)
+            config.write_text('model_provider="custom"\n[model_providers.custom]\nrequires_openai_auth=true\n')
+            auto.queue_install('更新抽检', 'a', '2', 'high', 'custom')
+            auto.tick()
+            self.assertEqual(spawn.call_count, 1)
+            self.assertNotIn('base_url', json.loads(spawn.call_args.kwargs['env']['ASTRA_PROVIDER']))
+            auto.cancel()
+            self.assertIn('CLI 按登录方式选择默认地址', auto.history[0].detail)
+            self.assertIn('CLI 0.179.0', auto.history[0].detail)
+
     def test_failure_not_retried_on_reread(self):
         self.auto.configure(True, False)
         event = Turn('a', '1', time.time()+1, True, 'high')
