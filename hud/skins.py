@@ -232,6 +232,9 @@ def read_preferences(path):
             result['view_mode'] = 'auto'
         elif result['compact']:
             result['view_mode'] = 'compact'
+        if result['view_mode'] in ('auto', 'floating'):
+            # 旧版只存视图类型，未区分手动展开与收起。首次迁移默认展开。
+            result['panel_open'] = value.get('panel_open') is not False
         pos = value.get('position')
         if isinstance(pos, list) and len(pos) == 2 and all(type(n) is int and abs(n) <= 100000 for n in pos):
             result['position'] = pos
@@ -243,7 +246,7 @@ def read_preferences(path):
     return result
 
 
-def write_preferences(path, skin, minimal, compact, pin=False, position=None, scale=1.0, view_mode=None, position_size=None, hover_opens_panel=False):
+def write_preferences(path, skin, minimal, compact, pin=False, position=None, scale=1.0, view_mode=None, position_size=None, hover_opens_panel=False, panel_open=False):
     if skin not in SKINS:
         raise ValueError('Unknown skin')
     if view_mode not in VIEW_MODE_KEYS:
@@ -260,6 +263,8 @@ def write_preferences(path, skin, minimal, compact, pin=False, position=None, sc
         view_mode=view_mode,
         hover_opens_panel=bool(hover_opens_panel),
     )
+    if view_mode in ('auto', 'floating'):
+        payload['panel_open'] = bool(panel_open)
     if position is not None and position_size:
         payload['position_size'] = list(position_size)
     write_json_atomic(path, payload)

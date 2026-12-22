@@ -102,7 +102,9 @@ class WidgetStateTests(unittest.TestCase):
         self.assertIsNone(w.confirmed_thread)
 
     def widget(self):
-        w=Widget.__new__(Widget);w.root=Root();w.q=queue.Queue();w.epoch=2;w.tails={};w.tail=None
+        w=Widget.__new__(Widget)
+        w.composer_clicked=False
+        w.root=Root();w.q=queue.Queue();w.epoch=2;w.tails={};w.tail=None
         w.current_view=None;w.last_composer_reading=None;w.reconnecting_thread=None
         w.follow=True;w.confirmed_thread=B;w.loading=True;w.error=None
         w.selector=None;w.app_active=True

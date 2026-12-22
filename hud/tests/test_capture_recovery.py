@@ -30,7 +30,9 @@ class CaptureRecoveryTests(unittest.TestCase):
         w._ui_hide.assert_called_once()
 
     def widget(self):
-        w=Widget.__new__(Widget);w.q=queue.Queue();w.closed=False;w.capture=None
+        w=Widget.__new__(Widget)
+        w.composer_clicked=False
+        w.q=queue.Queue();w.closed=False;w.capture=None
         w.capture_stop=Mock();w.capture_stop.is_set.return_value=False
         w.root=Mock();w.draw=Mock();w.accept_frames=Mock()
         w.drag_end=Mock()

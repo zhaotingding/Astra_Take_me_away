@@ -67,8 +67,8 @@ class RuntimeEngine:
         self.compact = prefs['compact']
         self.view_mode = normalize_view_mode(prefs.get('view_mode'), self.minimal, self.compact)
         self.hover_opens_panel = prefs['hover_opens_panel']
-        self.panel_open = False
-        self.composer_clicked = False
+        # panel_open 包括悬停预览，只有用户明确选择的展开状态跨窗口和重启保留。
+        self.panel_open = self.composer_clicked = prefs.get('panel_open', False)
         self._hold_pill = False
         self.price_catalog = PriceCatalog(self.meter.data)
         self.fetch_prices = False
@@ -1144,6 +1144,7 @@ class RuntimeEngine:
                 view_mode=getattr(self, 'view_mode', None),
                 position_size=self.placement.reference_size(self.host),
                 hover_opens_panel=self.hover_opens_panel,
+                panel_open=self.composer_clicked,
             )
         except OSError:
             self.status = '外观已应用，偏好文件暂时不可写'

@@ -233,7 +233,8 @@ class Widget(RuntimeEngine):
     def _ui_hide(self):
         self.root.withdraw()
         self.hover = False
-        self.panel_open = self.composer_clicked = self._hold_pill = False
+        self.panel_open = self.composer_clicked
+        self._hold_pill = False
         self.visible = False
 
     def _ui_pos(self):
@@ -908,11 +909,12 @@ class Widget(RuntimeEngine):
         if not opened and self.view_mode in ('expanded', 'compact'):
             self.set_view_mode('auto')
             return
-        self.composer_clicked = opened and self.composer_strip is not None
+        self.composer_clicked = opened
         if self.composer_clicked:
             self.color_sample_at = 0
         self.panel_open = opened
         self._hold_pill = not opened
+        self.save_preferences()
         self.draw()
 
     def _ui_view_changed(self):
@@ -954,6 +956,7 @@ class Widget(RuntimeEngine):
 
     def set_minimal(self, enabled):
         self.minimal = bool(enabled)
+        self.panel_open = self.composer_clicked = False
         self.minimal_var.set(self.minimal)
         if hasattr(self, 'view_mode'):
             self.view_mode = 'auto' if self.minimal else ('compact' if getattr(self, 'compact', False) else 'expanded')

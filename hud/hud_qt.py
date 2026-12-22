@@ -252,8 +252,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._expand_timer.stop()
         self._collapse_timer.stop()
         self._tooltip.hide()
-        self.panel_open = False
-        self.composer_clicked = False
+        self.panel_open = self.composer_clicked
         self._hold_pill = False
         self.hover = False
         self._morph_anim.stop()
@@ -970,10 +969,11 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         elif action.startswith('cost-round-'):
             self.navigate_cost_rounds(action)
         elif action == 'expand-pill':
-            self.composer_clicked = self.composer_strip is not None
+            self.composer_clicked = True
             self._hold_pill = False
             self._expand_timer.stop()
             self.panel_open = True
+            self.save_preferences()
             self._morph_to_state('expanded')
         elif action == 'collapse':
             if self.view_mode in ('expanded', 'compact'):
@@ -983,6 +983,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._hold_pill = True
             self._expand_timer.stop()
             self.panel_open = False
+            self.save_preferences()
             self._morph_to_state('pill')
 
     def reset_account(self):

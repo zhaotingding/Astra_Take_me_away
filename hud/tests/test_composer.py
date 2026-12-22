@@ -318,6 +318,73 @@ class ComposerWindowTests(unittest.TestCase):
         self.assertEqual((strip.x, strip.y), (-1536, 662))
 
     @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
+    def test_manual_open_and_close_survive_focus_loss_minimize_and_restart(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtTest import QTest
+        from hud_qt import QtHUDWindow
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root/'data/ui-settings.json'
+            path.parent.mkdir()
+            path.write_text('{"view_mode":"auto","minimal":true,"pin":false}')
+            for initial in ('expanded', 'pill', 'expanded'):
+                w = QtHUDWindow(home=root/'home', data=root/'data', start_services=False)
+                try:
+                    w.follow = w.loading = False
+                    active = self.frame(440)
+                    w.accept_frames(active)
+                    w.grab()
+                    self.assertEqual(w._display_state, initial)
+                    action = 'collapse' if initial == 'expanded' else 'expand-pill'
+                    rect = next(r for r,k,_ in w._hit_regions if k == action)
+                    QTest.mouseClick(w, Qt.LeftButton, pos=(rect.center()*w.render_scale).toPoint())
+                    expected = 'pill' if initial == 'expanded' else 'expanded'
+                    self.assertEqual(w._display_state, expected)
+                    rect = w.geometry()
+                    saved = path.read_bytes()
+                    bg = dict(active, foreground_pid=9999, foreground_hwnd=9999)
+                    minimized = dict(targets=1, minimized=1, frames=[])
+                    with patch.object(w.desktop_colors, 'is_uncovered', return_value=False):
+                        for away in (bg, minimized, bg):
+                            w.accept_frames(away)
+                            self.assertFalse(w.visible)
+                            w.accept_frames(active)
+                            w.grab()
+                            self.assertTrue(w.visible)
+                            self.assertEqual(w.view_mode, 'auto')
+                            self.assertEqual((w._display_state, w.geometry()), (expected, rect))
+                            self.assertEqual(path.read_bytes(), saved)
+                finally:
+                    self.close_qt_window(app, w)
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
+    def test_hover_preview_does_not_become_a_saved_click_when_switching_apps(self):
+        from PySide6.QtWidgets import QApplication
+        from hud_qt import QtHUDWindow
+        from skins import read_preferences
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            w = QtHUDWindow(home=root/'home', data=root/'data', start_services=False)
+            try:
+                w.follow = w.loading = False
+                w.set_view_mode('auto')
+                w.set_hover_opens_panel(True)
+                w.accept_frames(self.frame(440))
+                w.hover = True
+                w._commit_hover_expand()
+                self.assertTrue(w.panel_open)
+                w.save_preferences()
+                self.assertFalse(read_preferences(w.preferences_path)['panel_open'])
+                w.accept_frames(dict(targets=1, minimized=1, frames=[]))
+                w.accept_frames(self.frame(440))
+                self.assertEqual(w._display_state, 'pill')
+            finally:
+                self.close_qt_window(app, w)
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
     def test_click_reuses_pinned_bounds_without_pinning_and_collapses_back_to_input(self):
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication
