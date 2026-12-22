@@ -7,9 +7,11 @@ import re
 import subprocess
 import tempfile
 import time
+import tomllib
+from urllib.parse import urlsplit
 
 from astra_watch import TARGET, probe_effort
-from local_io import desktop_codex as native_codex
+from local_io import cli_version, desktop_codex as native_codex
 from lifecycle import KillJob
 
 
@@ -68,6 +70,13 @@ def _replacement_note(one):
     return '拒绝后换题 · ' + '，'.join(notes) if notes else ''
 
 
+def _model_unavailable(sample):
+    if sample.get('errorCode') == 'model_not_found':
+        return True
+    error = str(sample.get('error', '')).lower()
+    return 'model_not_found' in error or 'model is not supported when using codex' in error
+
+
 def _number_slots(one):
     """保留题号和计分顺序，不把未通过校验的 CLI 文本或错误写入历史。"""
     items = one.get('samples', [])
@@ -91,6 +100,8 @@ def _number_slots(one):
                 digits = ' '.join(re.findall('[0-9]+', original))
                 if digits != text:
                     raw = digits
+        elif _model_unavailable(item):
+            issue = 'model_not_found'
         else:
             issue = '服务端拒绝' if item.get('promptRejected') else '未取得有效数字'
         slots.append(dict(text=text, expected_count=expected, raw=raw, issue=issue))
@@ -106,6 +117,12 @@ def read_result(raw, code):
         result = one.get('analysis') or {}
         rows = result.get('results') or []
         note = _replacement_note(one)
+        failed = [str(i) for i, sample in enumerate(one.get('samples', []), 1)
+                  if _model_unavailable(sample)]
+        if failed or _model_unavailable(one):
+            groups = '第 ' + '、'.join(failed) + ' 组' if failed else '本批'
+            raise ProbeError('模型不可用', f'{groups} model_not_found · 当前登录线路不支持 {TARGET} 或无访问权限。'
+                             '请核对模型和服务商设置，不会自动换题或切换模型。')
         if result.get('decision') == 'not_model':
             raise RejectedSample(note)
         if code or not rows or report.get('scored_rounds') != 1:
@@ -191,11 +208,63 @@ def _probe_home(home, workspace):
     return profile, False
 
 
+def _provider_env(home, provider, env):
+    """只信任用户主目录中当前选中的服务商，不执行配置命令或载入工作区配置。"""
+    config = home/'config.toml'
+    try:
+        settings = tomllib.loads(config.read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        settings = {}
+    except (OSError, ValueError):
+        raise ProbeError('配置异常', '无法核对 Codex 服务商配置，未发起请求。') from None
+    active = settings.get('model_provider', 'openai')
+    if active == 'openai' and provider in ('', 'openai'):
+        if settings.get('openai_base_url'):
+            raise ProbeError('线路待核对', '检测到自定义 OpenAI 地址，无法确认原对话线路，未发起请求。')
+        return
+    if not provider or provider != active or not re.fullmatch('[a-zA-Z0-9_-]{1,64}', provider):
+        raise ProbeError('线路待核对', '原对话与当前服务商配置不一致。请在当前线路发送一条新消息后再测。')
+    providers = settings.get('model_providers')
+    row = providers.get(provider) if isinstance(providers, dict) else None
+    if not isinstance(row, dict) or row.get('wire_api', 'responses') != 'responses':
+        raise ProbeError('线路待核对', f'缺少 {provider} 的 Responses 线路配置，未回退到其他服务商。')
+    if any(row.get(k) for k in ('experimental_bearer_token', 'http_headers', 'env_http_headers',
+                                'query_params', 'auth', 'auth_command')):
+        raise ProbeError('线路待核对', '该线路含额外认证或自定义请求参数，无法隔离复用。未发送请求。')
+    url = row.get('base_url')
+    try:
+        parsed = urlsplit(url if isinstance(url, str) else '')
+        local = parsed.hostname in ('localhost', '127.0.0.1', '::1')
+        valid = (parsed.hostname and (parsed.scheme == 'https' or local and parsed.scheme == 'http')
+                 and not (parsed.username or parsed.password or parsed.query or parsed.fragment)
+                 and re.fullmatch(r'[/A-Za-z0-9_.-]*', parsed.path) and 'sk-' not in parsed.path.lower()
+                 and not any(c.isspace() or c in '\\@?#' for c in url)
+                 and parsed.port != 0)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ProbeError('线路待核对', '服务商地址不可用。仅支持 HTTPS 或本机回环地址，不传递地址中的凭据和查询参数。')
+    options = dict(name=provider, base_url=url, wire_api='responses')
+    if 'requires_openai_auth' in row:
+        if type(row['requires_openai_auth']) is not bool:
+            raise ProbeError('配置异常', '服务商认证设置无效。')
+        options['requires_openai_auth'] = row['requires_openai_auth']
+    if 'env_key' in row:
+        key = row['env_key']
+        if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key) or not os.getenv(key):
+            raise ProbeError('登录异常', '当前服务商所需的认证环境变量不可用，未发起请求。')
+        # 固定子进程变量名，防止配置中的变量名覆盖 PATH、NODE_OPTIONS 等运行环境。
+        options['env_key'] = 'ASTRA_PROVIDER_API_KEY'
+        env['ASTRA_PROVIDER_API_KEY'] = os.environ[key]
+    env['ASTRA_PROVIDER'] = json.dumps(options, ensure_ascii=False)
+
+
 class Detection:
-    def __init__(self, samples=None, *, effort='', home=None):
+    def __init__(self, samples=None, *, effort='', home=None, provider=''):
         self.manual = samples is not None
         self.used_compat = False
         self.effort = probe_effort(effort)
+        self.cli_version = ''
         if not self.manual and not self.effort:
             raise ValueError('当前轮次没有可用的推理档位，未发起请求。')
         self.start = time.monotonic()
@@ -220,17 +289,23 @@ class Detection:
                 path.write_text(json.dumps(samples), encoding='utf-8')
                 command.extend(['--input', str(path)])
             else:
+                # 先校验线路，再启动任何 CLI 子进程。
+                provider_env = {}
+                _provider_env(home, provider, provider_env)
                 # 通用重试保持关闭，只有明确的题目拒绝允许在原位置换题一次。
-                command.extend(['--codex-cli-path', str(native_codex()), '--model', TARGET,
+                executable = native_codex(for_probe=True)
+                self.cli_version = cli_version(executable)
+                command.extend(['--codex-cli-path', str(executable), '--model', TARGET,
                                 '--effort', self.effort, '--count', str(PROBE_COUNT), '--repeat', '1',
                                 '--parallel', str(PROBE_COUNT), '--retries', '0',
                                 '--timeout', str(REQUEST_TIMEOUT)])
-            # 只传 Windows 启动与网络环境，不传 API 密钥、工作目录或当前对话标识。
+            # 不继承整套环境；自定义线路只按配置引用单个认证变量。
             allowed = {'SYSTEMROOT', 'WINDIR', 'PATH', 'PATHEXT', 'COMSPEC', 'USERPROFILE',
                        'USERNAME', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'PROGRAMDATA',
                        'PROGRAMFILES', 'HOMEDRIVE', 'HOMEPATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'}
             env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
             if not self.manual:
+                env.update(provider_env)
                 profile, self.used_compat = _probe_home(home, Path(self.temp.name))
                 env['CODEX_HOME'] = str(profile)
                 env['ASTRA_REPLACE_REJECTED_SAMPLE'] = '1'

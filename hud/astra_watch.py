@@ -11,6 +11,13 @@ TARGET = 'gpt-6.3-astra'
 PROBE_EFFORTS = {'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'}
 
 
+def provider_id(meta):
+    value = meta.get('model_provider')
+    if value is None:
+        return ''
+    return value if isinstance(value, str) and re.fullmatch('[a-zA-Z0-9_-]{1,64}', value) else '?'
+
+
 def probe_effort(value):
     if value == 'extra_high':
         return 'xhigh'
@@ -177,6 +184,7 @@ def watch_turn(tail, ident):
                       or tail.read_warning or row.failed)
     model_label, effort_label = _join(models), _join(map(effort_text, efforts + settings_efforts))
     summary = dict(turn=ident, start=row.start, settings=_join(expected), probe_effort=probe_effort(last_effort),
+                   provider=row.provider,
                    current_model=last, current_effort=last_effort,
                    number_sample=row.number_sample, setting_effort=_join(map(effort_text, settings_efforts)),
                    effort=effort_label, models=model_label, routes=routes, fingerprints=fps,

@@ -1,8 +1,7 @@
 diff --git a/bin/detect-a0cx715z.js b/bin/detect-a0cx715z.js
-index 69bbe9a..2c3dade 100644
 --- a/bin/detect-a0cx715z.js
 +++ b/bin/detect-a0cx715z.js
-@@ -62,6 +62,10 @@ async function requestCodexCliSample(executable, options, challenge, signal, upd
+@@ -62,6 +62,10 @@
      const args = [
        "exec",
        "--strict-config",
@@ -13,7 +12,7 @@ index 69bbe9a..2c3dade 100644
        "--json",
        "--skip-git-repo-check",
        "--sandbox",
-@@ -73,7 +77,7 @@ async function requestCodexCliSample(executable, options, challenge, signal, upd
+@@ -73,10 +77,16 @@
        "--model",
        options.config.model,
        "-c",
@@ -22,7 +21,27 @@ index 69bbe9a..2c3dade 100644
      ];
      if (options.config.effort)
        args.push("-c", `model_reasoning_effort=${JSON.stringify(options.config.effort)}`);
-@@ -137,6 +141,8 @@ async function requestCodexCliSample(executable, options, challenge, signal, upd
++    if (process.env.ASTRA_PROVIDER) {
++      const provider = JSON.parse(process.env.ASTRA_PROVIDER);
++      const fields = Object.entries(provider).map(([key, value]) => key + "=" + JSON.stringify(value));
++      args.push("-c", "model_provider=" + JSON.stringify(provider.name),
++        "-c", "model_providers." + provider.name + "={" + fields.join(",") + "}");
++    }
+     args.push("-");
+     const child = spawn(executable, args, { cwd: directory, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
+     let stdout = "", stderr = "", timedOut = false, exited = false;
+@@ -131,12 +141,19 @@
+         errors.push(`Invalid JSON on stdout line ${index + 1}.`);
+         continue;
+       }
++      if (event.type === "turn.failed" || event.type === "error") {
++        const err = record(event.error);
++        if ([err.code, err.codex_error_info, event.code, event.codex_error_info].includes("model_not_found"))
++          sample.errorCode = "model_not_found";
++      }
+       if (event.type === "thread.started" && typeof event.thread_id === "string") {
+         sample.transportSessionId = event.thread_id;
+       } else if (event.type === "turn.completed") {
          turnCompleted = true;
        } else if (event.type === "turn.failed") {
          const detail = record(event.error);
@@ -31,7 +50,7 @@ index 69bbe9a..2c3dade 100644
          errors.push(cleanText(typeof detail.message === "string" ? detail.message : "Codex CLI turn failed."));
        } else if (event.type === "error") {
          errors.push(cleanText(typeof event.message === "string" ? event.message : "Codex CLI reported an error."));
-@@ -154,6 +160,8 @@ async function requestCodexCliSample(executable, options, challenge, signal, upd
+@@ -154,6 +171,8 @@
      }
      const numbers = parseNumbers(finalText);
      sample.rawText = finalText;
@@ -40,7 +59,7 @@ index 69bbe9a..2c3dade 100644
      sample.text = finalText;
      sample.count = numbers.length;
      if (signal.aborted)
-@@ -166,6 +174,9 @@ async function requestCodexCliSample(executable, options, challenge, signal, upd
+@@ -166,8 +185,16 @@
        errors.push("Codex CLI did not complete its turn.");
      if (!finalText)
        errors.push("Codex CLI returned no final agent message.");
@@ -49,12 +68,18 @@ index 69bbe9a..2c3dade 100644
 +      sample.promptRejected = true;
      if (errors.length && result.stderr.trim())
        errors.push(result.stderr.trim());
++    if (sample.errorCode || errors.some(msg => /model_not_found|model is not supported when using codex/i.test(msg))) {
++      sample.errorCode = "model_not_found";
++      sample.promptRejected = false;
++      throw new Error("model_not_found");
++    }
      if (errors.length)
+       throw new Error([...new Set(errors)].join(" "));
+     if (!options.strict && numbers.length >= challenge.expected_count) {
 diff --git a/bin/fpd-rx6pg6c2.js b/bin/fpd-rx6pg6c2.js
-index 3a2cf8e..cc072ae 100644
 --- a/bin/fpd-rx6pg6c2.js
 +++ b/bin/fpd-rx6pg6c2.js
-@@ -414,12 +414,14 @@ var LANGUAGES = {
+@@ -414,12 +414,14 @@
      start: "Bắt đầu xuất trực tiếp từ giá trị đầu tiên đã chọn; không lặp lại số lượng, phạm vi hay hướng dẫn trước chuỗi."
    }
  };
@@ -72,7 +97,7 @@ index 3a2cf8e..cc072ae 100644
        expected_count: length,
        prompt: [
          choose(language.openings),
-@@ -490,10 +492,24 @@ async function runRound(round, options, bank, detector, signal, onSample, reques
+@@ -490,10 +492,24 @@
    const worker = async () => {
      while (!signal.aborted && next < round.challenges.length) {
        const index = next++;

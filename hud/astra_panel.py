@@ -408,12 +408,14 @@ class ModelPanel(QDialog):
             self.probe_timer.stop()
 
     def refresh_effort(self):
-        current = visible_watch(self.host).get('probe_effort')
+        watch = visible_watch(self.host)
+        current = watch.get('probe_effort')
         effort = self.task.effort if self.task and not self.task.manual else current
         if self.stack.currentIndex() == 2:
             self.identity.setText('按触发轮次的推理档位抽检')
         else:
-            self.identity.setText(f'独立抽测  ·  {TARGET_SHORT_LABEL}  /  ' + effort_text(effort))
+            provider = self.pending_probe.source.provider if self.pending_probe else watch.get('provider')
+            self.identity.setText(f"独立抽测  ·  {TARGET_SHORT_LABEL} / {effort_text(effort)} · {provider or '默认'}")
         if self.host.auto_probe.running:
             self.run_btn.setEnabled(False)
             self.run_btn.setText('自动抽检中 · 本批结束后可手动抽测')
@@ -446,11 +448,12 @@ class ModelPanel(QDialog):
                 auto = self.host.auto_probe
                 if auto.login != auth_signature(auto.home):
                     raise ValueError('登录状态已变化，请重新打开面板。')
-                self.task = Detection(effort=effort, home=auto.home)
-                source = Turn(self.host.thread, watch['turn'], time.time(), False, effort)
+                provider = watch.get('provider', '')
+                self.task = Detection(effort=effort, home=auto.home, provider=provider)
+                source = Turn(self.host.thread, watch['turn'], time.time(), False, effort, provider)
                 self.pending_probe = Probe(source, '手动三次', '抽测中', manual=True, attempts=1)
         except ValueError as exc:
-            self.result_title.setText('未开始')
+            self.result_title.setText(exc.status if isinstance(exc, ProbeError) else '未开始')
             self.result_msg.setText(str(exc))
             return
         except OSError as exc:
@@ -508,13 +511,15 @@ class ModelPanel(QDialog):
 
     def finish_probe(self, status='', detail=''):
         used_compat = bool(self.task and self.task.used_compat)
+        cli_version = getattr(self.task, 'cli_version', '')
         if self.task:
             self.task.close()
             self.task = None
         if self.pending_probe:
             if status:
                 self.pending_probe.status, self.pending_probe.detail = status, detail
-            self.host.auto_probe.record(self.pending_probe, used_compat=used_compat)
+            self.host.auto_probe.record(self.pending_probe, used_compat=used_compat,
+                                        cli_version=cli_version)
             latest = self.host._latest_probe()
             if latest is self.pending_probe or self.host.thread != self.sample_thread:
                 self.show_samples(latest, follow=True)
@@ -637,7 +642,7 @@ class ModelPanel(QDialog):
             self.rate.blockSignals(False)
         self.rate.setDisabled(self.host._demo_mode)
         self.request_hint.setText(f'每次命中会向 {TARGET_SHORT_LABEL} 并发请求 {PROBE_COUNT} 次。仅被拒的组换语言补测一次，'
-                                  '每批最多 6 次，均消耗额度。不发送聊天正文，档位未知时跳过。')
+                                  '每批最多 6 次，消耗额度或 API 费用。不发送聊天正文，档位未知时跳过。')
         self.auto_mode.setText('当前模式  ·  ' + auto.mode)
         self.all_off.setEnabled(enabled and not self.host._demo_mode)
         for toggle, checked in zip(self.toggles, (auto.daily, auto.new, auto.random)):
@@ -650,6 +655,9 @@ class ModelPanel(QDialog):
             if auto.daily:
                 today = time.strftime('%Y-%m-%d')
                 hint = ('今日首轮已触发。' if auto.last_daily == today else '等待今日首轮。') + hint
+        provider = visible_watch(self.host).get('provider') or 'openai'
+        if enabled and provider in auto.paused_providers:
+            hint = f'{provider} 返回 model_not_found，已暂停该线路。核对设置后手动抽测，取得排名后恢复。'
         self.auto_hint.setText('演示模式不启动自动抽检。' if self.host._demo_mode else auto.history_error or auto.error or hint)
         self.stop_auto.setEnabled(bool(auto.running))
         self.refresh_records()
@@ -710,7 +718,7 @@ class ModelPanel(QDialog):
         self.probe_records.setFixedHeight(116)
         line.addWidget(self.probe_records)
         line.addWidget(label(f'独立抽测  ·  {TARGET_LABEL}', 'section'))
-        line.addWidget(label(f'并发 {PROBE_COUNT} 组，仅被拒的组换语言补测一次。最多 6 次，均消耗额度，不发聊天正文。',
+        line.addWidget(label(f'并发 {PROBE_COUNT} 组，仅被拒的组换语言补测一次。最多 6 次，不发聊天正文。自定义线路可能按 API 计费。',
                              'note', True))
         self.run_btn = button(f'并发抽测 {PROBE_COUNT} 组 · 使用额度', lambda: self.run_probe(False), 'primary')
         self.stop_btn = button('停止', self.cancel)

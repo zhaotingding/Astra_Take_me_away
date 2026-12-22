@@ -328,7 +328,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if settings.status() != settings.Status.NoError:
             self._show_toast('安装标记清除失败，未发起抽检。', seconds=5)
         elif enabled:
-            auto.queue_install(reason, self.thread, watch['turn'], effort)
+            auto.queue_install(reason, self.thread, watch['turn'], effort, watch.get('provider', ''))
 
     def _quota_notice(self, message):
         self._show_toast(message, seconds=3)

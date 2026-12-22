@@ -14,7 +14,7 @@ import time
 from copy import deepcopy
 from heapq import nlargest
 from catalog import foreign_rollout_name
-from astra_watch import QUESTION_PATTERN, capture_answer
+from astra_watch import QUESTION_PATTERN, capture_answer, provider_id
 from costs import price_identity
 from turn_stats import TurnClock, context_snapshot
 from context_mix import ContextMix, count_item
@@ -120,6 +120,7 @@ class TurnRecord:
     complete: bool = False
     completion_conflict: bool = False
     clock: TurnClock = field(default_factory=TurnClock)
+    provider: str = ''
     elapsed_anchor: tuple | None = None
     fallback: dict = field(default_factory=zero)
     canonical: dict = field(default_factory=zero)
@@ -442,6 +443,7 @@ class SessionTelemetry:
                     typ = obj.get('type')
                     if typ == 'session_meta':
                         state['owner'] = payload.get('id')
+                        state['provider'] = provider_id(payload)
                         if payload.get('forked_from_id') or payload.get('forked_from_thread_id'):
                             state['fork_at'] = timestamp(obj.get('timestamp'))
                         continue
@@ -471,6 +473,7 @@ class SessionTelemetry:
                             }
                     if typ == 'turn_context':
                         state['turn'] = payload.get('turn_id') or state['turn']
+                        payload.setdefault('model_provider', state.get('provider') or None)
                     if payload.get('type') in ('task_started', 'turn_started'):
                         state['turn'] = payload.get('turn_id') or state['turn']
                     pending.append((at or 0, obj.get('ordinal') or 0, obj, state['turn']))
@@ -553,7 +556,12 @@ class SessionTelemetry:
         self._price_context(ident, p, at)
         # 对照用的原始设置单独保留，改路后的计价模型不能覆盖它。
         if ident:
-            contexts = self._turn(ident).watch_contexts
+            row = self._turn(ident)
+            provider = provider_id(p)
+            if provider and provider != row.provider:
+                row.provider = provider
+                self.price_revision += 1
+            contexts = row.watch_contexts
             context = (at or 0, *price_identity(p))
             if context not in contexts:
                 contexts.append(context)

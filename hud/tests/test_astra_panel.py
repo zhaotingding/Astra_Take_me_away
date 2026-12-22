@@ -127,12 +127,43 @@ class PanelTests(unittest.TestCase):
         self.assertIn('High', panel.identity.text())
         with patch('astra_panel.Detection') as run:
             QTest.mouseClick(panel.run_btn, Qt.LeftButton)
-            run.assert_called_once_with(effort='high', home=self.win.meter.home)
+            run.assert_called_once_with(effort='high', home=self.win.meter.home, provider='')
             self.assertIn('并发采集 3 组', panel.result_msg.text())
             panel.cancel()
         QTest.mouseClick(panel.live_tab, Qt.LeftButton)
         self.assertIn('High', panel.identity.text())
         self.assertNotIn('Max', panel.message.text())
+
+    def test_custom_provider_follows_current_turn_and_explains_unsupported_model(self):
+        import json
+        from dubias_local import ProbeError
+        path = self.win.meter.home.parent/'rollout.jsonl'
+        events = [
+            ('session_meta', dict(id='local', model_provider='custom')),
+            ('event_msg', dict(type='task_started',turn_id='t')),
+            ('turn_context', dict(model=TARGET, effort='high', turn_id='t')),
+        ]
+        path.write_text(''.join(json.dumps(dict(type=k, payload=v))+'\n' for k,v in events))
+        self.win.accept_tail(SessionTelemetry(path, 'local').poll())
+        self.click_region('model-probe')
+        panel = self.win._watch_dialog
+        self.assertIn('custom', panel.identity.text())
+        with patch('astra_panel.Detection') as run:
+            task = run.return_value
+            task.manual = task.used_compat = False
+            task.cli_version = '0.179.0'
+            task.start = 1
+            task.effort = 'high'
+            task.proc.poll.return_value = 0
+            task.read.side_effect = ProbeError('模型不可用', 'model_not_found')
+            QTest.mouseClick(panel.run_btn, Qt.LeftButton)
+            run.assert_called_once_with(effort='high',home=self.win.meter.home,provider='custom')
+            panel.poll_probe()
+            self.assertIn('模型不可用',panel.result_title.text())
+            self.assertIn('model_not_found',panel.result_msg.text())
+            row = panel.probe_records.topLevelItem(0)
+            self.assertIn('线路 custom',row.toolTip(4))
+            self.assertNotEqual(row.text(7),'可重试')
 
     def test_manual_probe_adapts_to_link_denial_with_one_click(self):
         from PySide6.QtWidgets import QCheckBox
@@ -177,7 +208,7 @@ class PanelTests(unittest.TestCase):
             panel.refresh_effort()
             self.assertTrue(panel.run_btn.isEnabled())
             QTest.mouseClick(panel.run_btn, Qt.LeftButton)
-            run.assert_called_once_with(effort='high', home=self.win.meter.home)
+            run.assert_called_once_with(effort='high', home=self.win.meter.home, provider='')
             panel.cancel()
 
     def test_first_launch_auto_tab_and_disable(self):
@@ -339,7 +370,7 @@ class PanelTests(unittest.TestCase):
         settings = QSettings(marker, QSettings.IniFormat)
         settings.setValue('PendingProbe', 'install')
         win.arm_install_probe(settings)
-        watch = dict(turn='current', probe_effort='high')
+        watch = dict(turn='current', probe_effort='high', provider='custom')
         win._check_install_probe(watch, False)
         self.assertEqual(win.install_reason, '安装抽检')
         win.meter.home.mkdir(parents=True, exist_ok=True)
@@ -373,7 +404,7 @@ class PanelTests(unittest.TestCase):
             win.arm_install_probe(QSettings(marker, QSettings.IniFormat))
             win._check_install_probe(watch, False)
             auto.tick()
-            detect.assert_called_once_with(home=auto.home, effort='high')
+            detect.assert_called_once_with(home=auto.home, effort='high', provider='custom')
             # 同版本重装产生新标记，即使当前对话未改变也应再测。
             settings.setValue('PendingProbe', 'update')
             win.arm_install_probe(settings)

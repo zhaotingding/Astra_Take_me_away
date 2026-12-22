@@ -14,7 +14,7 @@ import time
 from local_io import write_json_atomic
 from accounts import auth_signature, timestamp
 from catalog import local_rollout
-from astra_watch import TARGET, probe_effort
+from astra_watch import TARGET, probe_effort, provider_id
 from costs import price_identity
 from dubias_local import BATCH_TIMEOUT, PROBE_COUNT, Detection, ProbeError
 from routing import UUID
@@ -40,6 +40,7 @@ class Turn:
     at: float
     first: bool
     effort: str = ''
+    provider: str = ''
 
 
 class DesktopTurns:
@@ -89,9 +90,9 @@ class DesktopTurns:
 
     def _append(self, path, thread, created, turns):
         stat = path.stat()
-        inode, offset, owner = self.offsets.get(path, (None, 0, None))
+        inode, offset, owner, provider = self.offsets.get(path, (None, 0, None, ''))
         if inode != stat.st_ino or stat.st_size < offset:
-            offset, owner = 0, None
+            offset, owner, provider = 0, None, ''
         if stat.st_size == offset:
             return
         with path.open('rb') as stream:
@@ -114,12 +115,14 @@ class DesktopTurns:
                 p = obj['payload']
                 if obj.get('type') == 'session_meta':
                     owner = p.get('id')
+                    provider = provider_id(p)
                     continue
                 if owner == thread and obj.get('type') == 'turn_context':
                     ident = p.get('turn_id')
                     turn = self.pending.pop((thread, ident), None) if isinstance(ident, str) else None
                     if turn:
                         turn.effort = probe_effort(price_identity(p)[2])
+                        turn.provider = provider_id(p) or provider
                         turns.append(turn)
                     continue
                 if (owner != thread or obj.get('type') != 'event_msg'
@@ -134,7 +137,7 @@ class DesktopTurns:
                 at = timestamp(obj.get('timestamp'))
                 if at and self.since < at <= time.time():
                     self.pending.setdefault((thread, ident), Turn(thread, ident, at, first))
-        self.offsets[path] = (stat.st_ino, offset, owner)
+        self.offsets[path] = (stat.st_ino, offset, owner, provider)
 
 
 @dataclass
@@ -244,7 +247,7 @@ def valid_samples(slots):
                            for s in (text, raw))):
             return False
         if not text:
-            if raw or slot['issue'] not in ('服务端拒绝', '未取得有效数字'):
+            if raw or slot['issue'] not in ('服务端拒绝', '未取得有效数字', 'model_not_found'):
                 return False
         elif (slot['issue'] != '' or not 80 <= len(text.split()) <= expected
               or any(len(n) > 3 or not 1 <= int(n) <= 355 for n in text.split())):
@@ -265,6 +268,7 @@ class AutoProbe:
         self.error = ''
         self.queue = deque()
         self.history = deque(maxlen=30)
+        self.paused_providers = set()
         self.history_path = data / 'astra-probe-history.json'
         self.history_error = ''
         if not demo:
@@ -303,6 +307,8 @@ class AutoProbe:
             saved = json.loads(self.history_path.read_text(encoding='utf-8'))
             if saved['login'] != list(self.login):
                 return
+            self.paused_providers = {p for p in saved.get('paused_providers', [])
+                                     if isinstance(p, str) and provider_id({'model_provider': p}) == p}
             for row in saved['records'][:self.history.maxlen]:
                 # 旧自动抽检每次只排名一个样本，旧手动记录可能只有部分成功。
                 row.pop('retry_limit', None)
@@ -312,7 +318,7 @@ class AutoProbe:
                         row['used'] = 1
                 probe = Probe(source=Turn(**row.pop('source')), **row)
                 if not all(isinstance(x, str) for x in (probe.source.thread, probe.source.turn,
-                           probe.source.effort, probe.reason, probe.status, probe.detail, probe.winner, probe.target)):
+                           probe.source.effort, probe.source.provider, probe.reason, probe.status, probe.detail, probe.winner, probe.target)):
                     raise ValueError
                 if (type(probe.attempts) is not int or not 0 <= probe.attempts <= 3
                         or probe.used is not None and (type(probe.used) is not int or not 0 <= probe.used <= PROBE_COUNT)
@@ -334,17 +340,25 @@ class AutoProbe:
             self.history.clear()
             self.history_error = '本地抽检记录读取失败。'
 
-    def record(self, probe, *, used_compat=False):
+    def record(self, probe, *, used_compat=False, cli_version=''):
         if self.login != auth_signature(self.home):
             return
+        if isinstance(cli_version, str) and cli_version:
+            probe.detail = f"线路 {probe.source.provider or 'openai'} · {probe.target} · CLI {cli_version}\n" + probe.detail
         if used_compat:
             probe.detail = '系统限制符号链接，本批沿用原登录目录，可能包含全局 AGENTS.md 指令。\n' + probe.detail
         probe.finished_at = probe.finished_at or time.time()
+        provider = probe.source.provider or 'openai'
+        if probe.status == '模型不可用':
+            self.paused_providers.add(provider)
+        elif probe.winner:
+            self.paused_providers.discard(provider)
         self.history.appendleft(probe)
         if not self.login:
             return
         # 数字样本随批次一起保留和淘汰，不保存题目、对话正文或登录内容。
-        saved = dict(login=self.login, records=[asdict(p) for p in self.history])
+        saved = dict(login=self.login, records=[asdict(p) for p in self.history],
+                     paused_providers=sorted(self.paused_providers))
         try:
             write_json_atomic(self.history_path, saved)
             self.history_error = ''
@@ -355,7 +369,7 @@ class AutoProbe:
         """仅新版批次参与当前对话的灯色、完成时间与首行置顶。"""
         if thread:
             return max((p for p in self.history if not p.legacy and p.source.thread == thread
-                        and (p.attempts or p.reason in INSTALL_REASONS.values())
+                        and (p.attempts or p.reason in INSTALL_REASONS.values() or p.status == '线路待核对')
                         and p.finished_at and p.status != '已停止'), key=lambda p: p.finished_at, default=None)
 
     @property
@@ -412,7 +426,7 @@ class AutoProbe:
         if self.running and not enabled(self.running):
             self.cancel()
 
-    def queue_install(self, reason, thread, turn, effort):
+    def queue_install(self, reason, thread, turn, effort, provider=''):
         # 与同一轮命中的自动抽检共用一批，不复用启动前的旧结果。
         key = (thread, turn)
         if key in self.seen:
@@ -425,7 +439,7 @@ class AutoProbe:
                 return
         # 安装时读到的可能是昨天的对话。等桌面确实上报新消息，再计入每日首轮。
         self.install_turn = key
-        self.queue.appendleft(Probe(Turn(thread, turn, time.time(), False, effort), reason))
+        self.queue.appendleft(Probe(Turn(thread, turn, time.time(), False, effort, provider), reason))
 
     def consider(self, turns):
         for t in turns:
@@ -479,7 +493,11 @@ class AutoProbe:
             self.running = self.queue.popleft()
             try:
                 source = self.running.source
-                self.task = Detection(effort=source.effort, home=self.home)
+                if (source.provider or 'openai') in self.paused_providers:
+                    # 不重复发请求，也不让跳过记录冲掉原始错误与数字样本。
+                    self.running = None
+                    return
+                self.task = Detection(effort=source.effort, home=self.home, provider=source.provider)
                 self.running.attempts = 1
                 self.running.status = '抽测中'
             except ProbeError as exc:
@@ -508,7 +526,8 @@ class AutoProbe:
             self.task.close()
         self.running.status = status
         self.running.detail = detail
-        self.record(self.running, used_compat=bool(self.task and self.task.used_compat))
+        self.record(self.running, used_compat=bool(self.task and self.task.used_compat),
+                    cli_version=getattr(self.task, 'cli_version', ''))
         self.task = self.running = None
 
     def cancel(self):
@@ -525,6 +544,7 @@ class AutoProbe:
         self.cancel()
         self.history.clear()
         self.history_error = ''
+        self.paused_providers.clear()
         previous = self.login
         self.login = auth_signature(self.home)
         # 浮窗先于 Codex 启动时，首次登录与已登录的新装使用同一默认值。换号仍停用。

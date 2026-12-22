@@ -30,6 +30,66 @@ class DetectionTests(unittest.TestCase):
             os.utime(store, (1000, 1000))
             self.assertEqual(native_codex(), classic.resolve())
 
+    def test_probe_prefers_newer_cli_even_when_older_binary_was_copied_last(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'LOCALAPPDATA':folder}):
+            root = Path(folder)/'OpenAI/Codex/bin'
+            versions = {}
+            for n,version in enumerate(('0.179.0', '0.165.0')):
+                p = root/str(n)/'codex.exe'
+                p.parent.mkdir(parents=True)
+                p.touch()
+                os.utime(p, (500+n, 500+n))
+                versions[p.resolve()] = version
+            with patch('local_io.cli_version', side_effect=versions.get):
+                self.assertEqual(versions[native_codex(for_probe=True)], '0.179.0')
+
+    def test_only_matching_configured_provider_and_referenced_key_are_forwarded(self):
+        with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex',return_value='codex.exe'), \
+                patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn, \
+                patch.dict(os.environ, {'TEST_API_KEY':'local-token', 'OPENAI_API_KEY':'unrelated'}):
+            home = Path(folder)
+            (home/'auth.json').touch()
+            config = home/'config.toml'
+            config.write_text('model_provider="custom"\n[model_providers.custom]\n'
+                              'base_url="http://127.0.0.1:9000/v1"\nenv_key="TEST_API_KEY"\n'
+                              '[mcp_servers.extra]\ncommand="never-run"\n')
+            before = config.read_bytes()
+            task = Detection(effort='high', home=home, provider='custom')
+            try:
+                env = spawn.call_args.kwargs['env']
+                options = json.loads(env['ASTRA_PROVIDER'])
+                self.assertEqual(options['name'], 'custom')
+                self.assertEqual(env[options['env_key']], 'local-token')
+                self.assertNotIn('OPENAI_API_KEY',env)
+                self.assertNotIn('never-run',str(env))
+                self.assertNotIn('local-token',str(spawn.call_args.args))
+                self.assertNotIn('local-token',str(options))
+                self.assertEqual(before,config.read_bytes())
+            finally:
+                task.close()
+            spawn.reset_mock()
+            for provider in ('','other','openai'):
+                with self.assertRaisesRegex(ProbeError,'不一致'):
+                    Detection(effort='high',home=home,provider=provider)
+            for change in ('http://remote.example/v1','https://a:b@example.com','https://example.com/v1?key=secret'):
+                config.write_text('model_provider="custom"\n[model_providers.custom]\nbase_url="'+change+'"\n')
+                with self.assertRaises(ProbeError):
+                    Detection(effort='high',home=home,provider='custom')
+            spawn.assert_not_called()
+
+    def test_model_unavailable_keeps_slot_codes_without_raw_errors_or_false_retry(self):
+        for failure in (dict(errorCode='model_not_found'), dict(error='model_not_found'),
+                        dict(error="The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.")):
+            samples = [dict(state='failed',expectedCount=300,rawText='not digits',**failure) for _ in range(3)]
+            samples[0]['error'] = samples[0].get('error','') + ' private_error'
+            with self.assertRaises(ProbeError) as caught:
+                read_result(json.dumps(dict(scored_rounds=0,rounds=[dict(samples=samples)])), 1)
+            error = caught.exception
+            self.assertEqual(error.status,'模型不可用')
+            self.assertIn('model_not_found',str(error))
+            self.assertNotIn('private_error',str(error))
+            self.assertEqual([s['issue'] for s in error.samples], ['model_not_found']*3)
+
     def test_input_accepts_only_numeric_samples(self):
         for bad in ([''], ['1 2'], ['hello ' + '1 ' * 100], ['1 ' * 100 + '356']):
             with self.subTest(sample=bad), self.assertRaises(ValueError):
