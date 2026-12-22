@@ -8,7 +8,9 @@
 
 在 Codex 对话旁查看生成速度、上下文占用和剩余额度。展开浮窗，可以追踪一轮对话的时间花在哪里、哪些内容占用了上下文，以及用量日志里的模型是否与当时的设置一致。
 
-**v1.2.2** 修复切回 Codex 原生登录后，Dubias 仍因 `custom` 缺少地址而无法抽测的问题。手动和自动抽检遇到线路配置问题时，按钮旁显示原因，历史记录标明模型请求为 0 次。[抽检线路说明](使用说明.md#自动抽检)
+**v1.2.2** 小窗会避开覆盖它的前台应用，切回 Codex 恢复上次手动展开或收起的状态。额度提示改用常规字重，四种视图都能显示后台收到的下载图标。切换到缺少本机日志的对话时保留账户额度，仅显示已确认归属的对话记录。费用区的小蚂蚁可打开 AntTrail。
+
+切回原生登录后，符合条件的 `custom` 线路可交给 Codex 解析默认地址。Dubias 在预检阶段停止时，按钮旁显示原因，历史标明模型请求为 0 次。[抽检线路说明](使用说明.md#自动抽检)
 
 **v1.2.1** 右上角 × 只收起浮窗。右键选择「彻底退出插件」才会停止后台程序，可从桌面或开始菜单重新启动。安装版约每 10 分钟检查一次稳定版，发现新版本时各视图都会显示一个可点击的蓝色下载箭头。
 
@@ -45,7 +47,9 @@
 
 Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it beside a conversation to see where time went, what fills the context window, and whether local usage records match the model settings for each turn.
 
-**v1.2.2** Dubias now lets Codex resolve the default endpoint for a matching custom provider using native sign-in when no address or conflicting override is configured. Manual and automatic checks show routing errors beside the probe button and record zero model requests when preflight stops.
+**v1.2.2** The input strip and floating capsule hide when another foreground window covers them. The HUD remembers manual expansion and collapse, uses regular weight for pace hints and shows the download icon in all four views. Account quotas stay visible when a chat has no local log. Chat history requires a confirmed match. The ant icon opens AntTrail.
+
+Dubias now lets Codex resolve the default endpoint for a matching custom provider using native sign-in when no address or conflicting override is configured. Manual and automatic checks show routing errors beside the probe button and record zero model requests when preflight stops.
 
 **v1.2.1** The × button collapses the panel. To quit, right-click and select 彻底退出插件. Restart it from the desktop or Start menu. The installed app checks for releases about every 10 minutes. A blue download arrow appears in all views when a new version is available.
 
