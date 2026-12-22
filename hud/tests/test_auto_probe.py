@@ -1,5 +1,5 @@
 """自动抽检只使用模拟会话和模拟请求，不触发真实 CLI。"""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
@@ -95,6 +95,24 @@ class AutoProbeTests(unittest.TestCase):
         self.assertFalse(self.auto.queue)
         self.detect.assert_not_called()
 
+    def test_first_chat_waits_for_its_effort_across_threads(self):
+        auto = self.auto
+        auto.configure(False, False, daily=True)
+        auto.source = DesktopTurns(self.home, self.now - 10)
+        first_thread, path = self.create(age=500)
+        first = self.append(path, age=1, effort=None)
+        later = self.append(self.create(age=500)[1], effort='low')
+        self.assertEqual(auto.source.scan(), [])
+        with path.open('a') as stream:
+            stream.write(json.dumps(dict(type='turn_context', payload=dict(turn_id=first, effort='high'))) + '\n')
+        events = auto.source.scan()
+        self.assertEqual([event.turn for event in events], [first, later])
+        auto.consider(events)
+        self.assertEqual(len(auto.queue), 1)
+        self.assertEqual(auto.queue[0].source.thread, first_thread)
+        self.assertEqual(auto.queue[0].reason, '每日首轮')
+        self.assertEqual(auto.source.scan(), [])
+
     def test_reader_excludes_retries_agents_cli_and_history(self):
         _, old = self.create(age=500)
         self.append(old, age=200)
@@ -126,8 +144,8 @@ class AutoProbeTests(unittest.TestCase):
         self.detect.assert_not_called()
 
     def test_first_launch_defaults_and_persisted_opt_out(self):
-        self.assertEqual((self.auto.new, self.auto.random, self.auto.percent), (True, True, 20))
-        self.assertEqual(self.auto.mode, '首轮 + 20%')
+        self.assertEqual((self.auto.daily, self.auto.new, self.auto.random, self.auto.percent), (True, True, True, 20))
+        self.assertEqual(self.auto.mode, '每日首轮 + 新对话 + 20%')
         self.assertTrue(self.auto.path.exists())
         self.auto.configure(False, False, 37)
         restored = AutoProbe(self.home, self.home)
@@ -135,12 +153,82 @@ class AutoProbeTests(unittest.TestCase):
         self.assertEqual((restored.mode, restored.percent), ('关闭', 37))
         self.detect.assert_not_called()
 
+    def test_daily_first_message_in_old_chat_survives_restart_and_resets_at_midnight(self):
+        auto = self.auto
+        auto.configure(False, False, daily=True)
+        midnight = (datetime.now() + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        before = midnight.timestamp() - 1
+        auto.source.since = before - 10
+        first = Turn('old', 'one', before, False, 'high')
+        auto.consider([first, first, Turn('second', 'two', before+.1, False, 'low')])
+        self.assertEqual([(p.source, p.reason) for p in auto.queue], [(first, '每日首轮')])
+        auto.tick()
+        self.detect.assert_called_once_with(home=self.home, effort='high')
+        auto.cancel()
+        auto.configure(False, False)
+        auto.configure(False, False, daily=True)
+        restored = AutoProbe(self.home, self.home)
+        self.addCleanup(restored.close)
+        restored.source.since = before
+        self.assertEqual(restored.mode, '每日首轮')
+        restored.consider([Turn('old', 'three', before+.5, False, 'high')])
+        self.assertFalse(restored.queue)
+        restored.consider([Turn('old', 'four', before+1, False, 'medium'),
+                           Turn('new', 'five', before+2, True, 'high')])
+        self.assertEqual([p.source.turn for p in restored.queue], ['four'])
+        self.assertEqual(restored.last_daily, midnight.date().isoformat())
+
+    def test_daily_shares_new_random_and_install_only_for_same_message(self):
+        auto = self.auto
+        auto.configure(True, True, 100, daily=True)
+        at = time.time()+1
+        auto.queue_install('更新抽检', 'old', 'past', 'high')
+        self.assertFalse(auto.last_daily)
+        with patch('auto_probe.secrets.randbelow', return_value=0) as draw:
+            auto.consider([Turn('new', 'one', at, True, 'high'),
+                           Turn('new', 'two', at+1, False, 'high')])
+        self.assertEqual([p.reason for p in auto.queue], ['更新抽检','每日首轮','随机 100%'])
+        draw.assert_called_once_with(100)
+
+    def test_install_on_first_message_consumes_daily_trigger(self):
+        auto = self.auto
+        auto.configure(False, False, daily=True)
+        at = time.time()+1
+        auto.queue_install('安装抽检','a','one','high')
+        auto.consider([Turn('a','one',at,False,'high'), Turn('b','two',at+1,False,'low')])
+        self.assertEqual([p.reason for p in auto.queue], ['安装抽检'])
+        self.assertEqual(auto.last_daily, datetime.fromtimestamp(at).date().isoformat())
+
+    def test_daily_skips_unknown_effort_and_requires_persisted_day(self):
+        self.auto.configure(False, False, daily=True)
+        at = time.time()+1
+        self.auto.consider([Turn('old','none',at,False)])
+        self.assertFalse(self.auto.last_daily)
+        self.assertEqual(self.auto.history[0].status, '已跳过')
+        with patch('auto_probe.write_json_atomic', side_effect=OSError):
+            self.auto.consider([Turn('old','error',at+1,False,'low')])
+        self.assertIn('日期保存失败', self.auto.error)
+        self.assertFalse(self.auto.queue)
+        self.auto.consider([Turn('old','valid',at+2,False,'medium')])
+        self.assertEqual([p.source.turn for p in self.auto.queue], ['valid'])
+
+    def test_legacy_settings_enable_daily_unless_all_off(self):
+        saved = json.loads(self.auto.path.read_text())
+        del saved['daily'], saved['last_daily']
+        for new, random in ((False,False), (True,False), (False,True), (True,True)):
+            saved.update(new=new, random=random, percent=37)
+            self.auto.path.write_text(json.dumps(saved))
+            restored = AutoProbe(self.home, self.home)
+            self.addCleanup(restored.close)
+            self.assertEqual((restored.new, restored.random, restored.percent), (new, random, 37))
+            self.assertEqual(restored.daily, new or random)
+
     def test_demo_cannot_overwrite_settings_or_start_probes(self):
         self.auto.configure(False, False, 37)
         saved = self.auto.path.read_bytes()
         preview = AutoProbe(self.home, self.home, demo=True)
         self.addCleanup(preview.close)
-        self.assertEqual(preview.mode, '首轮 + 20%')
+        self.assertEqual(preview.mode, '每日首轮 + 新对话 + 20%')
         preview.tick()
         preview.configure(True, True)
         self.assertIsNone(preview.future)
@@ -174,7 +262,7 @@ class AutoProbeTests(unittest.TestCase):
             self.auto.configure(True, True, percent)
             restored = AutoProbe(self.home, self.home)
             self.addCleanup(restored.close)
-            self.assertEqual(restored.mode, f'首轮 + {percent}%')
+            self.assertEqual(restored.mode, f'新对话 + {percent}%')
             with patch('auto_probe.secrets.randbelow', side_effect=range(100)):
                 restored.consider([Turn('t', str(i), time.time()+1, False, 'medium') for i in range(100)])
             self.assertEqual(len(restored.queue), percent)
@@ -184,7 +272,7 @@ class AutoProbeTests(unittest.TestCase):
         self.auto.path.write_text(json.dumps(old))
         restored = AutoProbe(self.home, self.home)
         self.addCleanup(restored.close)
-        self.assertEqual(restored.mode, '首轮 + 20%')
+        self.assertEqual(restored.mode, '新对话 + 20%')
         restored.consider([Turn('t', 'old', time.time()+1, True, 'high')])
         self.detect.return_value.proc.poll.return_value = 0
         self.detect.return_value.read.side_effect = RejectedSample()
@@ -235,7 +323,7 @@ class AutoProbeTests(unittest.TestCase):
         (self.home/'auth.json').write_text('{}')
         self.auto.tick()
         self.detect.return_value.close.assert_called_once()
-        self.assertFalse(self.auto.new or self.auto.random or self.auto.history)
+        self.assertFalse(self.auto.enabled or self.auto.history)
         self.assertIsNone(self.auto.running)
 
     def test_failure_not_retried_on_reread(self):

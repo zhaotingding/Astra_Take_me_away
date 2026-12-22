@@ -50,6 +50,7 @@ class DesktopTurns:
         self.offsets = {}
         self.first = {}
         self.pending = {}
+        self.ready = []
 
     def scan(self):
         db = max(self.home.glob('state_*.sqlite'), key=lambda p: p.stat().st_mtime_ns, default=None)
@@ -61,7 +62,7 @@ class DesktopTurns:
                 WHERE updated_at >= ? AND originator='Codex Desktop' AND thread_source='user'
                   AND archived=0 AND agent_role IS NULL AND attached_thread_parent_id IS NULL
             """, (int(self.since),)).fetchall()
-        turns = []
+        turns = self.ready
         for thread, path, created in rows:
             file = local_rollout(self.home, path)
             if not file or not UUID.fullmatch(thread):
@@ -75,7 +76,16 @@ class DesktopTurns:
         for key, turn in list(self.pending.items()):
             if time.time() - turn.at >= 15:
                 turns.append(self.pending.pop(key))
-        return sorted(turns, key=lambda turn: turn.at)
+        # 跨对话按发送时间判首轮，先发的档位尚未写完时，后发的不能抢先。
+        turns.sort(key=lambda turn: turn.at)
+        self.ready = []
+        if self.pending:
+            earliest = min(t.at for t in self.pending.values())
+            for i, turn in enumerate(turns):
+                if turn.at > earliest:
+                    self.ready = turns[i:]
+                    return turns[:i]
+        return turns
 
     def _append(self, path, thread, created, turns):
         stat = path.stat()
@@ -248,7 +258,9 @@ class AutoProbe:
         self.demo = demo
         self.path = data / 'astra-auto.json'
         self.login = auth_signature(home)
-        self.new = self.random = False
+        self.daily = self.new = self.random = False
+        self.last_daily = ''
+        self.install_turn = None
         self.percent = DEFAULT_PERCENT
         self.error = ''
         self.queue = deque()
@@ -263,13 +275,18 @@ class AutoProbe:
         self.source = DesktopTurns(home, time.time())
         if demo:
             # 展示新装默认值，不修改正式配置或启动抽测。
-            self.new = self.random = True
+            self.daily = self.new = self.random = True
             return
         if self.path.exists():
             try:
                 saved = json.loads(self.path.read_text(encoding='utf-8'))
                 if self.login and isinstance(saved, dict) and saved.get('login') == list(self.login):
                     self.new, self.random = saved.get('new') is True, saved.get('random') is True
+                    # 旧版开启过自动抽检才默认加入每日首轮，保留「全部关闭」。
+                    self.daily = saved.get('daily', self.new or self.random) is True
+                    day = saved.get('last_daily')
+                    if isinstance(day, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+                        self.last_daily = day
                     rate = saved.get('percent')
                     if type(rate) is int and 1 <= rate <= 100:
                         self.percent = rate
@@ -277,7 +294,7 @@ class AutoProbe:
                 self.error = '设置读取失败，自动抽检保持关闭。'
         elif self.login:
             # 首次使用即绑定本次登录。之后即使重启时已换号也不沿用默认开关。
-            self.configure(True, True, DEFAULT_PERCENT)
+            self.configure(True, True, DEFAULT_PERCENT, daily=True)
 
     def _load_history(self):
         if not self.login or not self.history_path.is_file():
@@ -342,31 +359,43 @@ class AutoProbe:
                         and p.finished_at and p.status != '已停止'), key=lambda p: p.finished_at, default=None)
 
     @property
-    def mode(self):
-        if self.new:
-            return f'首轮 + {self.percent}%' if self.random else '新对话'
-        return f'随机 {self.percent}%' if self.random else '关闭'
+    def enabled(self):
+        return self.daily or self.new or self.random
 
-    def configure(self, new, random, percent=None):
+    @property
+    def mode(self):
+        modes = []
+        if self.daily:
+            modes.append('每日首轮')
+        if self.new:
+            modes.append('新对话')
+        if self.random:
+            modes.append(f'{self.percent}%' if modes else f'随机 {self.percent}%')
+        return ' + '.join(modes) or '关闭'
+
+    def _save_settings(self, new, random, percent, daily, day):
+        write_json_atomic(self.path, dict(new=new, random=random, login=self.login, percent=percent,
+                                          daily=daily, last_daily=day))
+
+    def configure(self, new, random, percent=None, *, daily=False):
         if self.demo:
             return
         # 只接收生效后的新事件。关掉某一模式时，保留另一模式已经命中的请求。
-        if (new or random) and (not self.login or self.login != auth_signature(self.home)):
+        if (daily or new or random) and (not self.login or self.login != auth_signature(self.home)):
             self.error = '登录状态不可确认，请先检查 Codex 登录。'
             return
         if percent is None:
             percent = self.percent
         if type(percent) is not int or not 1 <= percent <= 100:
             raise ValueError('抽检概率须为 1 到 100 的整数')
-        settings = dict(new=new, random=random, login=self.login, percent=percent)
         try:
-            write_json_atomic(self.path, settings)
+            self._save_settings(new, random, percent, daily, self.last_daily)
             self.percent = percent
             self.error = ''
         except OSError:
             self.error = '保存失败，本次运行已停用。重启前请检查数据目录。'
-            new = random = False
-        self.new, self.random = new, random
+            daily = new = random = False
+        self.daily, self.new, self.random = daily, new, random
         self.source = DesktopTurns(self.home, time.time())
         if self.future:
             self.future.cancel()
@@ -374,7 +403,9 @@ class AutoProbe:
 
         def enabled(item):
             if item.reason in INSTALL_REASONS.values():
-                return new or random
+                return self.enabled
+            if item.reason == '每日首轮':
+                return daily or (new and item.source.first)
             return new if item.reason == '新对话' else random
 
         self.queue = deque(item for item in self.queue if enabled(item))
@@ -392,7 +423,8 @@ class AutoProbe:
             if any((p.source.thread, p.source.turn) == key and p.finished_at >= self.source.since
                    and p.attempts for p in self.history):
                 return
-        self.seen.add(key)
+        # 安装时读到的可能是昨天的对话。等桌面确实上报新消息，再计入每日首轮。
+        self.install_turn = key
         self.queue.appendleft(Probe(Turn(thread, turn, time.time(), False, effort), reason))
 
     def consider(self, turns):
@@ -402,11 +434,24 @@ class AutoProbe:
                 continue
             # 未命中也要记住；重读同一轮不会增加中奖概率。
             self.seen.add(key)
-            if self.new and t.first:
+            day = datetime.fromtimestamp(t.at).date().isoformat()
+            if self.daily and day > self.last_daily:
+                reason = '每日首轮'
+                if t.effort:
+                    # 用发送时的本地日期。排队前落盘，不依赖仅保留 30 批的历史。
+                    try:
+                        self._save_settings(self.new, self.random, self.percent, True, day)
+                    except OSError:
+                        self.error = '每日首轮日期保存失败，本轮未追加抽检。'
+                        continue
+                    self.last_daily = day
+            elif self.new and t.first:
                 reason = '新对话'
             elif self.random and secrets.randbelow(100) < self.percent:
                 reason = f'随机 {self.percent}%'
             else:
+                continue
+            if key == self.install_turn:
                 continue
             if not t.effort:
                 self.record(Probe(t, reason, '已跳过', '未读到本轮支持的推理档位，未发起请求。'))
@@ -414,15 +459,15 @@ class AutoProbe:
             self.queue.append(Probe(t, reason))
 
     def tick(self, manual_busy=False):
-        if self.demo or not (self.new or self.random):
+        if self.demo or not self.enabled:
             return
         if auth_signature(self.home) != self.login:
             self.reset_login()
             return
         if self.future and self.future.done():
             try:
-                self.consider(self.future.result())
                 self.error = ''
+                self.consider(self.future.result())
             except (OSError, ValueError, sqlite3.Error):
                 self.error = '暂时无法读取桌面轮次，等待读取恢复。'
             self.future = None
@@ -484,7 +529,9 @@ class AutoProbe:
         self.login = auth_signature(self.home)
         # 浮窗先于 Codex 启动时，首次登录与已登录的新装使用同一默认值。换号仍停用。
         first_login = previous is None and self.login is not None and not self.path.exists()
-        self.configure(first_login, first_login, DEFAULT_PERCENT)
+        self.last_daily = ''
+        self.install_turn = None
+        self.configure(first_login, first_login, DEFAULT_PERCENT, daily=first_login)
         self.seen.clear()
 
     def close(self):

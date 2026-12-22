@@ -190,7 +190,7 @@ class PanelTests(unittest.TestCase):
         self.click_region('model-watch')
         panel = win._watch_dialog
         QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
-        self.assertEqual([b.isChecked() for b in panel.toggles], [True, True])
+        self.assertEqual([b.isChecked() for b in panel.toggles], [True, True, True])
         self.assertEqual(panel.rate.value(), 20)
         self.assertIn('并发请求 3 次', panel.request_hint.text())
         QTest.mouseClick(panel.all_off, Qt.LeftButton)
@@ -198,7 +198,7 @@ class PanelTests(unittest.TestCase):
         self.addCleanup(restored.close)
         self.assertEqual(restored.mode, '关闭')
 
-    def test_first_login_after_opening_hud_enables_both_defaults(self):
+    def test_first_login_after_opening_hud_enables_all_defaults(self):
         win = self.win
         win.meter.home.mkdir(parents=True, exist_ok=True)
         self.assertEqual(win.auto_probe.mode, '关闭')
@@ -209,7 +209,7 @@ class PanelTests(unittest.TestCase):
             self.click_region('model-watch')
             panel = win._watch_dialog
             QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
-            self.assertEqual([b.isChecked() for b in panel.toggles], [True, True])
+            self.assertEqual([b.isChecked() for b in panel.toggles], [True, True, True])
             self.assertEqual(panel.rate.value(), 20)
             self.assertIn('并发请求 3 次', panel.request_hint.text())
             self.assertIn('仅被拒的组换语言补测一次', panel.request_hint.text())
@@ -221,7 +221,7 @@ class PanelTests(unittest.TestCase):
         auth = win.meter.home/'auth.json'
         auth.touch()
         win.auto_probe.reset_login()
-        self.assertEqual(win.auto_probe.mode, '首轮 + 20%')
+        self.assertEqual(win.auto_probe.mode, '每日首轮 + 新对话 + 20%')
         auth.write_text('different login')
         win.auto_probe.reset_login()
         self.click_region('model-watch')
@@ -230,10 +230,15 @@ class PanelTests(unittest.TestCase):
             QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
             self.assertEqual(panel.stack.currentIndex(), 2)
             self.assertEqual(win.auto_probe.mode, '关闭')
-            for toggle, mode in zip(panel.toggles, ('新对话', '首轮 + 20%')):
+            daily, new, random = panel.toggles
+            QTest.mouseClick(daily, Qt.LeftButton)
+            self.assertEqual(win.auto_probe.mode, '每日首轮')
+            self.assertTrue(panel.all_off.isEnabled())
+            QTest.mouseClick(daily, Qt.LeftButton)
+            for toggle, mode in zip((new, random), ('新对话', '新对话 + 20%')):
                 QTest.mouseClick(toggle, Qt.LeftButton)
                 self.assertEqual(win.auto_probe.mode, mode)
-            QTest.mouseClick(panel.toggles[0], Qt.LeftButton)
+            QTest.mouseClick(new, Qt.LeftButton)
             self.assertEqual(win.auto_probe.mode, '随机 20%')
             panel.rate.selectAll()
             QTest.keyClicks(panel.rate, '37')
@@ -242,7 +247,7 @@ class PanelTests(unittest.TestCase):
             self.assertIn('并发请求 3 次', panel.request_hint.text())
             QTest.mouseClick(panel.all_off, Qt.LeftButton)
             self.assertFalse(any(btn.isChecked() for btn in panel.toggles))
-            self.assertFalse(win.auto_probe.new or win.auto_probe.random)
+            self.assertFalse(win.auto_probe.enabled)
             auto.assert_not_called()
             manual.assert_not_called()
 

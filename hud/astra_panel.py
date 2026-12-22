@@ -539,7 +539,7 @@ class ModelPanel(QDialog):
     def auto_page(self):
         box, line = page()
         self.auto_mode = label('', 'section')
-        self.all_off = button('全部关闭', lambda: self.set_auto(False, False))
+        self.all_off = button('全部关闭', lambda: self.set_auto(False, False, False))
         line.addLayout(horizontal(self.auto_mode, None, self.all_off))
         self.request_hint = label('', 'note', True)
         line.addWidget(self.request_hint)
@@ -551,6 +551,7 @@ class ModelPanel(QDialog):
         grid.setColumnStretch(0, 1)
         self.toggles = []
         for i, (title, desc) in enumerate((
+                ('每日首轮抽检', '按本地日期，首次发送消息时抽检，续聊也算。'),
                 ('新对话抽检', '每个新对话的首轮抽检一次。'),
                 ('随机抽检', '每轮独立抽签，工具调用和重试不另算。'))):
             toggle = button('已关闭', self.save_auto, 'toggle')
@@ -578,9 +579,9 @@ class ModelPanel(QDialog):
             control.setFixedSize(32, 32)
             control.setDisabled(self.host._demo_mode)
         grid.addLayout(horizontal(label(f'每轮概率  ·  默认 {DEFAULT_PERCENT}%', 'note'), None,
-                                  minus, self.rate, plus), 4, 0, 1, 2)
-        grid.addWidget(label('每批取样', 'note'), 5, 0)
-        grid.addWidget(label(f'{PROBE_COUNT} 路并发  ·  被拒换语言 1 次', 'field'), 5, 1, Qt.AlignRight)
+                                  minus, self.rate, plus), 6, 0, 1, 2)
+        grid.addWidget(label('每批取样', 'note'), 7, 0)
+        grid.addWidget(label(f'{PROBE_COUNT} 路并发  ·  被拒换语言 1 次', 'field'), 7, 1, Qt.AlignRight)
         line.addWidget(card)
         self.auto_hint = label('', 'note', True)
         line.addWidget(self.auto_hint)
@@ -613,9 +614,9 @@ class ModelPanel(QDialog):
     def save_auto(self):
         self.set_auto(*(t.isChecked() for t in self.toggles))
 
-    def set_auto(self, new, random):
-        self.host.auto_probe.configure(new, random, self.rate.value())
-        if not (new or random):
+    def set_auto(self, daily, new, random):
+        self.host.auto_probe.configure(new, random, self.rate.value(), daily=daily)
+        if not self.host.auto_probe.enabled:
             self.host._check_install_probe({}, False)
         self.refresh_auto()
         self.host.draw()
@@ -626,7 +627,7 @@ class ModelPanel(QDialog):
 
     def refresh_auto(self):
         auto = self.host.auto_probe
-        enabled = auto.new or auto.random
+        enabled = auto.enabled
         self.auto_tab.setText('自动抽检 · ' + ('开' if enabled else '关'))
         if self.stack.currentIndex() == 0:
             return
@@ -639,17 +640,16 @@ class ModelPanel(QDialog):
                                   '每批最多 6 次，均消耗额度。不发送聊天正文，档位未知时跳过。')
         self.auto_mode.setText('当前模式  ·  ' + auto.mode)
         self.all_off.setEnabled(enabled and not self.host._demo_mode)
-        for toggle, checked in zip(self.toggles, (auto.new, auto.random)):
+        for toggle, checked in zip(self.toggles, (auto.daily, auto.new, auto.random)):
             toggle.setChecked(checked)
             toggle.setText('✓ 已开启' if checked else '点击开启')
             toggle.setDisabled(self.host._demo_mode)
-        hint = f'两项同时开启时，首轮必检，后续每轮有 {auto.percent}% 的概率抽检。'
-        if auto.random and not auto.new:
-            hint = f'包括新对话首轮，每轮独立抽签一次，命中概率为 {auto.percent}%。'
-        elif auto.new and not auto.random:
-            hint = '只抽新对话首轮。重开旧对话、切换窗口不会触发。'
+        hint = '自动抽检已关闭。'
         if enabled:
-            hint += ' 安装或更新后，读到档位时额外抽检一批，同轮合并。'
+            hint = '安装或更新后读到档位会抽检一次。同一轮命中多项只抽一批。'
+            if auto.daily:
+                today = time.strftime('%Y-%m-%d')
+                hint = ('今日首轮已触发。' if auto.last_daily == today else '等待今日首轮。') + hint
         self.auto_hint.setText('演示模式不启动自动抽检。' if self.host._demo_mode else auto.history_error or auto.error or hint)
         self.stop_auto.setEnabled(bool(auto.running))
         self.refresh_records()

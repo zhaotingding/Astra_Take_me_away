@@ -315,7 +315,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         auto = self.auto_probe
         if not auto.login and not auto.path.exists():
             return
-        enabled = auto.new or auto.random
+        enabled = auto.enabled
         effort = watch.get('probe_effort')
         if enabled and (busy or not self.thread or not watch.get('turn') or not effort):
             return
