@@ -39,6 +39,15 @@ def _qcolor(hex_str, alpha=255):
     return c
 
 
+def _inline_speed_font():
+    # 桌面端模型选择器为 Segoe UI Regular，字号随输入栏的实际行高缩放。
+    font = QFont('Segoe UI')
+    font.setWeight(QFont.Normal)
+    font.setPixelSize(15)
+    font.setHintingPreference(QFont.PreferNoHinting)
+    return font
+
+
 class HUDPainting:
     # --- Rendering helpers ---
     def _tone_color(self, theme, tone):
@@ -285,42 +294,39 @@ class HUDPainting:
             return None
         strong = probe.confidence_grade == '相当可信'
         if probe.signal == 'match':
-            return '一致', '#067341' if strong else '#99edb7', strong
+            return '模型一致', '#067341' if strong else '#99edb7', strong
         if probe.signal == 'mismatch':
-            return '不一致', '#db1427' if strong else '#ffa6af', strong
-        return '存疑', '#ffdb53', False
+            return '模型不一致', '#db1427' if strong else '#ffa6af', strong
+        return '模型存疑', '#ffdb53', False
 
-    def _paint_small_probe(self, p, badge, right, cy):
+    def _paint_small_probe(self, p, badge, left, cy, narrow=False):
         text, color, dark = badge
         p.save()
-        p.setFont(self._font(11, bold=True))
-        width = math.ceil(QFontMetricsF(p.font()).horizontalAdvance(text)) + 9
-        rect = QRectF(right-width, cy-8.5, width, 17)
+        p.setFont(self._font(9 if narrow else 11, bold=True))
+        # 宽栏按最长标签留位，切换判定或额度档位时速度不左右跳。
+        width = math.ceil(QFontMetricsF(p.font()).horizontalAdvance(text if narrow else '模型不一致')) + (4 if narrow else 7)
+        rect = QRectF(left, cy-8.5, width, 17)
         self._draw_rounded_box(p, rect, 5, QColor(color))
         p.setPen(QColor('#ffffff' if dark else '#15191e'))
         p.drawText(rect, Qt.AlignCenter, text)
         p.restore()
-        return rect.left()-5
+        return rect.right() + (3 if narrow else 5)
 
     def _paint_composer_strip(self, p, w, h, snap):
         strip = self.composer_strip
         speed, pace, waiting = snap['composer']
-        if strip.logical_width != strip.wide:
+        narrow = strip.logical_width != strip.wide
+        if narrow:
             pace = ''
         primary, secondary = composer_inks(self.composer_background)
         p.fillRect(QRectF(0, 0, w, h), _qcolor(self.composer_background, 1))
         badge = self._small_probe_badge()
-        right = strip.dots_x
-        if badge:
-            right = self._paint_small_probe(p, badge, strip.dots_x if waiting else w-2, h/2)
-
-        # 先给完整指纹和额度提示留位，优先让速度保持 16 px 粗体。
-        font = QFont('Segoe UI')
-        font.setBold(True)
-        font.setPixelSize(16)
+        right = strip.dots_x if waiting or not badge else w-2
+        left = self._paint_small_probe(p, badge, 1, h/2, narrow) if badge else 1
+        font = _inline_speed_font()
         if pace:
-            space = right - QFontMetricsF(font).horizontalAdvance(speed) - 9
-            for size in (13, 12, 11):
+            space = right - left - QFontMetricsF(font).horizontalAdvance(speed) - 5
+            for size in (13, 12, 11, 10):
                 pace_font = self._font(size, medium=True)
                 pace_width = QFontMetricsF(pace_font).horizontalAdvance(pace)
                 if pace_width <= space:
@@ -329,17 +335,19 @@ class HUDPainting:
             p.setFont(pace_font)
             p.setPen(QColor(pace_ink(self.composer_background, snap['lowest_quota'])))
             p.drawText(QRectF(right, 0, pace_width+1, h), Qt.AlignVCenter | Qt.AlignLeft, pace)
-            right -= 8
-        while font.pixelSize() > 10 and QFontMetricsF(font).horizontalAdvance(speed) > right-1:
+            right -= 5
+        available = right-left
+        while font.pixelSize() > 10 and QFontMetricsF(font).horizontalAdvance(speed) > available:
             font.setPixelSize(font.pixelSize()-1)
         metrics = QFontMetricsF(font)
-        if metrics.horizontalAdvance(speed) > right-1:
+        if metrics.horizontalAdvance(speed) > available:
             speed = speed.replace(' tok/s', ' t/s')
-            if metrics.horizontalAdvance(speed) > right-1:
+            if metrics.horizontalAdvance(speed) > available:
                 speed = speed.removesuffix(' t/s')
         p.setFont(font)
         p.setPen(QColor(primary))
-        p.drawText(QPointF(max(1, right-metrics.horizontalAdvance(speed)), h/2+metrics.capHeight()/2), speed)
+        x = left if badge else right - metrics.horizontalAdvance(speed)
+        p.drawText(QPointF(max(left, x), (h+metrics.ascent()-metrics.descent())/2), speed)
         if waiting:
             p.setFont(self._font(12))
             p.setPen(QColor(secondary))
@@ -349,38 +357,29 @@ class HUDPainting:
     def _paint_pill(self, p: QPainter, w: float, h: float, snap: dict, theme: dict):
         self._draw_card_shell(p, w, h, h / 2.0, theme)
         cy = h / 2.0
-
-        # Live pulsing dot
-        dot_color = self._tone_color(theme, snap['header']['status_tone'])
-        self._draw_status_dot(p, 19.0, cy, dot_color, snap['header']['pulse'])
-
-        # Hero speed readout
+        self._draw_status_dot(p, 19.0, cy, self._tone_color(theme, snap['header']['status_tone']),
+                              snap['header']['pulse'])
+        badge = self._small_probe_badge()
+        left = self._paint_small_probe(p, badge, 30, cy) if badge else 30
         speed = snap['turn']['speed_value']
         if theme.get('pixel_digits'):
-            step = 2.4 if len(speed) <= 5 else 2.0
-            end_x = self._draw_pixel_number(p, 31.0, cy - 7 * step / 2.0, speed, step, theme['fg'])
-            sx = end_x + 3.0
+            step = min(2.4, 57 / max(1, digit_cells(speed)))
+            end_x = self._draw_pixel_number(p, left, cy - 7 * step / 2.0, speed, step, theme['fg'])
+            p.setFont(self._font(10, mono=True))
+            p.setPen(QColor(theme['muted']))
+            p.drawText(QRectF(end_x+3, 0, 33, h), Qt.AlignVCenter | Qt.AlignLeft, 'tok/s')
+            sep_x = end_x + 36
         else:
-            p.setFont(self._font(16, bold=True, mono=True))
-            fm = QFontMetricsF(p.font())
-            if speed.startswith('~'):
-                p.setPen(QColor(theme['muted']))
-                p.drawText(QRectF(30.0, 0, 14, h), Qt.AlignVCenter | Qt.AlignLeft, '~')
-                tilde_w = fm.horizontalAdvance('~')
-                p.setPen(QColor(theme['fg']))
-                num = speed[1:]
-                p.drawText(QRectF(30.0 + tilde_w, 0, 82, h), Qt.AlignVCenter | Qt.AlignLeft, num)
-                sx = 30.0 + tilde_w + fm.horizontalAdvance(num) + 3.5
-            else:
-                p.setPen(QColor(theme['fg']))
-                p.drawText(QRectF(30.0, 0, 88, h), Qt.AlignVCenter | Qt.AlignLeft, speed)
-                sx = 30.0 + fm.horizontalAdvance(speed) + 3.5
-
-        p.setFont(self._font(10, mono=True))
-        p.setPen(QColor(theme['muted']))
-        p.drawText(QRectF(sx, 1.5, 36, h), Qt.AlignVCenter | Qt.AlignLeft, 'tok/s')
-        badge = self._small_probe_badge()
-        sep_x = max(104.0 if badge else 130.0, sx + 38.0)
+            text = speed + ' tok/s'
+            font = _inline_speed_font()
+            while font.pixelSize() > 10 and QFontMetricsF(font).horizontalAdvance(text) > w-left-88:
+                font.setPixelSize(font.pixelSize()-1)
+            p.setFont(font)
+            p.setPen(QColor(theme['fg']))
+            width = QFontMetricsF(font).horizontalAdvance(text)
+            p.drawText(QRectF(left, 0, width+1, h), Qt.AlignVCenter | Qt.AlignLeft, text)
+            sep_x = left + width + 7
+        sep_x = max(130, sep_x)
 
         # Hairline vertical separator
         p.setPen(QPen(_qcolor(theme['border'], max(34, theme['border_alpha'])), 1.0))
@@ -391,8 +390,6 @@ class HUDPainting:
         sec_color = (quota_color(sec['pace_gap'], theme['dark']) if 'pace_gap' in sec
                      else self._tone_color(theme, sec['tone']))
         chip_right = w - 27
-        if badge:
-            chip_right = self._paint_small_probe(p, badge, chip_right, cy)
         chip_rect = QRectF(sep_x + 8.0, 8.0, chip_right - sep_x - 8, h - 16.0)
         if sec.get('action'):
             self._hit_regions.append((chip_rect, sec['action'], '点击处理异常'))

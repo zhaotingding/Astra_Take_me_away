@@ -450,14 +450,14 @@ class Widget(RuntimeEngine):
             return self.root.tk.call('font', 'measure', physical, text) / strip.scale
         pace_font = ('Microsoft YaHei UI', -13, 'bold')
         pace_width = measure(pace_font, pace)
-        for size in range(16, 9, -1):
-            font = ('Segoe UI', -size, 'bold')
+        for size in range(15, 9, -1):
+            font = ('Segoe UI', -size, 'normal')
             speed_width = measure(font, speed)
             if speed_width + (pace_width + 8 if pace else 0) <= strip.dots_x-1:
                 break
         speed_x, pace_x = strip.text_positions(speed_width, pace_width)
         if previous and previous[:4] == paint[:4]:
-            self.canvas.itemconfigure('composer-speed', text=speed, font=(font[0], -round(size*strip.scale), 'bold'))
+            self.canvas.itemconfigure('composer-speed', text=speed, font=(font[0], -round(size*strip.scale), 'normal'))
             self.canvas.itemconfigure('composer-pace', text=pace, fill=tint)
             for tag, pos in (('composer-speed', speed_x), ('composer-pace', pace_x)):
                 self.canvas.coords(tag, round(pos*strip.scale), round(h/2*strip.scale))

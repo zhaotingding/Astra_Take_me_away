@@ -136,7 +136,7 @@ class ComposerWindowTests(unittest.TestCase):
             self.assertTrue(all(sample.pixelColor(0,y).name() == bg for y in range(sample.height())))
 
     @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
-    def test_wide_strip_draws_bold_speed_and_five_quota_hints_without_totals(self):
+    def test_wide_strip_shows_model_first_then_astra_font_speed_and_quota(self):
         from PySide6.QtGui import QImage, QPainter, QFontMetricsF
         from PySide6.QtWidgets import QApplication
         from hud_model import build_hud_snapshot
@@ -154,7 +154,7 @@ class ComposerWindowTests(unittest.TestCase):
                     def drawText(self, *args):
                         texts[args[-1]] = (args[0], self.font())
                         return super().drawText(*args)
-                with patch.object(w, '_small_probe_badge', return_value=('不一致','#db1427',True)):
+                with patch.object(w, '_small_probe_badge', return_value=('模型不一致','#db1427',True)):
                     for remaining, hint in [(95,'速蹬！'),(70,'可以猛用'),(50,'正常用'),
                                             (30,'慢点用'),(15,'最好有重置卡！')]:
                         snap = build_hud_snapshot(windows=[
@@ -166,14 +166,16 @@ class ComposerWindowTests(unittest.TestCase):
                         texts.clear()
                         with Measure(sample) as painter:
                             w._paint_composer_strip(painter, *w.composer_strip.size, snap)
-                        self.assertEqual(set(texts), {'28.8 tok/s', hint, '不一致'})
+                        self.assertEqual(set(texts), {'28.8 tok/s', hint, '模型不一致'})
                         pos, font = texts['28.8 tok/s']
-                        self.assertTrue(font.bold())
-                        self.assertEqual(font.pixelSize(), 16)
+                        self.assertEqual(font.family(), 'Segoe UI')
+                        self.assertEqual(font.weight(), 400)
+                        self.assertEqual(font.pixelSize(), 15)
                         box, hint_font = texts[hint]
                         self.assertGreater(box.left(), pos.x()+QFontMetricsF(font).horizontalAdvance('28.8 tok/s'))
                         self.assertGreaterEqual(box.width(), QFontMetricsF(hint_font).horizontalAdvance(hint))
-                        self.assertLess(box.right(), texts['不一致'][0].left())
+                        self.assertLess(texts['模型不一致'][0].right(), pos.x())
+                        self.assertLessEqual(box.right(), w.composer_strip.logical_width)
             finally:
                 self.close_qt_window(app, w)
 
@@ -207,9 +209,9 @@ class ComposerWindowTests(unittest.TestCase):
                             texts[args[-1]] = (x, x+fm.horizontalAdvance(args[-1]))
                             return super().drawText(*args)
                     for winner, confidence, label, tint in (
-                            (TARGET, .99, '一致', '#067341'), (TARGET, .80, '一致', '#99edb7'),
-                            ('other', .99, '不一致', '#db1427'), ('other', .80, '不一致', '#ffa6af'),
-                            ('other', .54, '存疑', '#ffdb53')):
+                            (TARGET, .99, '模型一致', '#067341'), (TARGET, .80, '模型一致', '#99edb7'),
+                            ('other', .99, '模型不一致', '#db1427'), ('other', .80, '模型不一致', '#ffa6af'),
+                            ('other', .54, '模型存疑', '#ffdb53')):
                         probe.ranked(dict(used=3, ranked=[(winner,confidence), ('next',1-confidence)]))
                         with patch.object(w,'update') as repaint:
                             w.draw()
@@ -225,6 +227,7 @@ class ComposerWindowTests(unittest.TestCase):
                         self.assertFalse(any('累计' in t for t in texts))
                         self.assertIn('~22.8 tok/s', texts)
                         self.assertIn(label, texts)
+                        self.assertLess(texts[label][1], texts['~22.8 tok/s'][0])
                         regions = sorted(texts.values())
                         self.assertTrue(all(a[1] <= b[0] for a,b in zip(regions, regions[1:])))
                         self.assertLessEqual(regions[-1][1], strip.logical_width)
