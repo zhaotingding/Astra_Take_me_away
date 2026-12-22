@@ -317,7 +317,7 @@ class ComposerWindowTests(unittest.TestCase):
         self.assertEqual((strip.x, strip.y), (-1536, 662))
 
     @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
-    def test_click_opens_at_right_without_pinning_and_collapses_back_to_input(self):
+    def test_click_reuses_pinned_bounds_without_pinning_and_collapses_back_to_input(self):
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication
         from PySide6.QtTest import QTest
@@ -327,9 +327,13 @@ class ComposerWindowTests(unittest.TestCase):
             w = QtHUDWindow(home=Path(folder)/'home', data=Path(folder)/'data', start_services=False)
             try:
                 w.follow = w.loading = False
-                w.set_view_mode('auto')
-                w.placement = OverlayPlacement([30, 45])
-                for gap, hover in ((440, False), (155, True)):
+                for gap, hover, offset in ((440, False, None), (155, True, [30, 45])):
+                    w.placement = OverlayPlacement(offset)
+                    w.set_view_mode('expanded')
+                    w.accept_frames(self.frame(gap))
+                    w._sync_size_immediate()
+                    pinned = w.geometry()
+                    w.set_view_mode('auto')
                     w.set_hover_opens_panel(hover)
                     w.accept_frames(self.frame(gap))
                     w.grab()
@@ -338,8 +342,9 @@ class ComposerWindowTests(unittest.TestCase):
                     w.grab()
                     self.assertEqual(w.view_mode, 'auto')
                     self.assertEqual(w._display_state, 'expanded')
-                    self.assertEqual(w.geometry().right()+1, w.composer_strip.bounds[2]-20)
-                    self.assertLess(w.geometry().bottom(), strip.top())
+                    self.assertEqual(w.geometry(), pinned)
+                    if offset is None:
+                        self.assertGreater(w.geometry().left(), strip.right())
                     expanded = w.geometry()
                     w._set_hover(False, force=True)
                     w._commit_hover_collapse()
@@ -348,7 +353,7 @@ class ComposerWindowTests(unittest.TestCase):
                     rect = next(r for r,k,_ in w._hit_regions if k == 'collapse')
                     QTest.mouseClick(w, Qt.LeftButton, pos=(rect.center()*w.render_scale).toPoint())
                     self.assertEqual(w.geometry(), strip)
-                    self.assertEqual(w.placement.current_offset(w.host), [30, 45])
+                    self.assertEqual(w.placement.current_offset(w.host), offset)
             finally:
                 self.close_qt_window(app, w)
 

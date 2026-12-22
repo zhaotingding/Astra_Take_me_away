@@ -126,14 +126,11 @@ class ComposerStrip:
         space = max(self.row_top-top, bottom-self.row_bottom)
         return min(preferred, (right-left)/width, max(1, space)/height)
 
-    def panel_position(self, width, height, *, clicked=False):
+    def panel_position(self, width, height):
+        # 仅用于悬停预览，方便从统计条直接移入面板。
         left, top, right, _ = self.bounds
-        # 点击后移到窗口右侧，悬停预览则贴住输入栏，方便指针移入。
-        if clicked:
-            x = max(left, right-width-20)
-        else:
-            center = self.x + self.size[0]/2
-            x = max(left, min(round(center-width/2), right-width))
+        center = self.x + self.size[0]/2
+        x = max(left, min(round(center-width/2), right-width))
         y = self.row_top-height if self.row_top-top >= height else self.row_bottom
         return x, y
 

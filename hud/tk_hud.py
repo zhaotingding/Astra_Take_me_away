@@ -486,7 +486,7 @@ class Widget(RuntimeEngine):
             self.history.append(dict(at=time.time(), thread_id=self.thread, loading=self.loading, visible=self.visible))
             self.history = self.history[-30:]
             self.last_render = state
-        strip = self.composer_strip
+        strip = None if self.composer_clicked else self.composer_strip
         if strip and not self.panel_open:
             self._draw_composer_strip(strip, snap)
             return
@@ -534,7 +534,7 @@ class Widget(RuntimeEngine):
         if strip:
             self.render_scale = strip.panel_scale(self.render_scale, self.logical_width, self.logical_height)
             width, height = round(self.logical_width*self.render_scale), round(self.logical_height*self.render_scale)
-            self._place_composer(strip.panel_position(width, height, clicked=self.composer_clicked), width, height)
+            self._place_composer(strip.panel_position(width, height), width, height)
         active = bool(self.tail and self.tail.active)
         quota = tuple((row['window_minutes'], row['remaining_percent'], row['alert_level'], row['reset_text'])
                       for row in snap['quotas']) if full else ()
@@ -758,7 +758,7 @@ class Widget(RuntimeEngine):
             self.drag_offset = None
             self._pressed_button = button
             return 'break'
-        if self.pin or getattr(self, 'composer_strip', None):
+        if self.pin or (getattr(self, 'composer_strip', None) and not self.composer_clicked):
             self.drag_offset = None
             return
         self.drag_offset = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y())

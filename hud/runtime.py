@@ -327,7 +327,7 @@ class RuntimeEngine:
         self.bind(ident)
 
     def redock(self):
-        if self.composer_strip:
+        if self.composer_strip and not self.composer_clicked:
             self.set_view_mode('floating')
         self.manual = False
         self.placement.reset(self.host)
@@ -516,8 +516,11 @@ class RuntimeEngine:
         self.refresh_composer_strip()
         self._route_frame(frame)
         if 'composer_slot' in frame and self.view_mode == 'auto':
-            self.manual = False
             if self.composer_strip:
+                if self.composer_clicked:
+                    self.position(frame)
+                else:
+                    self.manual = False
                 self.draw()
                 if not self.visible or host_changed:
                     self._ui_show()

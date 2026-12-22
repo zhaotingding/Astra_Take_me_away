@@ -508,7 +508,7 @@ class HUDInteractionTests(unittest.TestCase):
         w._commit_hover_collapse()
         self.finish_animation()
         self.assertEqual(w._display_state, 'expanded')
-        self.assertTrue(any(key == 'view' and '取消固定' in tip for _,key,tip in w._hit_regions))
+        self.assertTrue(any(key == 'collapse' and '取消固定' in tip for _,key,tip in w._hit_regions))
         w.show_settings()
         self.assertEqual(w.settings_dialog.theme.currentData(), 'system')
         w.show_model_watch()
@@ -952,12 +952,13 @@ class HUDInteractionTests(unittest.TestCase):
             self.finish_animation()
             self.assertEqual(w._active_theme(), opened)
 
-    def test_drag_or_resize_open_composer_panel_detaches_and_survives_poll(self):
+    def test_drag_or_resize_panel_keeps_input_mode_and_reopens_at_drop(self):
         w = self.w
         w.host['composer_slot'] = (-3280, w.host['y']+880, -2810, w.host['y']+908)
         for action in ('drag-title', 'resize-se'):
             w.set_view_mode('auto')
             self.assertIsNotNone(w.composer_strip)
+            strip = w.geometry()
             w._trigger_action('expand-pill')
             self.finish_animation()
             before = w.geometry()
@@ -966,15 +967,53 @@ class HUDInteractionTests(unittest.TestCase):
             self.mouse(QEvent.MouseButtonPress, start)
             self.mouse(QEvent.MouseMove, end)
             self.mouse(QEvent.MouseButtonRelease, end)
-            self.assertIsNone(w.composer_strip)
+            self.assertIsNotNone(w.composer_strip)
             self.assertEqual(w._display_state, 'expanded')
-            self.assertEqual(read_preferences(w.preferences_path)['view_mode'], 'floating')
+            self.assertEqual(read_preferences(w.preferences_path)['view_mode'], 'auto')
             if action == 'drag-title':
                 self.assertEqual(w.pos(), before.topLeft()+end-start)
             else:
                 self.assertGreater(w.geometry().width(), before.width())
             w.refresh_composer_strip()
-            self.assert_stable(w.geometry())
+            moved = w.geometry()
+            self.assert_stable(moved)
+            pos = self.hit('collapse')
+            self.mouse(QEvent.MouseButtonPress, pos)
+            self.mouse(QEvent.MouseButtonRelease, pos)
+            self.assertEqual(w.geometry(), strip)
+            QTest.mouseClick(w, Qt.LeftButton, pos=w.rect().center())
+            self.assertEqual(w.geometry(), moved)
+            w.set_view_mode('expanded')
+            self.finish_animation()
+            self.assertEqual(w.geometry(), moved)
+
+    def test_right_click_pins_and_header_only_collapses_at_saved_position(self):
+        w = self.w
+        w.host['composer_slot'] = (-3280, w.host['y']+880, -2810, w.host['y']+908)
+        w.set_view_mode('auto')
+        strip = w.geometry()
+        def click_header():
+            pos = self.hit('collapse')
+            self.mouse(QEvent.MouseButtonPress, pos)
+            self.mouse(QEvent.MouseButtonRelease, pos)
+            self.finish_animation()
+            self.assertEqual(w.geometry(), strip)
+            self.assertEqual(read_preferences(w.preferences_path)['view_mode'], 'auto')
+        def select_pin():
+            menu = QApplication.activePopupWidget()
+            action = next(a for a in menu.actions() if a.text() == '固定完整面板')
+            QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
+            menu.close()
+        QTest.mouseClick(w, Qt.LeftButton, pos=w.rect().center())
+        expanded = w.geometry()
+        click_header()
+        QTest.mouseClick(w, Qt.LeftButton, pos=w.rect().center())
+        QTimer.singleShot(0, select_pin)
+        QTest.mouseClick(w, Qt.RightButton, pos=QPoint(40, 20))
+        self.finish_animation()
+        self.assertEqual(w.view_mode, 'expanded')
+        self.assertEqual(w.geometry(), expanded)
+        click_header()
 
     def test_settings_menu_enables_and_persists_hover(self):
         self.use_pill()

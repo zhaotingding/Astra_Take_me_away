@@ -376,6 +376,10 @@ class DialogActions:
         menu.addAction('模型指纹与档位 · Dubias').triggered.connect(lambda: self.show_model_watch())
         menu.addSeparator()
 
+        pin_view = menu.addAction('固定完整面板')
+        pin_view.setCheckable(True)
+        pin_view.setChecked(self.view_mode == 'expanded')
+        pin_view.triggered.connect(self.toggle_pin_view)
         panel_sub = menu.addMenu('面板设置')
         hover = panel_sub.addAction('悬停打开详情面板')
         hover.setCheckable(True)

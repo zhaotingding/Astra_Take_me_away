@@ -147,8 +147,7 @@ class HUDPainting:
             half.arcTo(QRectF(cx - r, cy - r, r * 2, r * 2), 90, 180)
             half.closeSubpath()
             p.fillPath(half, color)
-        elif kind == 'view':
-            # Pin / card-dock icon
+        elif kind == 'collapse':
             box = QRectF(cx - 5.2, cy - 4.4, 10.4, 8.8)
             p.drawRoundedRect(box, 2.0, 2.0)
             if active:
@@ -162,9 +161,6 @@ class HUDPainting:
             for _ in range(8):
                 p.drawLine(QPointF(0, -4.8), QPointF(0, -6.2))
                 p.rotate(45)
-        elif kind == 'collapse':
-            p.drawLine(QPointF(cx - 4, cy - 2), QPointF(cx, cy + 2))
-            p.drawLine(QPointF(cx, cy + 2), QPointF(cx + 4, cy - 2))
         elif kind == 'close':
             d = 3.6
             p.drawLine(QPointF(cx - d, cy - d), QPointF(cx + d, cy + d))
@@ -199,10 +195,9 @@ class HUDPainting:
         pinned_open = self.view_mode == 'expanded'
         items = [
             ('theme', f'切换主题（当前：{SKINS.get(self.skin, self.skin)}）', False),
-            ('view', '取消固定并收起' if pinned_open else '固定完整面板常驻', pinned_open),
+            ('collapse', '取消固定并收起' if pinned_open else '收起详情面板', pinned_open),
             ('settings', '设置（也可右键打开）', False),
-            ('collapse', '收起详情面板', False) if self.view_mode in ('auto', 'floating')
-            else ('close', '暂停显示浮窗', False),
+            ('close', '暂停显示浮窗', False),
         ]
         btn_size = 22.0
         gap = 3.0

@@ -32,7 +32,7 @@ from dubias_local import PROBE_COUNT, TurnRanking
 from auto_probe import AutoProbe, INSTALL_REASONS
 from hud_model import (
     DETAIL_WIDTH, METRICS_HEIGHT, VIEW_MODES, context_rows, cost_buttons, cost_detail_layout,
-    cycle_view_mode, detail_layout, hud_dimensions,
+    detail_layout, hud_dimensions,
 )
 from native_window import apply_acrylic, configure_hwnd, show_hwnd_noactivate
 from placement import OverlayPlacement
@@ -102,7 +102,6 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._press_pos = None
         self._pressed_action = None
         self._passed_drag_threshold = False
-        self._last_body_click = False
         self._display_state = self._target_display_state()
         self._hit_regions: list[tuple[QRectF, str, str]] = []
         self._hover_target: str | None = None
@@ -371,8 +370,10 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if self.composer_strip:
             if self._display_state == 'pill':
                 return self.composer_strip.x, self.composer_strip.y
-            return self.composer_strip.panel_position(width, height, clicked=self.composer_clicked)
-        if self.view_mode not in ('auto', 'floating') and self.placement.is_manual(frame):
+            if not self.composer_clicked:
+                return self.composer_strip.panel_position(width, height)
+        # 点击展开与常驻使用同一个位置锚点；只有悬停预览贴在输入栏旁边。
+        if (self.composer_clicked or self.view_mode not in ('auto', 'floating')) and self.placement.is_manual(frame):
             fallback = (width, height)  # Old fixed-view settings saved the visible top-left.
         else:
             pw, ph = hud_dimensions('pill', 0, False)
@@ -436,7 +437,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         else:
             lw, lh = self._compute_logical_size(state, snap)
             self.render_scale = effective_scale(self.scale, lw, lh, frame)
-            if strip:
+            if strip and not self.composer_clicked:
                 self.render_scale = strip.panel_scale(self.render_scale, lw, lh)
         self.logical_width, self.logical_height = lw, lh
         self.width, self.height = round(lw*self.render_scale), round(lh*self.render_scale)
@@ -639,9 +640,6 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._morph_to_state(self._target_display_state())
         self._show_toast(f'视图：{VIEW_MODES[self.view_mode].split("（")[0]}')
 
-    def cycle_view_mode(self):
-        self.set_view_mode(cycle_view_mode(self.view_mode))
-
     def toggle_pin_view(self):
         if self.view_mode == 'expanded':
             self.set_view_mode('auto')
@@ -738,21 +736,22 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             if (gp - self._press_pos).manhattanLength() < QApplication.startDragDistance():
                 return
             self._passed_drag_threshold = True
-            draggable = self._pressed_action not in ('theme', 'view', 'settings', 'close', 'collapse', 'version')
-            if not self.pin and self.composer_strip and (self.resize_state or draggable):
-                # 仅在实际拖动时脱离输入栏，避免下一次宿主轮询把面板拉回去。
-                self.view_mode = 'floating'
-                self.composer_clicked = False
-                self.refresh_composer_strip()
+            draggable = self._pressed_action not in ('theme', 'settings', 'close', 'collapse', 'version')
+            if not self.pin and self.composer_strip and draggable:
                 if self._display_state == 'pill':
+                    self.view_mode = 'floating'
+                    self.refresh_composer_strip()
                     self._target_geometry('pill', self.hud_snapshot())
+                else:
+                    # 移动详情只改变常驻位置，不把收起目标改成独立胶囊。
+                    self.composer_clicked = True
             if self.resize_state:
                 self._morph_anim.stop()
             elif not self.pin and draggable:
                 shown = self.geometry()
                 grab = self._press_pos - shown.topLeft()
                 self._morph_anim.stop()
-                if self.view_mode in ('auto', 'floating') and self.hover_opens_panel:
+                if self.view_mode in ('auto', 'floating') and self.hover_opens_panel and not self.composer_clicked:
                     self.panel_open = False
                     self._hold_pill = True
                     self._target_geometry('pill', self.hud_snapshot())
@@ -843,7 +842,6 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         action, _, _ = self._hit_test(lpos)
         self._press_pos = event.globalPosition().toPoint()
         self._pressed_action = action
-        self._last_body_click = False
         self._passed_drag_threshold = False
         if action and action.startswith('resize-'):
             corner = action.removeprefix('resize-')
@@ -865,9 +863,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if event.button() == Qt.LeftButton and action and action.startswith('cost-') and action != 'cost-note':
             self.mousePressEvent(event)
             return
-        if event.button() == Qt.LeftButton and self._last_body_click:
-            self._last_body_click = False
-            self.cycle_view_mode()
+        event.accept()
 
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.LeftButton or self._press_pos is None:
@@ -879,7 +875,6 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         on_pill = self._display_state == 'pill'
         self.drag_end()
         if click:
-            self._last_body_click = action in (None, 'expand-pill')
             if action:
                 self._trigger_action(action)
             elif on_pill:
@@ -955,8 +950,6 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self.show_model_watch(probe=action == 'model-probe')
         elif action == 'theme':
             self.cycle_skin()
-        elif action == 'view':
-            self.toggle_pin_view()
         elif action == 'choose':
             self.choose()
         elif action == 'retry':
@@ -979,6 +972,9 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self.panel_open = True
             self._morph_to_state('expanded')
         elif action == 'collapse':
+            if self.view_mode in ('expanded', 'compact'):
+                self.set_view_mode('auto')
+                return
             self.composer_clicked = False
             self._hold_pill = True
             self._expand_timer.stop()
