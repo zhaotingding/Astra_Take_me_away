@@ -2,13 +2,13 @@
 
 [简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-**Windows x64** · Codex Desktop · v1.1.7
+**Windows x64** · Codex Desktop · v1.2.0
 
 ## 简体中文
 
 在 Codex 对话旁查看生成速度、上下文占用和剩余额度。展开浮窗，可以追踪一轮对话的时间花在哪里、哪些内容占用了上下文，以及用量日志里的模型是否与当时的设置一致。
 
-**v1.1.7** 输入栏统计条依次显示五色模型判定、实时速度和额度提示。悬浮胶囊也将模型判定放在速度前。顶部齿轮与右键共用设置菜单，位置默认解锁。修复取消常驻后重新展开、拖动受限、更新窗口不可见、上下文分色和闹钟用时问题。新增每日首轮抽检，续聊也适用。
+**v1.2.0** 输入栏直接显示模型判定、速度和额度提示。单击可在上次保存的位置展开，顶部方框一键收起，右键可固定。新增每日首轮抽检，续聊也适用。抽检会核对对话服务商与本机配置，模型不可用时暂停该线路。
 
 **v1.1.6** 指纹灯旁直接显示「一致 · 较为可信」等完整判定。额度条分五档提示使用节奏。任一自动抽检开关开启时，每次安装或更新后读到对话档位会自动抽检一批，消耗 Codex 额度。
 
@@ -41,7 +41,7 @@
 
 Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it beside a conversation to see where time went, what fills the context window, and whether local usage records match the model settings for each turn.
 
-**v1.1.7** The input strip shows the five-color model verdict, generation speed and quota pace in that order. The floating pill also puts the verdict first. The gear opens the same menu as a right-click. New installations allow dragging by default. This release fixes panel collapse, resizing, update dialog visibility, context colors and elapsed time. Daily probes include existing chats.
+**v1.2.0** The input strip shows the model verdict, speed and quota pace. Click to open the panel at its saved position, use the square to collapse it or right-click to pin it. The first message of each day can trigger a probe even in an existing chat. Probes now check the chat provider against the local configuration and pause that provider if the model is unavailable.
 
 **v1.1.6** The fingerprint badge now shows both the match result and its confidence level. Quota bars use five colors to show spending pace. With automatic probes enabled, each install or update triggers one batch once the chat’s reasoning effort is available. This uses Codex quota.
 

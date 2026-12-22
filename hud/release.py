@@ -1,5 +1,5 @@
 """Stable desktop release channel. The isolated build substitutes a different key and URL."""
-VERSION = '1.1.7'
+VERSION = '1.2.0'
 REPOSITORY = 'zhaotingding/Astra_Take_me_away'
 PUBLIC_KEY = 'drTjAQFYyccQfJ+/nWT5k2dR1caclN3Ilgxb/Fn8zAQ='
 TEST = False
