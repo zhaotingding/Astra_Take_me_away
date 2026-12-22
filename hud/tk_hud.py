@@ -190,7 +190,7 @@ class Widget(RuntimeEngine):
         self.session_menu.add_command(label='速度按整轮耗时计算，含工具与等待', state='disabled')
         self.menu.add_cascade(label='对话与额度', menu=self.session_menu)
         self.menu.add_separator()
-        self.menu.add_command(label='退出此对话浮窗', command=lambda: self.close(manual=True))
+        self.menu.add_command(label='彻底退出插件', command=lambda: self.close(manual=True))
 
         self.button_actions = {
             'cost-turn': lambda: self.toggle_cost_detail('turn'),
@@ -203,7 +203,6 @@ class Widget(RuntimeEngine):
             'fold': self.toggle,
             'chat': self.choose,
             'retry': self.retry_read,
-            'close': lambda: self.close(manual=True),
         }
         self.motion_items = []
         self.motion_colors = ()
@@ -623,7 +622,7 @@ class Widget(RuntimeEngine):
             buttons = [('theme', '◐'), ('mode', '▫' if minimal else '▪'), ('pin', '锁' if self.pin else '移')]
             if not minimal:
                 buttons.append(('fold', '+' if self.compact else '−'))
-            buttons.append(('collapse', '⌄') if self.panel_open else ('close', '×'))
+            buttons.append(('collapse', '×'))
             for i, (action, label) in enumerate(buttons):
                 self.button(w - 12 - (len(buttons) - i) * 23, action, label)
         else:
@@ -906,6 +905,9 @@ class Widget(RuntimeEngine):
         self.draw()
 
     def set_panel_open(self, opened):
+        if not opened and self.view_mode in ('expanded', 'compact'):
+            self.set_view_mode('auto')
+            return
         self.composer_clicked = opened and self.composer_strip is not None
         if self.composer_clicked:
             self.color_sample_at = 0

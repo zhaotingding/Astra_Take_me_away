@@ -1,6 +1,7 @@
 """Modeless desktop settings and background update checks."""
 from http.client import HTTPException
 import subprocess
+import time
 from threading import Thread
 from urllib.error import HTTPError
 
@@ -10,6 +11,10 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QL
 import release
 from skins import SKINS
 import updates
+
+
+CHECK_SECONDS = 10 * 60
+RETRY_SECONDS = 2 * 60
 
 
 def busy(hud):
@@ -25,6 +30,8 @@ class Settings(QDialog):
         super().__init__(hud, Qt.Dialog | Qt.WindowStaysOnTopHint)
         self.hud = hud
         self.working = False
+        self.checking = False
+        self.next_check = 0
         self.setWindowTitle('Astra Take Me Away · 设置与更新')
         self.setMinimumWidth(390)
         body = QVBoxLayout(self)
@@ -45,7 +52,7 @@ class Settings(QDialog):
         channel = QLabel('隔离测试频道' if release.TEST else f'GitHub  ·  {release.REPOSITORY}')
         channel.setObjectName('hint')
         body.addWidget(channel)
-        self.status = QLabel('启动时及每 12 小时检查一次稳定版' if getattr(hud, 'resident', False)
+        self.status = QLabel(f'启动时及每 {CHECK_SECONDS//60} 分钟检查一次稳定版' if getattr(hud, 'resident', False)
                              else '开发预览 · 自动安装仅适用于 Windows 安装版')
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.PlainText)
@@ -69,10 +76,11 @@ class Settings(QDialog):
         self.apply_theme()
         self.result.connect(self.finish)
         self.timer = QTimer(self)
-        self.timer.timeout.connect(self.check)
+        self.timer.timeout.connect(self.check_if_due)
         if getattr(hud, 'resident', False):
-            self.timer.start(12 * 3600 * 1000)
-            QTimer.singleShot(1800, self, self.check)
+            # 墙钟时间包含系统休眠，唤醒后无需再等一个完整检查周期。
+            self.timer.start(30_000)
+            QTimer.singleShot(1800, self, self.check_if_due)
 
     def apply_theme(self):
         self.theme.setCurrentIndex(self.theme.findData(self.hud.skin))
@@ -107,6 +115,10 @@ class Settings(QDialog):
         self.raise_()
         self.activateWindow()
 
+    def check_if_due(self):
+        if not self.hud.closed and not self.working and time.time() >= self.next_check:
+            self.check()
+
     def check(self):
         self.run(None)
 
@@ -120,24 +132,37 @@ class Settings(QDialog):
         if self.working:
             return
         self.working = True
+        self.checking = item is None
         self.refresh.setEnabled(False)
         self.install.hide()
         self.bar.setValue(0)
         self.bar.setVisible(bool(item))
         self.status.setText(f"正在下载 v{item['version']}…" if item else '正在检查稳定版…')
 
+        def progress(percent):
+            if not self.hud.closed:
+                self.progress.emit(percent)
+
         def work():
             try:
-                value = updates.download(item, self.progress.emit) if item else updates.check()
-                self.result.emit(value, '')
+                value = updates.download(item, progress) if item else updates.check()
+                error = ''
             except (OSError, HTTPException, ValueError) as exc:
                 reason = str(exc) if isinstance(exc, (ValueError, HTTPError)) else '网络或文件不可用，请稍后重试'
-                self.result.emit(None, ('下载失败 · ' if item else '检查失败 · ') + reason)
+                value, error = None, ('下载失败 · ' if item else '检查失败 · ') + reason
+            # 用户从右键菜单退出时，后台检查可能仍在等待网络响应。
+            if not self.hud.closed:
+                self.result.emit(value, error)
 
         Thread(target=work, daemon=True).start()
 
     def finish(self, value, error):
+        if self.hud.closed:
+            return
         self.bar.hide()
+        if self.checking:
+            self.next_check = time.time() + (RETRY_SECONDS if error else CHECK_SECONDS)
+            self.checking = False
         if error:
             self.status.setText(error)
         elif isinstance(value, dict) or value is None:

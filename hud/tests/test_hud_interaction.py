@@ -1015,6 +1015,36 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertEqual(w.geometry(), expanded)
         click_header()
 
+    def test_x_collapses_without_stopping_and_exit_is_only_in_menu(self):
+        w = self.w
+        w.host['composer_slot'] = (-3280, w.host['y']+880, -2810, w.host['y']+908)
+        for mode in ('expanded', 'compact'):
+            w.set_view_mode(mode)
+            self.finish_animation()
+            toolbar = [k for _,k,_ in w._hit_regions if k in ('theme','settings','close','collapse')]
+            self.assertEqual(toolbar, ['theme','settings','collapse'])
+            pos = self.hit('collapse')
+            self.mouse(QEvent.MouseButtonPress, pos)
+            self.mouse(QEvent.MouseButtonRelease, pos)
+            self.finish_animation()
+            self.assertFalse(w.closed)
+            self.assertTrue(w.isVisible())
+            self.assertEqual(w.view_mode, 'auto')
+            self.assertEqual(w._display_state, 'pill')
+            QTest.mouseClick(w, Qt.LeftButton, pos=w.rect().center())
+            self.finish_animation()
+            self.assertEqual(w._display_state, 'expanded')
+        def quit_from_menu():
+            menu = self.app.activePopupWidget()
+            action = next((a for a in menu.actions() if a.text() == '彻底退出插件'), None)
+            if action:
+                QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
+            menu.close()
+        with patch.object(w, 'close') as close:
+            QTimer.singleShot(0, quit_from_menu)
+            QTest.mouseClick(w, Qt.RightButton, pos=QPoint(40,20))
+            close.assert_called_once_with(manual=True)
+
     def test_settings_menu_enables_and_persists_hover(self):
         self.use_pill()
         w = self.w

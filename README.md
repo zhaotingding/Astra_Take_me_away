@@ -2,11 +2,13 @@
 
 [简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-**Windows x64** · Codex Desktop · v1.2.0
+**Windows x64** · Codex Desktop · v1.2.1
 
 ## 简体中文
 
 在 Codex 对话旁查看生成速度、上下文占用和剩余额度。展开浮窗，可以追踪一轮对话的时间花在哪里、哪些内容占用了上下文，以及用量日志里的模型是否与当时的设置一致。
+
+**v1.2.1** 右上角 × 只收起浮窗。右键选择「彻底退出插件」才会停止后台程序，可从桌面或开始菜单重新启动。安装版约每 10 分钟检查一次稳定版，发现新版本时各视图都会显示一个可点击的蓝色下载箭头。
 
 **v1.2.0** 输入栏直接显示模型判定、速度和额度提示。单击可在上次保存的位置展开，顶部方框一键收起，右键可固定。新增每日首轮抽检，续聊也适用。抽检会核对对话服务商与本机配置，模型不可用时暂停该线路。
 
@@ -40,6 +42,8 @@
 ## English
 
 Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it beside a conversation to see where time went, what fills the context window, and whether local usage records match the model settings for each turn.
+
+**v1.2.1** The × button collapses the panel. To quit, right-click and select 彻底退出插件. Restart it from the desktop or Start menu. The installed app checks for releases about every 10 minutes. A blue download arrow appears in all views when a new version is available.
 
 **v1.2.0** The input strip shows the model verdict, speed and quota pace. Click to open the panel at its saved position, use the square to collapse it or right-click to pin it. The first message of each day can trigger a probe even in an existing chat. Probes now check the chat provider against the local configuration and pause that provider if the model is unavailable.
 

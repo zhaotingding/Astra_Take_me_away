@@ -421,7 +421,7 @@ class DialogActions:
         menu.addAction('刷新额度快照').triggered.connect(lambda: self.request_quota_refresh())
 
         menu.addSeparator()
-        menu.addAction('暂停此对话浮窗').triggered.connect(lambda: self.close(manual=True))
+        menu.addAction('彻底退出插件').triggered.connect(lambda: self.close(manual=True))
         try:
             menu.exec(global_pos)
         finally:

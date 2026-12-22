@@ -488,6 +488,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self.update()
 
     def _commit_hover_expand(self):
+        if self._hover_target == 'update-notice':
+            return
         if not self.hover_opens_panel or self._press_pos is not None or self._hold_pill or self._menu_open or self.selector:
             return
         if self.view_mode in ('auto', 'floating') and self.hover and not self.panel_open:
@@ -707,7 +709,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             badge = self._small_probe_badge()
             wide = self.composer_strip.logical_width == self.composer_strip.wide
             key = (self.composer_strip.logical_width, self.render_scale, self.composer_background,
-                   badge, bool(badge and waiting), speed, pace if wide else '',
+                   self.update_available and self.update_available['version'],
+                   badge, bool((badge or self.update_available) and waiting), speed, pace if wide else '',
                    pace_ink(self.composer_background, snap['lowest_quota']) if wide and pace else None)
             if key == self._strip_paint_key:
                 return
@@ -736,7 +739,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             if (gp - self._press_pos).manhattanLength() < QApplication.startDragDistance():
                 return
             self._passed_drag_threshold = True
-            draggable = self._pressed_action not in ('theme', 'settings', 'close', 'collapse', 'version')
+            draggable = self._pressed_action not in ('theme', 'settings', 'collapse', 'version', 'update-notice')
             if not self.pin and self.composer_strip and draggable:
                 if self._display_state == 'pill':
                     self.view_mode = 'floating'
@@ -936,7 +939,10 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self.settings_dialog.check()
 
     def _trigger_action(self, action):
-        if action == 'version':
+        if action == 'update-notice':
+            self._tooltip.hide()
+            self.show_settings()
+        elif action == 'version':
             self.show_updates()
         elif action == 'settings':
             rect = next(r for r, key, _ in self._hit_regions if key == 'settings')
@@ -959,8 +965,6 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             else:
                 self.retry_read()
                 self._show_toast('正在重新读取日志…')
-        elif action == 'close':
-            self.close(manual=True)
         elif action in ('cost-turn', 'cost-session'):
             self.toggle_cost_detail(action.removeprefix('cost-'))
         elif action.startswith('cost-round-'):
@@ -1005,6 +1009,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         value = super().build_status_payload(geometry_str)
         auto = self.auto_probe
         latest = self._latest_probe()
+        value['available_version'] = self.update_available['version'] if self.update_available else None
         value['auto_probe'] = dict(mode=auto.mode, retries=0, rejected_retries_per_sample=1,
                                    samples_per_probe=PROBE_COUNT,
                                    running=bool(auto.running), queued=len(auto.queue),
@@ -1061,8 +1066,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._hit_regions.clear()
         # During morph animation, smoothly cross-clip/paint the target or pill cleanly
         if self.composer_strip and self._display_state == 'pill':
-            self._paint_composer_strip(p, w, h, snap)
             self._hit_regions.append((QRectF(0, 0, w, h), 'expand-pill', ''))
+            self._paint_composer_strip(p, w, h, snap)
         elif self._display_state == 'pill' or h < 72.0:
             self._paint_pill(p, w, h, snap, theme)
         elif self._display_state == 'compact':

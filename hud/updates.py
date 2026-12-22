@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import tempfile
 from urllib.error import HTTPError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import release
 
@@ -39,7 +39,9 @@ def verify(raw):
 
 def check():
     try:
-        with urlopen(f'{release.BASE}/latest/download/{release.MANIFEST}', timeout=12) as response:
+        request = Request(f'{release.BASE}/latest/download/{release.MANIFEST}',
+                          headers={'Cache-Control': 'no-cache', 'Pragma': 'no-cache'})
+        with urlopen(request, timeout=12) as response:
             return verify(response.read(16384))
     except HTTPError as exc:
         if exc.code == 404:

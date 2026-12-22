@@ -122,7 +122,8 @@ class ComposerWindowTests(unittest.TestCase):
             p = QPainter(sample)
             p.setRenderHint(QPainter.Antialiasing)
             try:
-                view = SimpleNamespace(composer_strip=strip, composer_background=bg, _small_probe_badge=lambda: None,
+                view = SimpleNamespace(composer_strip=strip, composer_background=bg, update_available=None,
+                                       _small_probe_badge=lambda: None,
                                        _font=QtHUDWindow._font)
                 QtHUDWindow._paint_composer_strip(view, p, *strip.size, snap)
             finally:

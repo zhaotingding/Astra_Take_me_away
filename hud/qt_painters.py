@@ -133,7 +133,7 @@ class HUDPainting:
         p.restore()
         return cur_x
 
-    def _draw_icon(self, p: QPainter, kind: str, rect: QRectF, color: QColor, active=False):
+    def _draw_icon(self, p: QPainter, kind: str, rect: QRectF, color: QColor):
         cx, cy = rect.center().x(), rect.center().y()
         p.save()
         pen = QPen(color, 1.45, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
@@ -147,13 +147,6 @@ class HUDPainting:
             half.arcTo(QRectF(cx - r, cy - r, r * 2, r * 2), 90, 180)
             half.closeSubpath()
             p.fillPath(half, color)
-        elif kind == 'collapse':
-            box = QRectF(cx - 5.2, cy - 4.4, 10.4, 8.8)
-            p.drawRoundedRect(box, 2.0, 2.0)
-            if active:
-                p.fillRect(QRectF(cx - 3.2, cy - 2.4, 6.4, 4.8), color)
-            else:
-                p.drawLine(QPointF(cx - 2.6, cy + 1.2), QPointF(cx + 2.6, cy + 1.2))
         elif kind == 'settings':
             p.translate(cx, cy)
             p.drawEllipse(QPointF(0, 0), 4.7, 4.7)
@@ -161,7 +154,7 @@ class HUDPainting:
             for _ in range(8):
                 p.drawLine(QPointF(0, -4.8), QPointF(0, -6.2))
                 p.rotate(45)
-        elif kind == 'close':
+        elif kind == 'collapse':
             d = 3.6
             p.drawLine(QPointF(cx - d, cy - d), QPointF(cx + d, cy + d))
             p.drawLine(QPointF(cx + d, cy - d), QPointF(cx - d, cy + d))
@@ -192,40 +185,24 @@ class HUDPainting:
         p.drawPath(path)
 
     def _draw_toolbar(self, p: QPainter, w: float, y: float, theme: dict):
-        pinned_open = self.view_mode == 'expanded'
         items = [
-            ('theme', f'切换主题（当前：{SKINS.get(self.skin, self.skin)}）', False),
-            ('collapse', '取消固定并收起' if pinned_open else '收起详情面板', pinned_open),
-            ('settings', '设置（也可右键打开）', False),
-            ('close', '暂停显示浮窗', False),
+            ('theme', f'切换主题（当前：{SKINS.get(self.skin, self.skin)}）'),
+            ('settings', '设置（也可右键打开）'),
+            ('collapse', '取消固定并收起' if self.view_mode == 'expanded' else '收起到小浮窗'),
         ]
-        btn_size = 22.0
-        gap = 3.0
-        right = w - 12.0
-        start_x = right - len(items) * btn_size - (len(items) - 1) * gap
-        for idx, (action, tip, is_active) in enumerate(items):
-            bx = start_x + idx * (btn_size + gap)
-            rect = QRectF(bx, y, btn_size, btn_size)
+        btn_size, gap = 22.0, 3.0
+        start_x = w - 12.0 - len(items) * (btn_size + gap) + gap
+        for idx, (action, tip) in enumerate(items):
+            rect = QRectF(start_x + idx * (btn_size + gap), y, btn_size, btn_size)
             self._hit_regions.append((rect, action, tip))
             hovered = self._hover_target == action
             if hovered:
-                bg = _qcolor(theme['danger'], 55) if action == 'close' else _qcolor(theme['hover_bg'], theme['hover_alpha'] + 16)
-                p.setPen(Qt.NoPen)
-                p.setBrush(bg)
-                p.drawRoundedRect(rect, 6.0, 6.0)
-            elif is_active:
-                p.setPen(Qt.NoPen)
-                p.setBrush(_qcolor(theme['accent'], 34))
-                p.drawRoundedRect(rect, 6.0, 6.0)
-            if hovered and action == 'close':
-                icon_col = QColor(theme['danger'])
-            elif is_active:
-                icon_col = QColor(theme['accent'])
-            elif hovered:
-                icon_col = QColor(theme['fg'])
-            else:
-                icon_col = _qcolor(theme['muted'], 225 if self.hover else 155)
-            self._draw_icon(p, action, rect, icon_col, active=is_active)
+                self._draw_rounded_box(p, rect, 6, _qcolor(theme['hover_bg'], theme['hover_alpha'] + 16))
+            color = QColor(theme['fg']) if hovered else _qcolor(theme['muted'], 225 if self.hover else 155)
+            self._draw_icon(p, action, rect, color)
+        if self.update_available:
+            start_x -= btn_size + gap
+            self._paint_update_notice(p, QRectF(start_x, y, btn_size, btn_size))
         return start_x
 
     def _draw_resize_grips(self, p: QPainter, w: float, h: float, theme: dict):
@@ -307,6 +284,22 @@ class HUDPainting:
         p.restore()
         return rect.right()
 
+    def _paint_update_notice(self, p, rect):
+        # 图标与点击区域分开，保留易点的热区，不增加浮窗尺寸。
+        p.save()
+        p.translate(rect.center())
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor('#0758c4' if self._hover_target == 'update-notice' else '#1670e8'))
+        p.drawEllipse(QPointF(0, 0), 8, 8)
+        p.setPen(QPen(QColor('#ffffff'), 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawLine(QPointF(0, -4), QPointF(0, 1.5))
+        p.drawLine(QPointF(-2.8, -1), QPointF(0, 1.8))
+        p.drawLine(QPointF(2.8, -1), QPointF(0, 1.8))
+        p.drawLine(QPointF(-3.5, 4), QPointF(3.5, 4))
+        p.restore()
+        tip = f"发现新版本 v{self.update_available['version']} · 点击查看"
+        self._hit_regions.append((rect, 'update-notice', tip))
+
     def _paint_composer_strip(self, p, w, h, snap):
         strip = self.composer_strip
         speed, pace, waiting = snap['composer']
@@ -317,6 +310,12 @@ class HUDPainting:
         p.fillRect(QRectF(0, 0, w, h), _qcolor(self.composer_background, 1))
         badge = self._small_probe_badge()
         right = strip.dots_x if waiting or not badge else w-2
+        if self.update_available:
+            right = strip.dots_x if waiting else w
+            self._paint_update_notice(p, QRectF(right-20, (h-20)/2, 20, 20))
+            right -= 22
+            if narrow and waiting:
+                badge = None
         gap = 3 if narrow else 4
         left = self._paint_small_probe(p, badge, 1, h/2, narrow) + gap if badge else 1
         font = _inline_speed_font()
@@ -399,6 +398,9 @@ class HUDPainting:
 
         # Subtle expand chevron on right
         chev_rect = QRectF(w - 26.0, 8.0, 18.0, h - 16.0)
+        if self.update_available:
+            self._paint_update_notice(p, chev_rect)
+            return
         self._hit_regions.append((chev_rect, 'expand-pill', '单击展开详情面板'))
         p.setPen(QPen(_qcolor(theme['muted'], 185), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         cx, cy2 = chev_rect.center().x(), chev_rect.center().y()
@@ -802,12 +804,7 @@ class HUDPainting:
         p.setFont(self._fit_font('v' + release.VERSION, version_box.width()-4, 12, medium=True, mono=True))
         p.setPen(QColor(ink))
         p.drawText(version_box, Qt.AlignCenter, 'v' + release.VERSION)
-        if self.update_available:
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor('#269aff'))
-            p.drawEllipse(version_box.topRight(), 4, 4)
-        tip = f"可更新至 v{self.update_available['version']}" if self.update_available else '检查更新'
-        self._hit_regions.append((version_box, 'version', tip))
+        self._hit_regions.append((version_box, 'version', '检查更新'))
 
     def _paint_fingerprint(self, p, w, snap, theme, layout, pad):
         monitor = snap['watch']

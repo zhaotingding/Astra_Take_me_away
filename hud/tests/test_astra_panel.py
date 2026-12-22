@@ -441,6 +441,100 @@ class PanelTests(unittest.TestCase):
             win._check_install_probe(dict(turn='t', probe_effort='high'), False)
             self.assertFalse(win.auto_probe.queue)
 
+    def test_resident_update_checks_survive_sleep_and_offline_without_popups(self):
+        from update_panel import Settings, CHECK_SECONDS, RETRY_SECONDS
+        win = self.win
+        win.resident = True
+        item = dict(version='1.2.2')
+        self.assertLess(CHECK_SECONDS, 30*60)
+        self.assertLess(RETRY_SECONDS, CHECK_SECONDS)
+        with patch('update_panel.QTimer.singleShot') as once, \
+                patch('updates.check', side_effect=[None, OSError('offline'), item, item,
+                                                  OSError('offline'), dict(version='1.3.0'), None]) as check:
+            dialog = win.settings_dialog = Settings(win)
+            self.assertTrue(dialog.timer.isActive())
+            self.assertLessEqual(dialog.timer.interval(), 30000)
+            self.assertLessEqual(once.call_args.args[0], 2000)
+            def advance(now, calls):
+                with patch('update_panel.time.time', return_value=now):
+                    dialog.check_if_due()
+                    dialog.check_if_due()
+                    for _ in range(100):
+                        if not dialog.working:
+                            break
+                        QTest.qWait(10)
+                    self.assertFalse(dialog.working)
+                    self.assertEqual(check.call_count, calls)
+            advance(10000, 1)
+            advance(10000+CHECK_SECONDS-1, 1)
+            advance(10000+CHECK_SECONDS, 2)
+            self.assertIsNone(win.update_available)
+            self.assertFalse(dialog.isVisible())
+            advance(10000+CHECK_SECONDS+RETRY_SECONDS, 3)
+            self.assertEqual(win.update_available, item)
+            self.assertFalse(dialog.isVisible())
+            advance(20000, 4)  # 休眠后首次检查
+            self.assertFalse(dialog.isVisible())
+            advance(20000+CHECK_SECONDS, 5)
+            self.assertEqual(win.update_available, item)
+            advance(20000+CHECK_SECONDS+RETRY_SECONDS, 6)
+            self.assertEqual(win.update_available['version'], '1.3.0')
+            self.assertFalse(dialog.isVisible())
+            advance(30000, 7)
+            self.assertIsNone(win.update_available)
+
+    def test_exit_during_background_check_discards_late_result(self):
+        from update_panel import Settings
+        w = self.win
+        dialog = w.settings_dialog = Settings(w)
+        results = []
+        dialog.result.connect(lambda item, error: results.append(item))
+        with patch('update_panel.Thread') as thread, patch('updates.check',return_value=dict(version='1.2.2')):
+            dialog.check()
+            work = thread.call_args.kwargs['target']
+            with patch.object(w, 'closed', True):
+                work()
+                dialog.finish(dict(version='1.2.2'), '')
+                self.assertFalse(results)
+                self.assertIsNone(w.update_available)
+
+    def test_all_views_show_clickable_signed_update_without_installing(self):
+        from update_panel import Settings
+        from composer import ComposerStrip
+        w = self.win
+        w.settings_dialog = Settings(w)
+        w.resident = True
+        w.set_hover_opens_panel(True)
+        with patch('updates.download') as download, patch('updates.check') as check:
+            for mode, gap in [('expanded',0), ('compact',0), ('floating',0), ('auto',440), ('auto',155)]:
+                with self.subTest(mode=mode, gap=gap):
+                    w.host = dict(hwnd=1, x=0,y=0,width=1100,height=850,work=[0,0,1100,850],
+                                  composer_slot=(200,740,200+gap,768) if gap else None)
+                    w.set_view_mode(mode)
+                    w._sync_size_immediate()
+                    w.settings_dialog.finish(dict(version='1.2.2'), '')
+                    w.draw()
+                    w.grab()
+                    rect = next(r for r,k,_ in w._hit_regions if k=='update-notice')
+                    self.assertEqual(w._hit_test(rect.center())[0], 'update-notice')
+                    self.assertLessEqual(rect.right(), w.logical_width)
+                    if gap:
+                        self.assertEqual(w.composer_strip.logical_width, ComposerStrip.wide if gap==440 else ComposerStrip.narrow)
+                    w._update_pointer_target(rect.center())
+                    w._commit_hover_expand()
+                    self.assertFalse(w.panel_open)
+                    self.click_region('update-notice')
+                    self.assertTrue(w.settings_dialog.install.isVisible())
+                    self.assertIn('1.2.2', w.settings_dialog.status.text())
+                    self.assertFalse(w.panel_open)
+                    w.settings_dialog.hide()
+                    w.settings_dialog.finish(None, '')
+                    w.draw()
+                    w.grab()
+                    self.assertNotIn('update-notice', [k for _,k,_ in w._hit_regions])
+            download.assert_not_called()
+            check.assert_not_called()
+
     def test_version_opens_settings_and_checks_again_after_minimize(self):
         with patch('updates.check', return_value=None) as check:
             for index in range(3):
