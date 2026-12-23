@@ -138,7 +138,7 @@ class QuotaReadings:
     """浮窗按周期缓存读数。仅 Plus 的同一额度桶可以拼合部分快照。"""
     def __init__(self):
         self.plan = None
-        self.latest = None
+        self.latest = self.subscription_at = None
         self.rows = {}
 
     def observe(self, raw, at, not_before, now):
@@ -174,12 +174,14 @@ class QuotaReadings:
         return display_windows(dict(plan=self.plan, bucket='codex', windows=rows)), at
 
 
+POLL_SECONDS = (15, 30, 60, 120, 300)
+DEFAULT_POLL = 30
 GUARD_PERIODS = {300: '5 小时', 10080: '7 天'}
 GUARD_ACTIONS = {'off': '关闭', 'hello': 'HELLO', 'probe': '独立抽检'}
 
 
 class QuotaGuard:
-    """只预约已观察到的未来重置点。到点先落盘消费，避免重启后重复收费。"""
+    """预约与提前重置共享同一条执行路径，消费标记先于模型请求落盘。"""
     def __init__(self, path, login, *, demo=False):
         self.path = path
         self.login = login
@@ -187,6 +189,9 @@ class QuotaGuard:
         self.modes = dict.fromkeys(GUARD_PERIODS, 'off')
         self.due = {}
         self.handled = {}
+        self.interval = DEFAULT_POLL
+        self.baseline = {}
+        self.pending = {}
         self.message = ''
         self.error = ''
         if not login or demo or not path.exists():
@@ -195,14 +200,22 @@ class QuotaGuard:
             data = json.loads(path.read_text(encoding='utf-8'))
             if data['login'] != list(login):
                 return
+            interval = data.get('interval')
+            if type(interval) is int and interval in POLL_SECONDS:
+                self.interval = interval
             for period in GUARD_PERIODS:
                 key = str(period)
                 mode = data['modes'][key]
                 if mode not in GUARD_ACTIONS:
                     raise ValueError
                 self.modes[period] = mode
-                for field, target in [('handled', self.handled), ('due', self.due)]:
-                    at = data[field].get(key)
+                sample = data.get('baseline', {}).get(key)
+                if (mode != 'off' and isinstance(sample, list) and len(sample) == 2
+                        and all(type(v) in (float, int) and math.isfinite(v) for v in sample)
+                        and 0 <= sample[1] <= 100):
+                    self.baseline[period] = tuple(sample)
+                for field, target in [('handled', self.handled), ('due', self.due), ('pending', self.pending)]:
+                    at = data.get(field, {}).get(key)
                     if type(at) in (int, float) and 0 < at < 253402300800:
                         target[period] = at
             if isinstance(data.get('message'), str):
@@ -210,6 +223,8 @@ class QuotaGuard:
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             self.modes = dict.fromkeys(GUARD_PERIODS, 'off')
             self.due.clear()
+            self.pending.clear()
+            self.baseline.clear()
             self.error = '守护设置读取失败，已停用。'
 
     @property
@@ -221,7 +236,8 @@ class QuotaGuard:
             return True
         try:
             write_json_atomic(self.path, dict(login=self.login, modes=self.modes, due=self.due,
-                                              handled=self.handled, message=self.message))
+                                              handled=self.handled, message=self.message, interval=self.interval,
+                                              baseline=self.baseline, pending=self.pending))
             self.error = ''
             return True
         except OSError:
@@ -230,45 +246,94 @@ class QuotaGuard:
             self.due.clear()
             return False
 
-    def configure(self, modes, rows, now):
+    def configure(self, modes, rows, now, *, interval=None):
         if set(modes) != set(GUARD_PERIODS) or any(v not in GUARD_ACTIONS for v in modes.values()):
             raise ValueError('无效的守护设置')
+        if interval is not None:
+            if type(interval) is not int or interval not in POLL_SECONDS:
+                raise ValueError('无效的轮询间隔')
+            self.interval = interval
+        for period, mode in modes.items():
+            if mode == 'off' or self.modes[period] == 'off':
+                self.due.pop(period, None)
+                self.baseline.pop(period, None)
+                self.pending.pop(period, None)
         self.modes = dict(modes)
-        self.due = {p: at for p, at in self.due.items() if modes[p] != 'off'}
         self.observe(rows, now, persist=False)
         return self.save()
 
     def observe(self, rows, now, *, persist=True):
         changed = False
         for row in rows:
-            period, at = row.get('window_minutes'), row.get('resets_at')
-            if (self.modes.get(period, 'off') == 'off' or type(at) not in (int, float)
-                    or not now < at <= now + period*60 + 60 or row.get('pending')
-                    or at <= self.handled.get(period, 0) or self.due.get(period) == at):
+            p, at = row.get('window_minutes'), row.get('resets_at')
+            if self.modes.get(p, 'off') == 'off' or row.get('pending'):
                 continue
-            self.due[int(period)] = at
-            changed = True
+            p = int(p)
+            seen = row.get('observed_at', now)
+            if type(seen) not in (float, int) or not 0 < seen <= now + 5:
+                continue
+            previous = self.baseline.get(p)
+            if (previous and seen <= previous[0]) or (row.get('observed_at') and seen <= self.handled.get(p, 0)):
+                continue
+            if at is not None and (type(at) not in (int, float) or not now < at <= now + p*60 + 60):
+                continue
+            remaining = row.get('remaining_percent')
+            old = self.due.get(p)
+            # 新快照可能先于定时器到达，换预约时先保留已经到点的任务。
+            if old and old <= now and old > self.handled.get(p, 0):
+                self.pending.setdefault(p, old)
+                self.due.pop(p)
+                changed = True
+            if type(remaining) in (float, int) and 0 <= remaining <= 100:
+                if previous and (not old or old > now) and seen > self.handled.get(p, 0):
+                    # 只认回满，或周期明显重开且可用量回升；单独改时间和小额返还均不触发。
+                    reopened = old and at and at > old + 60 and abs(at - seen - p*60) <= 120
+                    if remaining > previous[1] and (remaining == 100 or reopened):
+                        self.pending.setdefault(p, seen)
+                        if at is None:
+                            self.due.pop(p, None)
+                        changed = True
+                self.baseline[p] = (seen, remaining)
+                changed |= not previous or remaining != previous[1]
+            if at and at != old and at > self.handled.get(p, 0):
+                self.due[p] = at
+                changed = True
         if changed and persist:
             self.save()
 
     def ready(self, now):
-        # 给重置边界留两秒；长时间关机后不追发过时的请求。
-        return tuple(p for p, at in self.due.items()
-                     if self.modes[p] != 'off' and at > self.handled.get(p, 0) and now >= at + 2)
+        return tuple(p for p in GUARD_PERIODS if self.modes[p] != 'off' and (
+            p in self.pending or (p in self.due and now >= self.due[p]+2
+                                  and self.due[p] > self.handled.get(p, 0))))
 
     def claim(self, now):
         ready = self.ready(now)
         if not ready or self.demo:
             return None
-        periods = [p for p in ready if now - self.due[p] <= 600]
+        periods = []
+        detected = False
         for p in ready:
-            self.handled[p] = self.due.pop(p)
+            trigger = self.pending.pop(p, None)
+            if self.due.get(p, math.inf) <= now:
+                trigger = self.due.pop(p)
+            elif trigger is not None:
+                detected = True
+            if now - trigger <= 600:
+                periods.append(p)
+            self.handled[p] = now
+            # 刚回满时旧时间戳可能还没换掉，避免几秒后再按同一边界收费。
+            if self.due.get(p, math.inf) <= now + 5:
+                self.handled[p] = self.due.pop(p)
+            # 动作返回的首份额度只建立基准，不能再次认作重置。
+            self.baseline.pop(p, None)
         if not periods:
             self.message = '已错过重置 10 分钟，跳过本次守护'
             self.save()
             return None
         mode = 'probe' if any(self.modes[p] == 'probe' for p in periods) else 'hello'
         label = '、'.join(GUARD_PERIODS[p] for p in sorted(periods))
+        if detected:
+            label += '重置'
         self.message = label + ' · 本次已登记，重启后不重复发送'
         if self.save():
             return periods, mode, label

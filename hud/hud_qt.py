@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+import json
 import math
+import subprocess
 import os
 import sys
 import time
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QProcess, QProcessEnvironment, QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -26,9 +28,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import release
+from accounts import auth_signature, windows as quota_windows
 from astra_watch import visible_watch
 from composer import pace_ink
-from dubias_local import PROBE_COUNT, TurnRanking
+from dubias_local import PROBE_COUNT, TurnRanking, guard_subscription, native_codex
 from auto_probe import AutoProbe, INSTALL_REASONS
 from hud_model import (
     DETAIL_WIDTH, METRICS_HEIGHT, VIEW_MODES, DISPLAY_GROUPS, context_rows, cost_buttons, cost_detail_layout,
@@ -81,6 +85,125 @@ def _qt_host_frame(frame, screens):
     return result
 
 
+class GuardPoller:
+    """仅在启用守护时复用一个 stdio 客户端。只读额度，不创建对话。"""
+    def __init__(self):
+        self.process = self.launch = self.guard = None
+        self.next_read = self.last_read = self.sent = 0
+        self.error = ''
+        self.request = 0
+
+    @staticmethod
+    def _executable(home):
+        if not guard_subscription(home):
+            raise ValueError('无订阅登录')
+        return str(native_codex(for_probe=True))
+
+    def close(self):
+        if self.launch:
+            self.launch.cancel()
+            self.launch = None
+        if self.process:
+            self.process.closeWriteChannel()
+            if not self.process.waitForFinished(300):
+                self.process.kill()
+                self.process.waitForFinished(500)
+            self.process.deleteLater()
+            self.process = None
+        self.guard = None
+        self.next_read = self.sent = self.last_read = 0
+        self.error = ''
+
+    def _send(self, method, **params):
+        line = json.dumps(dict(method=method, **params)).encode() + b'\n'
+        if self.process.write(line) != len(line):
+            raise OSError('CLI 管道不可写')
+
+    def _start(self, home, exe, now):
+        proc = self.process = QProcess()
+        proc.setStandardErrorFile(QProcess.nullDevice())
+        env = QProcessEnvironment()
+        for key in ('SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP',
+                    'PATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'):
+            if key in os.environ:
+                env.insert(key, os.environ[key])
+        env.insert('CODEX_HOME', str(home))
+        proc.setProcessEnvironment(env)
+        proc.setWorkingDirectory(str(home))
+        proc.start(exe, ['app-server', '--listen', 'stdio://'])
+        self.sent = now
+        self.request = 1
+        self._send('initialize', id=1, params=dict(clientInfo=dict(
+            name='astra_hud', title='Astra', version=release.VERSION)))
+
+    def _receive(self, now):
+        latest = None
+        while self.process.canReadLine():
+            obj = json.loads(bytes(self.process.readLine()))
+            if not isinstance(obj, dict):
+                raise ValueError
+            if obj.get('id') == self.request and self.sent and 'method' not in obj:
+                if not isinstance(obj.get('result'), dict):
+                    raise ValueError
+                observed, self.sent = self.sent, 0
+                if self.request == 1:
+                    self._send('initialized')
+                    continue
+                data = obj['result']
+            elif obj.get('method') == 'account/rateLimits/updated':
+                data, observed = obj.get('params'), now
+            else:
+                continue
+            if not isinstance(data, dict):
+                raise ValueError
+            buckets = data.get('rateLimitsByLimitId')
+            row = (buckets.get('codex') if isinstance(buckets, dict) else None) or data.get('rateLimits')
+            if not isinstance(row, dict) or (row.get('limitId') or 'codex') != 'codex' or not quota_windows(row):
+                if 'method' in obj:
+                    continue
+                raise ValueError
+            if observed >= self.last_read:
+                self.last_read, self.error = observed, ''
+                latest = (row, observed)
+        return latest
+
+    def poll(self, auto):
+        guard = auto.guard
+        if self.guard is not None and (self.guard is not guard or not guard.enabled or auto.demo):
+            self.close()
+        if not guard.enabled or auto.demo or not auto.login:
+            return
+        self.guard = guard
+        now = time.time()
+        if auth_signature(auto.home) != auto.login:
+            self.close()
+            return
+        try:
+            if self.launch:
+                if self.launch.done():
+                    exe = self.launch.result()
+                    self.launch = None
+                    self._start(auto.home, exe, now)
+                return
+            if not self.process:
+                if now >= self.next_read:
+                    self.launch = auto.pool.submit(self._executable, auto.home)
+                return
+            if self.process.state() == QProcess.NotRunning or (self.sent and now-self.sent > 15):
+                raise OSError('额度查询超时或中断')
+            latest = self._receive(now)
+            if not self.sent and now >= self.next_read:
+                self.request += 1
+                self._send('account/rateLimits/read', id=self.request)
+                self.sent, self.next_read = now, now+guard.interval
+            return latest
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            self.close()
+            self.guard = guard
+            self.next_read = now + max(60, guard.interval)
+            self.error = '订阅额度暂不可用，继续按本地记录守护'
+
+
 class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
     """Frosted-glass floating HUD widget driven by PySide6 + RuntimeEngine."""
 
@@ -111,6 +234,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self.settings_dialog = None
         self.display_dialog = None
         self.guard_dialog = None
+        self.guard_poller = GuardPoller()
         self.update_available = None
         self.context_open = False
         self._turn_rank = TurnRanking()
@@ -300,6 +424,9 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             busy = bool(manual and not manual.manual)
             self._check_install_probe(watch, busy)
             auto = self.auto_probe
+            recent = self.guard_poller.poll(auto)
+            if recent and auto.login == self.account_boundary.signature:
+                self.refresh_official([recent], subscription=True)
             auto.tick(manual_busy=busy, rows=self.windows, thread=self.thread, watch=watch)
             if auto.guard_events is not None:
                 events, auto.guard_events = auto.guard_events, None
@@ -309,8 +436,10 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                     self.request_quota_refresh(manual=False)
                     self.draw()
             elif (auto.guard.enabled and time.monotonic() >= self.next_quota_scan
-                  and any(m != 'off' and p not in auto.guard.due for p, m in auto.guard.modes.items())):
+                  and (self.guard_poller.error or not self.guard_poller.last_read)):
                 self.request_quota_refresh(manual=False)
+            if recent:
+                self.draw()
             if self.guard_dialog and self.guard_dialog.isVisible():
                 self.guard_dialog.refresh()
 
@@ -1081,6 +1210,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self.context_open = False
         if self.guard_dialog:
             self.guard_dialog.reject()
+        self.guard_poller.close()
         self.auto_probe.reset_login()
         self._turn_rank.close()
         self._turn_rank.results.clear()
@@ -1109,7 +1239,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                                    running=bool(auto.running), queued=len(auto.queue),
                                    completed=sum(not p.manual for p in auto.history), error=auto.error or auto.history_error)
         value['quota_guard'] = dict(modes=dict(auto.guard.modes), due=dict(auto.guard.due),
-                                    running=bool(auto.guard_batch), error=auto.guard.error)
+                                    interval=auto.guard.interval, last_poll=self.guard_poller.last_read,
+                                    running=bool(auto.guard_batch), error=auto.guard.error or self.guard_poller.error)
         value['fingerprint'] = dict(signal=latest.signal if latest else 'idle',
                                     last_at=latest.finished_at if latest else None,
                                     used=latest.used if latest else None,
@@ -1234,6 +1365,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self.display_dialog.close()
         if self.guard_dialog:
             self.guard_dialog.close()
+        self.guard_poller.close()
         self.auto_probe.close()
         self._turn_rank.close()
         if self._watch_dialog:

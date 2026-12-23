@@ -484,7 +484,7 @@ class AutoProbe:
                 continue
             self.queue.append(Probe(t, reason))
 
-    def configure_guard(self, modes, rows):
+    def configure_guard(self, modes, rows, *, interval=None):
         if not self.demo and (not self.login or self.login != auth_signature(self.home)):
             self.guard.error = '请先确认 Codex 订阅登录。'
             return False
@@ -493,7 +493,7 @@ class AutoProbe:
             self.guard_check = None
         if self.guard_batch and any(self.guard.modes[p] != modes[p] for p in self.guard_batch[0]):
             self.cancel()
-        return self.guard.configure(modes, rows, time.time())
+        return self.guard.configure(modes, rows, time.time(), interval=interval)
 
     @property
     def sending_hello(self):

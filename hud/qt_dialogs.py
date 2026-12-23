@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidgetAction,
 )
 
-from accounts import GUARD_ACTIONS, GUARD_PERIODS
+from accounts import GUARD_ACTIONS, GUARD_PERIODS, POLL_SECONDS
 from hud_model import DISPLAY_GROUPS, PACE_LABELS, PHRASE_LIMIT, VIEW_MODES, display_options, quota_color
 from native_window import configure_hwnd
 from skins import SKINS
@@ -291,6 +291,28 @@ class QuotaGuardDialog(QDialog):
                 row.addWidget(button, 1)
             body.addLayout(row)
         body.addSpacing(5)
+        row = QHBoxLayout()
+        name = QLabel('额度轮询间隔')
+        name.setObjectName('name')
+        row.addWidget(name)
+        row.addStretch()
+        self.poll_status = QLabel()
+        row.addWidget(self.poll_status)
+        body.addLayout(row)
+        self.intervals = QButtonGroup(self)
+        row = QHBoxLayout()
+        for seconds in POLL_SECONDS:
+            text = f'{seconds} 秒' if seconds < 60 else f'{seconds//60} 分钟'
+            button = QPushButton(text)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setAutoDefault(False)
+            button.setCheckable(True)
+            button.setStyleSheet('padding:6px 3px')
+            self.intervals.addButton(button, seconds)
+            row.addWidget(button, 1)
+        body.addLayout(row)
+        body.addWidget(QLabel('开启任一周期后查询订阅额度，检测到提前重置即执行。'))
+        body.addSpacing(5)
         info = QLabel('HELLO 单独发送一条消息。独立抽检并发请求 3 次，含补测最多 6 次。两者均消耗额度，不发送当前聊天正文。'
                       '\n\n同时到点只执行一次，优先抽检。超过重置时间 10 分钟不再补发。')
         info.setObjectName('info')
@@ -322,7 +344,17 @@ class QuotaGuardDialog(QDialog):
             else:
                 text = '等待该周期的额度快照'
             label.setText(text)
-        note = guard.error or guard.message or '以有效快照的重置时间为准。更换账号后自动关闭。'
+        poller = self.hud.guard_poller
+        hint = '轮询未开启'
+        if guard.enabled and not auto.demo:
+            if poller.error:
+                hint = '查询失败 · 等待重试'
+            elif poller.last_read:
+                hint = time.strftime('最近查询 %H:%M:%S', time.localtime(poller.last_read))
+            else:
+                hint = '正在查询订阅额度…'
+        self.poll_status.setText(hint)
+        note = guard.error or poller.error or guard.message or '首次读数只作对照。更换账号后自动关闭。'
         if auto.guard_batch:
             note = auto.guard_batch[2] + ' · ' + ('正在发送 HELLO' if auto.sending_hello else '正在独立抽检')
         self.status.setText('预览模式 · 不发送请求' if auto.demo else note)
@@ -345,13 +377,15 @@ class QuotaGuardDialog(QDialog):
 
     def apply(self):
         modes = {p: m for (p, m), button in self.buttons.items() if button.isChecked()}
-        if self.hud.auto_probe.configure_guard(modes, self.hud.windows):
+        if self.hud.auto_probe.configure_guard(modes, self.hud.windows, interval=self.intervals.checkedId()):
+            self.hud.guard_poller.close()
             self.hud.draw()
             self.accept()
         else:
             self.refresh()
 
     def present(self):
+        self.intervals.button(self.hud.auto_probe.guard.interval).setChecked(True)
         for p, mode in self.hud.auto_probe.guard.modes.items():
             self.buttons[p, mode].setChecked(True)
         self.refresh()

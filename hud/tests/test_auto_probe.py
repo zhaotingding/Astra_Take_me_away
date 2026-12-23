@@ -149,6 +149,86 @@ class AutoProbeTests(unittest.TestCase):
             self.assertFalse(self.make_probe().guard.enabled)
             self.detect.assert_not_called()
 
+    def test_unplanned_full_reset_immediate_once_despite_restart(self):
+        self.schedule(delay=8000)
+        guard = self.auto.guard
+        old = dict(window_minutes=300, resets_at=self.at, remaining_percent=21, observed_at=self.now)
+        guard.observe([old], self.now)
+        self.assertFalse(guard.ready(self.now))
+        now = self.now+30
+        reset = dict(old, observed_at=now, remaining_percent=100, resets_at=now+18000)
+        with patch('auto_probe.time.time', return_value=now), patch('auto_probe.guard_subscription', return_value=True):
+            self.auto.tick(rows=[reset])
+            self.auto.guard_check.result(timeout=2)
+            self.auto.tick(rows=[reset])
+            self.assertTrue(self.auto.sending_hello)
+            self.assertEqual(guard.due, {300:now+18000})
+            self.detect.assert_called_once()
+            self.detect.return_value.proc.poll.return_value = 0
+            self.detect.return_value.private_profile = None
+            self.auto.tick(rows=[reset])
+            restarted = self.make_probe()
+            restarted.tick(rows=[reset])
+            self.assertFalse(restarted.guard.ready(now))
+            self.assertEqual(restarted.guard.due, {300:now+18000})
+            self.assertFalse(restarted.guard_check)
+            self.detect.assert_called_once()
+
+    def test_partial_refill_only_with_new_cycle_and_ignore_stale_readings(self):
+        self.schedule(short='off',week='probe',delay=50000)
+        guard = self.auto.guard
+        row = dict(window_minutes=10080, resets_at=self.at, remaining_percent=33, observed_at=self.now)
+        guard.observe([row], self.now)
+        for n, pct in enumerate((32,32,34,31),1):
+            guard.observe([dict(row,observed_at=self.now+n,remaining_percent=pct,resets_at=self.at+n)],self.now+n)
+        guard.observe([dict(row,observed_at=self.now+1,remaining_percent=100)],self.now+4)
+        self.assertFalse(guard.ready(self.now+5))
+        fresh = self.now+20
+        guard.observe([dict(row,observed_at=fresh,remaining_percent=94,resets_at=fresh+604800)],fresh)
+        restarted = self.make_probe().guard
+        self.assertEqual(restarted.ready(fresh),(10080,))
+        self.assertEqual(restarted.claim(fresh)[1],'probe')
+        self.assertEqual(restarted.due,{10080:fresh+604800})
+        self.assertIsNone(restarted.claim(fresh+5))
+
+    def test_reset_read_before_timer_preserves_new_deadline_and_merges_other_period(self):
+        self.schedule(week='probe')
+        guard = self.auto.guard
+        now = self.at+1
+        new_rows = [dict(window_minutes=p, remaining_percent=100, resets_at=now+p*60, observed_at=now)
+                    for p in (300,10080)]
+        guard.observe(new_rows,now)
+        self.assertEqual(guard.claim(now)[:2],([300,10080],'probe'))
+        self.assertIsNone(guard.claim(now+5))
+        self.assertEqual(guard.due,{300:now+18000,10080:now+604800})
+        self.assertEqual(self.make_probe().guard.due,guard.due)
+
+    def test_refill_without_shift_and_disable_while_waiting(self):
+        self.schedule(delay=500)
+        now = self.now
+        guard = self.auto.guard
+        row = dict(window_minutes=300, remaining_percent=70, resets_at=self.at, observed_at=now)
+        guard.observe([row],now)
+        guard.observe([dict(row,remaining_percent=100,observed_at=now+10)],now+10)
+        self.assertEqual(guard.ready(now+10),(300,))
+        self.auto.configure_guard({300:'off',10080:'off'},[row],interval=60)
+        restarted = self.make_probe().guard
+        self.assertEqual(restarted.interval,60)
+        self.assertFalse(restarted.ready(self.at+3))
+        self.assertFalse(restarted.baseline)
+        self.detect.assert_not_called()
+
+    def test_full_refill_at_timer_boundary_not_dispatched_twice(self):
+        self.schedule(delay=30)
+        guard = self.auto.guard
+        row = dict(window_minutes=300, remaining_percent=60, resets_at=self.at, observed_at=self.now)
+        guard.observe([row],self.now)
+        restored = dict(row,remaining_percent=100,observed_at=self.at-2)
+        guard.observe([restored],self.at-2)
+        self.assertEqual(guard.claim(self.at-2)[0],[300])
+        guard.observe([restored],self.at-1)
+        self.assertIsNone(guard.claim(self.at+3))
+
     def test_guard_write_failure_cannot_dispatch(self):
         self.schedule(short='off',week='probe')
         with patch('auto_probe.time.time',return_value=self.at+3), patch('accounts.write_json_atomic',side_effect=OSError):

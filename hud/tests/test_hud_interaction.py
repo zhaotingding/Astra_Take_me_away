@@ -209,6 +209,8 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertTrue(dialog.isVisible())
         self.assertTrue(dialog.buttons[300,'off'].isChecked())
         self.assertTrue(dialog.buttons[10080,'off'].isChecked())
+        self.assertEqual(dialog.intervals.checkedId(), 30)
+        QTest.mouseClick(dialog.intervals.button(15), Qt.LeftButton)
         QTest.mouseClick(dialog.buttons[300,'hello'], Qt.LeftButton)
         QTest.mouseClick(dialog.buttons[10080,'probe'], Qt.LeftButton)
         QTest.mouseClick(dialog.save_button, Qt.LeftButton)
@@ -218,9 +220,75 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertIsNone(w.auto_probe.task)
         w.show_quota_guard()
         self.assertTrue(dialog.buttons[10080,'probe'].isChecked())
+        self.assertEqual(dialog.intervals.checkedId(), 15)
         QTest.mouseClick(dialog.buttons[300,'off'], Qt.LeftButton)
         dialog.reject()
         self.assertEqual(w.auto_probe.guard.modes[300],'hello')
+
+    def test_guard_poll_reuses_connection_and_ignores_stale_reply(self):
+        from unittest.mock import Mock
+        import json
+        from hud_qt import GuardPoller
+        auto = self.w.auto_probe
+        auto.home.mkdir(parents=True, exist_ok=True)
+        (auto.home/'auth.json').touch()
+        auto.reset_login()
+        auto.configure_guard({300:'hello',10080:'off'}, [],interval=15)
+        poller = GuardPoller()
+        proc = Mock()
+        poller.process, poller.guard = proc,auto.guard
+        lines = []
+        proc.canReadLine.side_effect = lambda: bool(lines)
+        proc.readLine.side_effect = lambda: lines.pop(0)
+        proc.write.side_effect = len
+        poller.request, poller.sent = 1, 100
+        def send(**args):
+            lines.append(json.dumps(args).encode())
+        raw = dict(limitId='codex', primary=dict(windowDurationMins=300, resetsAt=17000, usedPercent=40))
+        with patch('hud_qt.time.time',return_value=101) as clock:
+            send(id=1,result={})
+            self.assertIsNone(poller.poll(auto))
+            self.assertEqual(json.loads(proc.write.call_args.args[0])['method'],'account/rateLimits/read')
+            send(id=2,result=dict(rateLimitsByLimitId=dict(codex=raw)))
+            self.assertEqual(poller.poll(auto),(raw,101))
+            clock.return_value = 115
+            poller.poll(auto)
+            self.assertEqual(proc.write.call_count,2)
+            clock.return_value = 116
+            poller.poll(auto)
+            self.assertEqual(proc.write.call_count,3)
+            clock.return_value = 117
+            send(method='account/rateLimits/updated',params=dict(rateLimits=raw))
+            send(id=3,result=dict(rateLimits=raw))
+            self.assertEqual(poller.poll(auto),(raw,117))
+            auto.configure_guard({300:'off',10080:'off'},[])
+            self.assertIsNone(poller.poll(auto))
+            self.assertIsNone(poller.process)
+            proc.closeWriteChannel.assert_called_once()
+
+    def test_subscription_snapshot_reaches_guard_before_timer_without_chat(self):
+        w = self.w
+        w.meter.home.mkdir(exist_ok=True,parents=True)
+        (w.meter.home/'auth.json').touch()
+        w.account_boundary.poll(time.time())
+        w.auto_probe.reset_login()
+        w.auto_probe.configure(False, False)
+        now = time.time()+1
+        old = dict(window_minutes=300, resets_at=now+600, remaining_percent=30, observed_at=now-1)
+        w.auto_probe.configure_guard({300:'hello',10080:'off'},[old])
+        w.app_active = False
+        raw = dict(limitId='codex', planType='plus',
+                   primary=dict(windowDurationMins=300,usedPercent=0,resetsAt=now+17999))
+        with patch.object(w.guard_poller,'poll',return_value=(raw,now)), \
+                patch('auto_probe.guard_subscription',return_value=True), patch('auto_probe.Detection') as start:
+            w._on_tick()
+            w.auto_probe.guard_check.result(timeout=2)
+            w._on_tick()
+            self.assertTrue(w.quota_caption.startswith('订阅快照'))
+            self.assertEqual(w.windows[0]['remaining_percent'],100)
+            self.assertEqual(start.call_count,1)
+            self.assertEqual(start.call_args.kwargs['guard_action'],'hello')
+            start.return_value.private_profile = None
 
     def test_guard_new_snapshot_applies_without_active_chat_and_rearms(self):
         w = self.w

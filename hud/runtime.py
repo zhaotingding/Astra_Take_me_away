@@ -730,18 +730,22 @@ class RuntimeEngine:
                 self.sync_performance()
             self.draw()
 
-    def refresh_official(self, events=()):
+    def refresh_official(self, events=(), *, subscription=False):
         now = time.time()
         if self.last_quota_observation is None:
             self.last_quota_observation = QuotaReadings()
         readings = self.last_quota_observation
         for raw, at in events:
             readings.observe(raw, at, self.account_boundary.not_before, now)
+            if subscription:
+                readings.subscription_at = at
         if self.tail:
             readings.observe(self.tail.rate_limits, self.tail.rate_limits_at, self.account_boundary.not_before, now)
         self.windows, at = readings.display(now)
         self.official_at = datetime.fromtimestamp(at, timezone.utc).isoformat() if at is not None else None
         self.quota_caption = snapshot_caption(at, now)
+        if at and at == readings.subscription_at:
+            self.quota_caption = self.quota_caption.replace('本地快照', '订阅快照')
 
     def request_quota_refresh(self, *, manual=True):
         if self.closed:
