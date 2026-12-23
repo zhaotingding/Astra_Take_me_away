@@ -110,6 +110,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._watch_dialog = None
         self.settings_dialog = None
         self.display_dialog = None
+        self.guard_dialog = None
         self.update_available = None
         self.context_open = False
         self._turn_rank = TurnRanking()
@@ -298,7 +299,20 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             manual = self._watch_dialog and self._watch_dialog.task
             busy = bool(manual and not manual.manual)
             self._check_install_probe(watch, busy)
-            self.auto_probe.tick(manual_busy=busy)
+            auto = self.auto_probe
+            auto.tick(manual_busy=busy, rows=self.windows, thread=self.thread, watch=watch)
+            if auto.guard_events is not None:
+                events, auto.guard_events = auto.guard_events, None
+                if auto.login == self.account_boundary.signature:
+                    self.refresh_official(events)
+                    auto.guard.observe(self.windows, time.time())
+                    self.request_quota_refresh(manual=False)
+                    self.draw()
+            elif (auto.guard.enabled and time.monotonic() >= self.next_quota_scan
+                  and any(m != 'off' and p not in auto.guard.due for p, m in auto.guard.modes.items())):
+                self.request_quota_refresh(manual=False)
+            if self.guard_dialog and self.guard_dialog.isVisible():
+                self.guard_dialog.refresh()
 
     def arm_install_probe(self, settings):
         # 仅独立安装版在获得单实例锁后读取安装器写入的标记。
@@ -545,6 +559,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self.settings_dialog.apply_theme()
         if self.display_dialog:
             self.display_dialog.apply_theme()
+        if self.guard_dialog:
+            self.guard_dialog.apply_theme()
 
     def _active_theme(self):
         if self.skin == 'system':
@@ -1019,6 +1035,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         elif action == 'settings':
             rect = next(r for r, key, _ in self._hit_regions if key == 'settings')
             self._show_context_menu(self.mapToGlobal((rect.bottomLeft()*self.render_scale).toPoint()))
+        elif action == 'quota-guard':
+            self.show_quota_guard()
         elif action == 'anttrail':
             self._show_anttrail()
         elif action.startswith('context-'):
@@ -1061,6 +1079,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
 
     def reset_account(self):
         self.context_open = False
+        if self.guard_dialog:
+            self.guard_dialog.reject()
         self.auto_probe.reset_login()
         self._turn_rank.close()
         self._turn_rank.results.clear()
@@ -1088,6 +1108,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                                    samples_per_probe=PROBE_COUNT,
                                    running=bool(auto.running), queued=len(auto.queue),
                                    completed=sum(not p.manual for p in auto.history), error=auto.error or auto.history_error)
+        value['quota_guard'] = dict(modes=dict(auto.guard.modes), due=dict(auto.guard.due),
+                                    running=bool(auto.guard_batch), error=auto.guard.error)
         value['fingerprint'] = dict(signal=latest.signal if latest else 'idle',
                                     last_at=latest.finished_at if latest else None,
                                     used=latest.used if latest else None,
@@ -1210,6 +1232,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self.settings_dialog.close()
         if self.display_dialog:
             self.display_dialog.close()
+        if self.guard_dialog:
+            self.guard_dialog.close()
         self.auto_probe.close()
         self._turn_rank.close()
         if self._watch_dialog:

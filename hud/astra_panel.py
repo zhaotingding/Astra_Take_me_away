@@ -427,7 +427,7 @@ class ModelPanel(QDialog):
         self.route_hint.setVisible(bool(hint))
         if self.host.auto_probe.running:
             self.run_btn.setEnabled(False)
-            self.run_btn.setText('自动抽检中 · 本批结束后可手动抽测')
+            self.run_btn.setText('额度守护发送中' if self.host.auto_probe.sending_hello else '自动抽检中 · 本批结束后可手动抽测')
             return
         self.run_btn.setEnabled(bool(effort) and not self.task and not self.host._demo_mode)
         self.run_btn.setText(f'并发抽测 {PROBE_COUNT} 组 · {effort_text(effort)} · 使用额度' if effort else '等待本轮推理档位 · 暂不抽测')
@@ -684,7 +684,8 @@ class ModelPanel(QDialog):
         self.sync_samples()
         # 首行与浮窗使用同一条完成记录。其他对话、排队和手动任务都保留。
         latest = self.host._latest_probe()
-        items = [p for p in (latest, self.pending_probe, auto.running) if p]
+        running = None if auto.sending_hello else auto.running
+        items = [p for p in (latest, self.pending_probe, running) if p]
         items.extend(auto.queue)
         items.extend(p for p in auto.history if p is not latest)
         names = {s['id']: s.get('name') for s in self.host.sessions} if items else {}

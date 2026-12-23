@@ -1047,6 +1047,35 @@ class HUDPainting:
             self._paint_context(p, QRectF(pad, layout.context.top, w-2*pad, layout.context.height),
                                 snap, theme, tile_fill, tile_border)
 
+    def _paint_guard(self, p, rect, theme):
+        auto = self.auto_probe
+        guard = auto.guard
+        color = (theme['warn'] if guard.error or auto.guard_batch else
+                 theme['ok'] if guard.enabled else theme['accent'])
+        hover = self._hover_target == 'quota-guard'
+        self._draw_rounded_box(p, rect, 6, _qcolor(color, 57 if hover else 27))
+        p.save()
+        p.translate(rect.left()+5, rect.top()+1)
+        shield = QPainterPath()
+        shield.moveTo(8, 1)
+        shield.quadTo(11, 3, 14, 3)
+        shield.cubicTo(14, 10, 13, 13, 8, 16)
+        shield.cubicTo(3, 13, 2, 10, 2, 3)
+        shield.quadTo(5, 3, 8, 1)
+        p.setPen(QPen(QColor(color), 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(_qcolor(color, 24))
+        p.drawPath(shield)
+        bolt = QPainterPath(QPointF(9.5, 3.4))
+        for point in [(5,9), (7.9,9), (6.5,13.4), (11.5,7), (8.6,7)]:
+            bolt.lineTo(*point)
+        p.fillPath(bolt, QColor(color))
+        p.restore()
+        p.setFont(self._font(12, medium=True))
+        p.setPen(QColor(color))
+        p.drawText(rect.adjusted(24, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft, '额度守护')
+        hint = guard.error or ('守护执行中' if auto.guard_batch else '已开启' if guard.enabled else '未开启')
+        self._hit_regions.append((rect, 'quota-guard', hint + ' · 设置 5 小时和 7 天重置后的动作'))
+
     def _paint_quotas(self, p, w, snap, theme, layout, pad):
         y = layout.quota_title.top - 10
         p.setPen(QPen(_qcolor(theme['border'], max(22, theme['border_alpha'])), 1.0))
@@ -1056,9 +1085,11 @@ class HUDPainting:
         p.setFont(self._font(13, medium=True))
         p.setPen(QColor(theme['muted']))
         p.drawText(QRectF(pad, y-1, 80.0, 18.0), Qt.AlignVCenter | Qt.AlignLeft, '账户额度')
-        p.setFont(self._font(12))
+        self._paint_guard(p, QRectF(pad+59, y-2, 79, 20), theme)
+        caption = QRectF(pad+142, y, w-2*pad-142, 16)
+        p.setFont(self._fit_font(snap['quota_caption'], caption.width(), 12))
         p.setPen(QColor(theme['faint']))
-        p.drawText(QRectF(pad+80, y, w-2*pad-80, 16), Qt.AlignVCenter | Qt.AlignRight, snap['quota_caption'])
+        p.drawText(caption, Qt.AlignVCenter | Qt.AlignRight, snap['quota_caption'])
         y = layout.quotas.top
 
         quotas = snap['quotas']

@@ -62,6 +62,101 @@ class AutoProbeTests(unittest.TestCase):
                 stream.write(json.dumps(dict(type='turn_context', payload=dict(turn_id=ident, effort=effort))) + '\n')
         return ident
 
+    def schedule(self, short='hello', week='off', delay=10):
+        self.auto.configure(False, False)
+        self.at = int(time.time()) + delay
+        rows = [dict(window_minutes=p, resets_at=self.at) for p in (300,10080)]
+        self.assertTrue(self.auto.configure_guard({300:short, 10080:week}, rows))
+        self.rows = rows
+
+    def fire(self, login=True):
+        with patch('auto_probe.guard_subscription', return_value=login):
+            self.auto.tick()
+            self.auto.guard_check.result(timeout=2)
+            self.auto.tick(thread='chat', watch=dict(turn='turn',probe_effort='high',provider='openai'))
+
+    def test_guard_hello_survives_restart_and_keeps_probe_history_clean(self):
+        self.assertFalse(self.auto.guard.enabled)
+        self.schedule()
+        self.auto = self.make_probe()
+        with patch('auto_probe.time.time',return_value=self.at+1):
+            self.auto.tick(rows=self.rows)
+            self.assertIsNone(self.auto.guard_check)
+        with patch('auto_probe.time.time',return_value=self.at+2):
+            self.auto.tick(manual_busy=True)
+            self.assertIsNone(self.auto.guard_check)
+            self.fire()
+            self.assertTrue(self.auto.sending_hello)
+            self.detect.assert_called_once_with(effort='low',provider='openai',home=self.home,guard_action='hello')
+            self.detect.return_value.proc.poll.return_value = 0
+            self.detect.return_value.private_profile = None
+            self.auto.tick()
+            self.assertFalse(self.auto.history)
+            self.assertIn('HELLO 已完成', self.auto.guard.message)
+            restarted = self.make_probe()
+            restarted.tick(rows=self.rows)
+            self.assertIsNone(restarted.guard_check)
+            self.assertFalse(restarted.guard.due)
+            self.detect.assert_called_once()
+
+    def test_guard_coalesces_both_periods_and_refreshes_next_reset(self):
+        self.schedule(week='probe')
+        with patch('auto_probe.time.time',return_value=self.at+3):
+            self.fire()
+            task = self.detect.return_value
+            task.proc.poll.return_value = 0
+            task.private_profile = None
+            task.used_compat = False
+            task.read.return_value = dict(used=3, ranked=[(TARGET,.98),('other',.02)])
+            self.auto.tick()
+            self.detect.assert_called_once_with(effort='high',provider='openai',home=self.home,guard_action='probe')
+            self.assertEqual(self.auto.latest('chat').used,3)
+            self.assertIn('额度守护',self.auto.latest('chat').reason)
+            self.assertFalse(self.auto.guard.due)
+            self.auto.tick(rows=[dict(window_minutes=300,resets_at=self.at+18000)])
+            self.assertEqual(self.auto.guard.due,{300:self.at+18000})
+
+    def test_guard_no_send_without_login_or_after_disable_and_expiry(self):
+        self.schedule()
+        with patch('auto_probe.time.time',return_value=self.at+3):
+            self.fire(login=False)
+            self.assertFalse(self.auto.guard.due)
+            self.assertIn('登录异常', self.auto.guard.message)
+        self.schedule(week='probe', delay=100)
+        with patch('auto_probe.time.time',return_value=self.at+601):
+            self.fire()
+            self.assertFalse(self.auto.guard.due)
+        self.schedule(delay=1000)
+        self.auto.configure_guard({300:'off',10080:'off'},self.rows)
+        self.assertFalse(self.auto.guard.due)
+        self.schedule(delay=2000)
+        (self.home/'auth.json').write_text('changed')
+        self.auto.tick()
+        self.assertFalse(self.auto.guard.enabled)
+        self.detect.assert_not_called()
+
+    def test_guard_no_retroactive_send_and_account_switch_clears_pending_check(self):
+        self.schedule(delay=-120)
+        self.assertFalse(self.auto.guard.due)
+        self.schedule()
+        with patch('auto_probe.time.time',return_value=self.at+2), patch('auto_probe.guard_subscription',return_value=True):
+            self.auto.tick()
+            self.auto.guard_check.result(timeout=2)
+            (self.home/'auth.json').write_text('different login')
+            self.auto.tick()
+            self.assertIsNone(self.auto.guard_check)
+            self.assertFalse(self.auto.guard.enabled)
+            self.assertFalse(self.make_probe().guard.enabled)
+            self.detect.assert_not_called()
+
+    def test_guard_write_failure_cannot_dispatch(self):
+        self.schedule(short='off',week='probe')
+        with patch('auto_probe.time.time',return_value=self.at+3), patch('accounts.write_json_atomic',side_effect=OSError):
+            self.fire()
+        self.assertFalse(self.auto.guard.enabled)
+        self.assertTrue(self.auto.guard.error)
+        self.detect.assert_not_called()
+
     def test_bad_complete_lines_do_not_block_new_turns_or_consume_partial_lines(self):
         reader = DesktopTurns(self.home, self.now - 10)
         _, path = self.create()

@@ -176,14 +176,14 @@ def _storage_error(step, exc):
     return ProbeError('隔离失败', f'{step}失败（{code}），{hint}。未发起抽检。')
 
 
-def _probe_home(home, workspace):
+def _probe_home(home, workspace, *, private=False):
     # --ignore-user-config 只跳过 config.toml。全局指令仍由 CODEX_HOME 单独发现。
     try:
         document = next((name for name in ('AGENTS.override.md', 'AGENTS.md')
                          if (home/name).is_file() and (home/name).stat().st_size), None)
     except OSError as exc:
         raise _storage_error('检查全局指令文件', exc) from exc
-    if not document:
+    if not document and not private:
         return home, False
     profile = workspace / 'profile'
     try:
@@ -203,7 +203,7 @@ def _probe_home(home, workspace):
         if win in (1, 5, 50, 1314) or (not win and (isinstance(exc, PermissionError) or exc.errno == errno.ENOTSUP)):
             if (profile/'auth.json').is_symlink():
                 (profile/'auth.json').unlink()
-            return home, True
+            return home, bool(document)
         raise _storage_error(step, exc) from exc
     return profile, False
 
@@ -273,9 +273,35 @@ def _provider_env(home, provider, env):
     return 'base_url' not in options
 
 
+def guard_subscription(home):
+    """只验证桌面 CLI 的登录类型，避免用 API 密钥执行定时任务。"""
+    env = {k: v for k, v in os.environ.items() if k.upper() in
+           ('SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'PATH')}
+    env['CODEX_HOME'] = str(home)
+    result = subprocess.run([str(native_codex(for_probe=True)), 'login', 'status'], cwd=home, env=env,
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=6,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+    return result.returncode == 0 and b'logged in using chatgpt' in (result.stdout + result.stderr).lower()
+
+
+def _hello_command(executable, effort, provider_env):
+    cmd = [str(executable), 'exec', '--json', '--strict-config', '--ignore-user-config',
+           '--skip-git-repo-check', '--sandbox', 'read-only', '--model', TARGET,
+           '-c', 'project_doc_max_bytes=0', '-c', 'web_search="disabled"',
+           '-c', f'model_reasoning_effort="{effort}"']
+    if provider_env.get('ASTRA_PROVIDER'):
+        provider = json.loads(provider_env['ASTRA_PROVIDER'])
+        name = provider['name']
+        fields = ','.join(k + '=' + json.dumps(v) for k, v in provider.items())
+        cmd.extend(['-c', f'model_provider="{name}"', '-c', f'model_providers.{name}={{{fields}}}'])
+    return cmd + ['HELLO']
+
+
 class Detection:
-    def __init__(self, samples=None, *, effort='', home=None, provider=''):
+    def __init__(self, samples=None, *, effort='', home=None, provider='', guard_action=''):
         self.manual = samples is not None
+        self.hello = guard_action == 'hello'
+        self.private_profile = None
         self.used_compat = False
         self.native_url = False
         self.effort = probe_effort(effort)
@@ -307,13 +333,18 @@ class Detection:
                 # 先校验线路，再启动任何 CLI 子进程。
                 provider_env = {}
                 self.native_url = _provider_env(home, provider, provider_env)
+                if guard_action and provider_env and not self.native_url:
+                    raise ProbeError('线路待核对', '额度守护仅使用本机订阅，不向自定义 API 地址发消息。')
                 # 通用重试保持关闭，只有明确的题目拒绝允许在原位置换题一次。
                 executable = native_codex(for_probe=True)
                 self.cli_version = cli_version(executable)
-                command.extend(['--codex-cli-path', str(executable), '--model', TARGET,
-                                '--effort', self.effort, '--count', str(PROBE_COUNT), '--repeat', '1',
-                                '--parallel', str(PROBE_COUNT), '--retries', '0',
-                                '--timeout', str(REQUEST_TIMEOUT)])
+                if self.hello:
+                    command = _hello_command(executable, self.effort, provider_env)
+                else:
+                    command.extend(['--codex-cli-path', str(executable), '--model', TARGET,
+                                    '--effort', self.effort, '--count', str(PROBE_COUNT), '--repeat', '1',
+                                    '--parallel', str(PROBE_COUNT), '--retries', '0',
+                                    '--timeout', str(REQUEST_TIMEOUT)])
             # 不继承整套环境；自定义线路只按配置引用单个认证变量。
             allowed = {'SYSTEMROOT', 'WINDIR', 'PATH', 'PATHEXT', 'COMSPEC', 'USERPROFILE',
                        'USERNAME', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'PROGRAMDATA',
@@ -321,7 +352,9 @@ class Detection:
             env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
             if not self.manual:
                 env.update(provider_env)
-                profile, self.used_compat = _probe_home(home, Path(self.temp.name))
+                profile, self.used_compat = _probe_home(home, Path(self.temp.name), private=bool(guard_action))
+                if guard_action and profile != home:
+                    self.private_profile = profile
                 env['CODEX_HOME'] = str(profile)
                 env['ASTRA_REPLACE_REJECTED_SAMPLE'] = '1'
                 # 取消任务时，三个 CLI 的临时工作目录随批次一起回收。
@@ -338,6 +371,13 @@ class Detection:
 
     def read(self):
         self.output.seek(0)
+        if self.hello:
+            if not self.proc.returncode:
+                for line in self.output:
+                    event = json.loads(line)
+                    if isinstance(event, dict) and event.get('type') == 'turn.completed':
+                        return
+            raise ProbeError('发送失败', 'CLI 未确认 HELLO 完成，不重复发送。')
         return read_result(self.output.read(), self.proc.returncode)
 
     def close(self):

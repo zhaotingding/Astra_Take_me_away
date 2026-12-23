@@ -193,6 +193,54 @@ class HUDInteractionTests(unittest.TestCase):
                 self.mouse(QEvent.MouseMove, self.hit(f'quota-{index}'))
                 self.assertIn(threshold, w._tooltip._text)
 
+    def test_guard_shield_choices_persist_without_starting_a_request(self):
+        w = self.w
+        w.meter.home.mkdir(exist_ok=True, parents=True)
+        (w.meter.home/'auth.json').touch()
+        w.auto_probe.reset_login()
+        due = int(time.time()) + 1800
+        w.windows = [dict(window_minutes=300, remaining_percent=90, resets_at=due)]
+        w.draw()
+        self.finish_animation()
+        point = self.hit('quota-guard')
+        self.mouse(QEvent.MouseButtonPress, point)
+        self.mouse(QEvent.MouseButtonRelease, point)
+        dialog = w.guard_dialog
+        self.assertTrue(dialog.isVisible())
+        self.assertTrue(dialog.buttons[300,'off'].isChecked())
+        self.assertTrue(dialog.buttons[10080,'off'].isChecked())
+        QTest.mouseClick(dialog.buttons[300,'hello'], Qt.LeftButton)
+        QTest.mouseClick(dialog.buttons[10080,'probe'], Qt.LeftButton)
+        QTest.mouseClick(dialog.save_button, Qt.LeftButton)
+        self.assertFalse(dialog.isVisible())
+        self.assertEqual(w.auto_probe.guard.modes,{300:'hello',10080:'probe'})
+        self.assertEqual(w.auto_probe.guard.due,{300:due})
+        self.assertIsNone(w.auto_probe.task)
+        w.show_quota_guard()
+        self.assertTrue(dialog.buttons[10080,'probe'].isChecked())
+        QTest.mouseClick(dialog.buttons[300,'off'], Qt.LeftButton)
+        dialog.reject()
+        self.assertEqual(w.auto_probe.guard.modes[300],'hello')
+
+    def test_guard_new_snapshot_applies_without_active_chat_and_rearms(self):
+        w = self.w
+        w.meter.home.mkdir(exist_ok=True,parents=True)
+        (w.meter.home/'auth.json').touch()
+        w.account_boundary.poll(time.time())
+        w.auto_probe.reset_login()
+        w.auto_probe.configure(False,False)
+        w.auto_probe.configure_guard({300:'hello',10080:'off'}, [])
+        now = time.time() + .1
+        w.auto_probe.guard_events = [(dict(plan_type='plus',primary=dict(
+            window_minutes=300, used_percent=7, resets_at=now+17995)), now)]
+        w.app_active = False
+        with patch.object(w,'request_quota_refresh') as refresh:
+            w._on_tick()
+        refresh.assert_called_once_with(manual=False)
+        self.assertEqual(w.windows[0]['remaining_percent'],93)
+        self.assertEqual(w.auto_probe.guard.due,{300:now+17995})
+        self.assertTrue(w.windows[1]['pending'])
+
     def test_quota_clock_hover_reports_elapsed_seconds_in_the_correct_units(self):
         w = self.w
         w.loading = False

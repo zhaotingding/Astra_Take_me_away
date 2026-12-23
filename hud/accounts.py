@@ -6,6 +6,8 @@ import json
 import math
 from pathlib import Path
 
+from local_io import write_json_atomic
+
 
 def auth_signature(home):
     try:
@@ -170,6 +172,106 @@ class QuotaReadings:
         rows = [w for w in self.rows.values() if _current(w, w['observed_at'], now)]
         at = max((w['observed_at'] for w in rows), default=None)
         return display_windows(dict(plan=self.plan, bucket='codex', windows=rows)), at
+
+
+GUARD_PERIODS = {300: '5 小时', 10080: '7 天'}
+GUARD_ACTIONS = {'off': '关闭', 'hello': 'HELLO', 'probe': '独立抽检'}
+
+
+class QuotaGuard:
+    """只预约已观察到的未来重置点。到点先落盘消费，避免重启后重复收费。"""
+    def __init__(self, path, login, *, demo=False):
+        self.path = path
+        self.login = login
+        self.demo = demo
+        self.modes = dict.fromkeys(GUARD_PERIODS, 'off')
+        self.due = {}
+        self.handled = {}
+        self.message = ''
+        self.error = ''
+        if not login or demo or not path.exists():
+            return
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+            if data['login'] != list(login):
+                return
+            for period in GUARD_PERIODS:
+                key = str(period)
+                mode = data['modes'][key]
+                if mode not in GUARD_ACTIONS:
+                    raise ValueError
+                self.modes[period] = mode
+                for field, target in [('handled', self.handled), ('due', self.due)]:
+                    at = data[field].get(key)
+                    if type(at) in (int, float) and 0 < at < 253402300800:
+                        target[period] = at
+            if isinstance(data.get('message'), str):
+                self.message = data['message'][:140]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            self.modes = dict.fromkeys(GUARD_PERIODS, 'off')
+            self.due.clear()
+            self.error = '守护设置读取失败，已停用。'
+
+    @property
+    def enabled(self):
+        return any(m != 'off' for m in self.modes.values())
+
+    def save(self):
+        if self.demo:
+            return True
+        try:
+            write_json_atomic(self.path, dict(login=self.login, modes=self.modes, due=self.due,
+                                              handled=self.handled, message=self.message))
+            self.error = ''
+            return True
+        except OSError:
+            self.error = '守护设置写入失败，本次运行已停用，请检查资料目录。'
+            self.modes = dict.fromkeys(GUARD_PERIODS, 'off')
+            self.due.clear()
+            return False
+
+    def configure(self, modes, rows, now):
+        if set(modes) != set(GUARD_PERIODS) or any(v not in GUARD_ACTIONS for v in modes.values()):
+            raise ValueError('无效的守护设置')
+        self.modes = dict(modes)
+        self.due = {p: at for p, at in self.due.items() if modes[p] != 'off'}
+        self.observe(rows, now, persist=False)
+        return self.save()
+
+    def observe(self, rows, now, *, persist=True):
+        changed = False
+        for row in rows:
+            period, at = row.get('window_minutes'), row.get('resets_at')
+            if (self.modes.get(period, 'off') == 'off' or type(at) not in (int, float)
+                    or not now < at <= now + period*60 + 60 or row.get('pending')
+                    or at <= self.handled.get(period, 0) or self.due.get(period) == at):
+                continue
+            self.due[int(period)] = at
+            changed = True
+        if changed and persist:
+            self.save()
+
+    def ready(self, now):
+        # 给重置边界留两秒；长时间关机后不追发过时的请求。
+        return tuple(p for p, at in self.due.items()
+                     if self.modes[p] != 'off' and at > self.handled.get(p, 0) and now >= at + 2)
+
+    def claim(self, now):
+        ready = self.ready(now)
+        if not ready or self.demo:
+            return None
+        periods = [p for p in ready if now - self.due[p] <= 600]
+        for p in ready:
+            self.handled[p] = self.due.pop(p)
+        if not periods:
+            self.message = '已错过重置 10 分钟，跳过本次守护'
+            self.save()
+            return None
+        mode = 'probe' if any(self.modes[p] == 'probe' for p in periods) else 'hello'
+        label = '、'.join(GUARD_PERIODS[p] for p in sorted(periods))
+        self.message = label + ' · 本次已登记，重启后不重复发送'
+        if self.save():
+            return periods, mode, label
 
 
 def recent_limit_events(home):

@@ -9,14 +9,15 @@ import re
 from pathlib import Path
 import secrets
 import sqlite3
+import subprocess
 import time
 
 from local_io import write_json_atomic
-from accounts import auth_signature, timestamp
+from accounts import QuotaGuard, auth_signature, recent_limit_events, timestamp
 from catalog import local_rollout
 from astra_watch import TARGET, probe_effort, provider_id
 from costs import price_identity
-from dubias_local import BATCH_TIMEOUT, PROBE_COUNT, Detection, ProbeError
+from dubias_local import BATCH_TIMEOUT, PROBE_COUNT, Detection, ProbeError, guard_subscription
 from routing import UUID
 
 DEFAULT_PERCENT = 20
@@ -265,6 +266,8 @@ class AutoProbe:
         self.demo = demo
         self.path = data / 'astra-auto.json'
         self.login = auth_signature(home)
+        self.guard = QuotaGuard(data / 'astra-quota-guard.json', self.login, demo=demo)
+        self.guard_check = self.guard_batch = self.guard_events = None
         self.daily = self.new = self.random = False
         self.last_daily = ''
         self.install_turn = None
@@ -432,7 +435,7 @@ class AutoProbe:
             return new if item.reason == '新对话' else random
 
         self.queue = deque(item for item in self.queue if enabled(item))
-        if self.running and not enabled(self.running):
+        if self.running and not self.guard_batch and not enabled(self.running):
             self.cancel()
 
     def queue_install(self, reason, thread, turn, effort, provider=''):
@@ -481,8 +484,56 @@ class AutoProbe:
                 continue
             self.queue.append(Probe(t, reason))
 
-    def tick(self, manual_busy=False):
-        if self.demo or not self.enabled:
+    def configure_guard(self, modes, rows):
+        if not self.demo and (not self.login or self.login != auth_signature(self.home)):
+            self.guard.error = '请先确认 Codex 订阅登录。'
+            return False
+        if self.guard_check:
+            self.guard_check.cancel()
+            self.guard_check = None
+        if self.guard_batch and any(self.guard.modes[p] != modes[p] for p in self.guard_batch[0]):
+            self.cancel()
+        return self.guard.configure(modes, rows, time.time())
+
+    @property
+    def sending_hello(self):
+        return bool(self.guard_batch and self.guard_batch[1] == 'hello')
+
+    def _guard_tick(self, now, thread, watch):
+        if not self.guard.ready(now):
+            self.guard_check = None
+            return False
+        if self.guard_check is None:
+            self.guard_check = self.pool.submit(guard_subscription, self.home)
+            return True
+        if not self.guard_check.done():
+            return True
+        check, self.guard_check = self.guard_check, None
+        self.guard_batch = self.guard.claim(now)
+        if not self.guard_batch:
+            return False
+        _, mode, label = self.guard_batch
+        effort = (probe_effort(watch.get('probe_effort')) if mode == 'probe' else '') or 'low'
+        provider = watch.get('provider') or ''
+        source = Turn(thread if watch.get('turn') and thread else '额度守护', f'guard-{now}', now,
+                      False, effort, provider)
+        self.running = Probe(source, '额度守护 · ' + label)
+        try:
+            if not check.result() or auth_signature(self.home) != self.login:
+                raise ProbeError('登录异常', '无法确认 ChatGPT 订阅，未发请求。')
+            if (provider or 'openai') in self.paused_providers:
+                raise ProbeError('已跳过', '该线路的模型不可用，未发请求。')
+            self.task = Detection(effort=effort, home=self.home, provider=provider, guard_action=mode)
+            self.running.attempts = 1
+            self.running.status = '发送 HELLO' if self.sending_hello else '抽测中'
+        except ProbeError as exc:
+            self._finish(exc.status, str(exc))
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            self._finish('启动失败', '未能确认登录或启动 CLI。')
+        return True
+
+    def tick(self, manual_busy=False, *, rows=(), thread=None, watch=None):
+        if self.demo or not (self.enabled or self.guard.enabled or self.task):
             return
         if auth_signature(self.home) != self.login:
             self.reset_login()
@@ -494,10 +545,15 @@ class AutoProbe:
             except (OSError, ValueError, sqlite3.Error):
                 self.error = '暂时无法读取桌面轮次，等待读取恢复。'
             self.future = None
-        if self.future is None:
+        if self.enabled and self.future is None:
             self.future = self.pool.submit(self.source.scan)
         if self.task:
             self._poll_result()
+        if self.guard.enabled:
+            now = time.time()
+            self.guard.observe(rows, now)
+            if not self.task and not manual_busy and self._guard_tick(now, thread, watch or {}):
+                return
         if not self.task and not manual_busy and self.queue:
             self.running = self.queue.popleft()
             try:
@@ -527,17 +583,31 @@ class AutoProbe:
         except (ValueError, OSError):
             self._finish('检测异常', '无法读取检测结果，可稍后重试。')
         else:
+            if self.sending_hello:
+                self._finish('HELLO 已完成', '')
+                return
             self.running.ranked(result)
             self._finish(self.running.status, self.running.detail)
 
     def _finish(self, status, detail):
+        same_account = self.login == auth_signature(self.home)
+        if self.guard_batch and same_account:
+            # 隔离目录随进程结束删除，先取出本批实际返回的额度事件。
+            profile = self.task.private_profile if self.task else None
+            self.guard_events = sorted(recent_limit_events(profile), key=lambda pair: pair[1]) if profile else []
+            label = self.guard_batch[2]
+            self.guard.message = f'{probe_time(time.time())} · {label} · {status}'
+            if detail and not self.running.attempts:
+                self.guard.message += ' · ' + detail
+            self.guard.save()
         if self.task:
             self.task.close()
         self.running.status = status
         self.running.detail = detail
-        self.record(self.running, used_compat=bool(self.task and self.task.used_compat),
-                    cli_version=getattr(self.task, 'cli_version', ''), native_url=getattr(self.task, 'native_url', False))
-        self.task = self.running = None
+        if not self.sending_hello:
+            self.record(self.running, used_compat=bool(self.task and self.task.used_compat),
+                        cli_version=getattr(self.task, 'cli_version', ''), native_url=getattr(self.task, 'native_url', False))
+        self.task = self.running = self.guard_batch = None
 
     def cancel(self):
         if self.running:
@@ -556,6 +626,13 @@ class AutoProbe:
         self.paused_providers.clear()
         previous = self.login
         self.login = auth_signature(self.home)
+        if self.guard_check:
+            self.guard_check.cancel()
+        self.guard_check = self.guard_events = None
+        guard_path = self.guard.path
+        self.guard = QuotaGuard(guard_path, self.login, demo=self.demo)
+        if previous and previous != self.login and guard_path.exists():
+            self.guard.configure(dict.fromkeys(self.guard.modes, 'off'), [], time.time())
         # 浮窗先于 Codex 启动时，首次登录与已登录的新装使用同一默认值。换号仍停用。
         first_login = previous is None and self.login is not None and not self.path.exists()
         self.last_daily = ''

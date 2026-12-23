@@ -19,6 +19,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
     QWidgetAction,
 )
 
+from accounts import GUARD_ACTIONS, GUARD_PERIODS
 from hud_model import DISPLAY_GROUPS, PACE_LABELS, PHRASE_LIMIT, VIEW_MODES, display_options, quota_color
 from native_window import configure_hwnd
 from skins import SKINS
@@ -250,6 +252,121 @@ class _ChatPickerDialog(QWidget):
         p.fillPath(path, _qcolor(self._theme['surface'], 242))
         p.setPen(QPen(_qcolor(self._theme['border'], max(42, self._theme['border_alpha'])), 1.0))
         p.drawPath(path)
+
+
+class QuotaGuardDialog(QDialog):
+    def __init__(self, hud):
+        super().__init__(hud, Qt.Tool | Qt.WindowStaysOnTopHint)
+        self.hud = hud
+        self.setWindowTitle('Astra  ·  额度守护')
+        self.setFixedWidth(398)
+        self.buttons, self.times = {}, {}
+        body = QVBoxLayout(self)
+        body.setContentsMargins(18, 16, 18, 16)
+        body.setSpacing(9)
+        title = QLabel('额度重置后自动发送')
+        title.setObjectName('title')
+        body.addWidget(title)
+        body.addWidget(QLabel('仅限本机 ChatGPT 订阅。浮窗收起后仍生效。'))
+        for period, label in GUARD_PERIODS.items():
+            body.addSpacing(5)
+            row = QHBoxLayout()
+            name = QLabel(label + '额度')
+            name.setObjectName('name')
+            row.addWidget(name)
+            row.addStretch()
+            self.times[period] = QLabel()
+            row.addWidget(self.times[period])
+            body.addLayout(row)
+            row = QHBoxLayout()
+            group = QButtonGroup(self)
+            for mode, text in GUARD_ACTIONS.items():
+                button = QPushButton(text)
+                button.setAccessibleName(label + '额度 · ' + text)
+                button.setCursor(Qt.PointingHandCursor)
+                button.setCheckable(True)
+                button.setAutoDefault(False)
+                group.addButton(button)
+                self.buttons[period, mode] = button
+                row.addWidget(button, 1)
+            body.addLayout(row)
+        body.addSpacing(5)
+        info = QLabel('HELLO 单独发送一条消息。独立抽检并发请求 3 次，含补测最多 6 次。两者均消耗额度，不发送当前聊天正文。'
+                      '\n\n同时到点只执行一次，优先抽检。超过重置时间 10 分钟不再补发。')
+        info.setObjectName('info')
+        info.setWordWrap(True)
+        body.addWidget(info)
+        self.status = QLabel()
+        self.status.setTextFormat(Qt.PlainText)
+        self.status.setWordWrap(True)
+        body.addWidget(self.status)
+        footer = QHBoxLayout()
+        cancel = QPushButton('取消')
+        cancel.clicked.connect(self.reject)
+        self.save_button = QPushButton('保存设置')
+        self.save_button.setObjectName('save')
+        self.save_button.clicked.connect(self.apply)
+        footer.addStretch()
+        footer.addWidget(cancel)
+        footer.addWidget(self.save_button)
+        body.addLayout(footer)
+
+    def refresh(self):
+        auto = self.hud.auto_probe
+        guard = auto.guard
+        rows = {q['window_minutes']: q.get('resets_at') for q in self.hud.windows}
+        for period, label in self.times.items():
+            at = guard.due.get(period) or rows.get(period)
+            if type(at) in (float, int) and 0 < at <= time.time()+period*60+60:
+                text = time.strftime('%m/%d %H:%M:%S 重置', time.localtime(at))
+            else:
+                text = '等待该周期的额度快照'
+            label.setText(text)
+        note = guard.error or guard.message or '以有效快照的重置时间为准。更换账号后自动关闭。'
+        if auto.guard_batch:
+            note = auto.guard_batch[2] + ' · ' + ('正在发送 HELLO' if auto.sending_hello else '正在独立抽检')
+        self.status.setText('预览模式 · 不发送请求' if auto.demo else note)
+
+    def apply_theme(self):
+        t = self.hud._active_theme()
+        accent = QColor(t['accent'])
+        tint = f'rgba({accent.red()},{accent.green()},{accent.blue()},0.14)'
+        self.setStyleSheet(f"""
+            QDialog {{background:{t['surface']}}}
+            QLabel, QPushButton {{font:12px 'Microsoft YaHei UI';color:{t['muted']}}}
+            QLabel#title {{font-size:16px;font-weight:bold;color:{t['fg']}}}
+            QLabel#name {{font-size:13px;font-weight:bold;color:{t['fg']}}}
+            QLabel#info {{background:{t['tile']};border-radius:7px;padding:10px;color:{t['fg']}}}
+            QPushButton {{padding:7px 13px;background:{t['tile']};border:1px solid {t['dim']};border-radius:6px}}
+            QPushButton:checked {{background:{tint};border-color:{t['accent']};color:{t['accent']};font-weight:bold}}
+            QPushButton:hover {{border-color:{t['accent']}}}
+            QPushButton#save {{background:{t['accent']};color:{t['surface']};font-weight:bold}}
+        """)
+
+    def apply(self):
+        modes = {p: m for (p, m), button in self.buttons.items() if button.isChecked()}
+        if self.hud.auto_probe.configure_guard(modes, self.hud.windows):
+            self.hud.draw()
+            self.accept()
+        else:
+            self.refresh()
+
+    def present(self):
+        for p, mode in self.hud.auto_probe.guard.modes.items():
+            self.buttons[p, mode].setChecked(True)
+        self.refresh()
+        self.apply_theme()
+        self.adjustSize()
+        anchor = self.hud.frameGeometry()
+        area = self.hud.screen().availableGeometry()
+        x = anchor.left() - self.width() - 12
+        if x < area.left():
+            x = anchor.right() + 12
+        self.move(max(area.left(), min(x, area.right()-self.width())),
+                  max(area.top()+34, min(anchor.bottom()-self.height(), area.bottom()-self.height()-8)))
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
 
 
 class DisplayDialog(QDialog):
@@ -521,6 +638,12 @@ class DialogActions:
         if not QDesktopServices.openUrl(QUrl(release.HOMEPAGE)):
             self._show_toast('无法打开浏览器，请从使用说明访问项目主页')
 
+    def show_quota_guard(self):
+        self._tooltip.hide()
+        if self.guard_dialog is None:
+            self.guard_dialog = QuotaGuardDialog(self)
+        self.guard_dialog.present()
+
     def show_display_options(self):
         if self.display_dialog is None:
             self.display_dialog = DisplayDialog(self)
@@ -609,6 +732,7 @@ class DialogActions:
         act_dock = menu.addAction('恢复独立浮窗右下角位置')
         act_dock.triggered.connect(self.redock)
 
+        menu.addAction('额度守护…').triggered.connect(self.show_quota_guard)
         menu.addAction('刷新额度快照').triggered.connect(lambda: self.request_quota_refresh())
 
         menu.addSeparator()

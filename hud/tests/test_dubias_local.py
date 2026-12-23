@@ -66,6 +66,30 @@ class DetectionTests(unittest.TestCase):
             with patch('local_io._store_package_roots', return_value=[msix]):
                 self.assertEqual(native_codex(), bundled.resolve())
 
+    def test_guard_sends_hello_only_and_blocks_custom_api_routes(self):
+        with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
+                patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn:
+            home = Path(folder)
+            (home/'auth.json').touch()
+            task = Detection(effort='low', home=home, guard_action='hello')
+            try:
+                cmd = spawn.call_args.args[0]
+                self.assertEqual(cmd[:2], ['codex.exe', 'exec'])
+                self.assertEqual(cmd[-1], 'HELLO')
+                self.assertIn('--ignore-user-config', cmd)
+                self.assertIn('read-only', cmd)
+                task.proc.returncode = 0
+                task.output.write(b'{"type":"turn.completed"}\n')
+                self.assertIsNone(task.read())
+            finally:
+                task.close()
+            (home/'config.toml').write_text('model_provider="custom"\n[model_providers.custom]\n'
+                                             'base_url="https://example.invalid/v1"\n')
+            for action in ('hello','probe'):
+                with self.assertRaisesRegex(ProbeError, '自定义 API'):
+                    Detection(effort='low', home=home, guard_action=action, provider='custom')
+            spawn.assert_called_once()
+
     def test_native_custom_provider_omits_url_without_changing_provider_or_login(self):
         with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
                 patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn:
