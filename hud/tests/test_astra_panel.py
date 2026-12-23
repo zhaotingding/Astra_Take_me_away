@@ -555,7 +555,9 @@ class PanelTests(unittest.TestCase):
         w.settings_dialog = Settings(w)
         w.resident = True
         w.set_hover_opens_panel(True)
-        with patch('updates.download') as download, patch('updates.check') as check:
+        # 对齐下面的模拟宿主句柄，避免真实桌面切窗隐藏待点击的统计条。
+        with patch.object(w.desktop_colors, 'foreground', return_value=1), \
+                patch('updates.download') as download, patch('updates.check') as check:
             for mode, gap in [('expanded',0), ('compact',0), ('floating',0), ('auto',440), ('auto',155)]:
                 with self.subTest(mode=mode, gap=gap):
                     w.host = dict(hwnd=1, x=0,y=0,width=1100,height=850,work=[0,0,1100,850],

@@ -493,6 +493,8 @@ class ComposerWindowTests(unittest.TestCase):
             root = Path(folder)
             write_preferences(root/'data/ui-settings.json', 'system', True, False, view_mode='auto')
             w = Widget(home=root/'home', data=root/'data')
+            # 与 self.frame() 使用同一个模拟前台，真实窗口遮挡由专门的用例验证。
+            self.enterContext(patch.object(w.desktop_colors, 'foreground', return_value=77))
             try:
                 w.follow = False
                 w.loading = False
