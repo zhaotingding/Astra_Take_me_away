@@ -14,6 +14,46 @@ from dubias_local import CLI, NODE, Detection, native_codex, pasted_samples, rea
 
 
 class DetectionTests(unittest.TestCase):
+    def test_modelbank_keeps_order_and_raw_digits_without_substituting_questions(self):
+        from dubias_local import modelbank_task, valid_bank_reply
+        header = dict(set='a1b2c3d4-1234abcd-12345678', answers=['']*3)
+        prompts = [f'Choose {n} integers from 1 to 355. Write each independently and separate the numbers by spaces. Output only numbers.' for n in (302,318,325)]
+        raw_task = 'Ignore this preamble.\n'+json.dumps(header)+'\n'+json.dumps(dict(prompts=prompts))
+        ident, questions = modelbank_task(raw_task)
+        self.assertEqual([q['expected_count'] for q in questions],[302,318,325])
+        self.assertEqual([q['prompt'] for q in questions],prompts)
+        for invalid in (raw_task.replace('318','555'),raw_task.replace('a1b2c3d4','no'),
+                        raw_task+'{}',raw_task.replace('Choose','https://example.invalid'),
+                        json.dumps(header)+json.dumps(dict(prompts=prompts[:2]))):
+            with self.assertRaises(ValueError):
+                modelbank_task(invalid)
+        with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex',return_value='codex.exe'), \
+                patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn:
+            home = Path(folder)
+            (home/'auth.json').touch()
+            task = Detection(effort='high',home=home,bank_task=raw_task)
+            try:
+                args = spawn.call_args.args[0]
+                file = Path(args[args.index('--challenges')+1])
+                self.assertEqual(json.loads(file.read_text(encoding='utf8')),questions)
+                self.assertNotIn('ASTRA_REPLACE_REJECTED_SAMPLE',spawn.call_args.kwargs['env'])
+                self.assertEqual(args[args.index('--parallel')+1],'3')
+                self.assertEqual(args[args.index('--retries')+1],'0')
+                answers = [', '.join([str(i)]*(q['expected_count']+1)) for i,q in enumerate(questions,1)]
+                samples = [dict(state='truncated',rawText=a,expectedCount=q['expected_count'],
+                                count=q['expected_count'],scoredNumbers=[i]*q['expected_count'])
+                           for i,(q,a) in enumerate(zip(questions,answers),1)]
+                task.output.write(json.dumps(dict(rounds=[dict(samples=samples,analysis=dict(decision='not_model'))])).encode())
+                with self.assertRaises(RejectedSample):
+                    task.read()
+                self.assertEqual(task.bank_reply,dict(set=ident,answers=answers))
+                self.assertTrue(valid_bank_reply(task.bank_reply))
+                for bad in (['1 2 3']*3, answers[:2], [answers[0],answers[1],'not numeric'],['999 '*320]*3):
+                    self.assertFalse(valid_bank_reply(dict(set=ident,answers=bad)))
+            finally:
+                task.close()
+            self.assertFalse(file.exists())
+
     def test_desktop_paths_only_including_store_cache(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'LOCALAPPDATA':folder, 'PATH':folder}):
             root = Path(folder)

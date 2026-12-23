@@ -1,18 +1,21 @@
 """Qt 面板。逐轮记录与独立的 Dubias 数字实验分开展示。"""
+import json
+from pathlib import Path
 import re
 import time
 
-from PySide6.QtCore import Qt, QTimer, QRect
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt, QTimer, QRect, QUrl
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+    QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
     QLabel, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget,
     QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from astra_watch import TARGET_LABEL, TARGET_SHORT_LABEL, clock_text, effort_text, new_question, visible_watch, watch_turn
 from accounts import auth_signature
-from dubias_local import BATCH_TIMEOUT, PROBE_COUNT, Detection, ProbeError, pasted_samples
+from dubias_local import (BATCH_TIMEOUT, PROBE_COUNT, MODEL_BANK_URL, Detection, ProbeError,
+                          modelbank_task, pasted_samples, valid_bank_reply)
 from round_history import speed_name
 from auto_probe import DEFAULT_PERCENT, GRADE_RULE, Probe, Turn, probe_time
 
@@ -57,7 +60,7 @@ class ModelPanel(QDialog):
     def __init__(self, host):
         # 独立工具窗保留键盘和粘贴能力，不创建 Python 任务栏按钮。
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
-        self.keep_visible = False
+        self.keep_visible = self.centered = False
         self.host = host
         self.task = None
         self.pending_probe = None
@@ -84,14 +87,16 @@ class ModelPanel(QDialog):
         body.addLayout(horizontal(label('模型指纹', 'title'), self.identity, None, self.close_btn))
         self.live_tab = button('逐轮核对', lambda: self.select(0), 'tab')
         self.probe_tab = button('Dubias 数字指纹', lambda: self.select(1), 'tab')
+        self.bank_tab = button('ModelBank', lambda: self.select(3), 'tab')
         self.auto_tab = button('自动抽检', lambda: self.select(2), 'tab')
-        for tab in (self.live_tab, self.probe_tab, self.auto_tab):
+        for tab in (self.live_tab, self.probe_tab, self.bank_tab, self.auto_tab):
             tab.setCheckable(True)
-        body.addLayout(horizontal(self.live_tab, self.probe_tab, self.auto_tab))
+        body.addLayout(horizontal(self.live_tab, self.probe_tab, self.bank_tab, self.auto_tab))
         self.stack = QStackedWidget()
         self.stack.addWidget(self.live_page())
         self.stack.addWidget(self.probe_page())
         self.stack.addWidget(self.auto_page())
+        self.stack.addWidget(self.bank_page())
         scroll = self.scroll = QScrollArea()
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidgetResizable(True)
@@ -171,6 +176,8 @@ class ModelPanel(QDialog):
         self.live_tab.setChecked(index == 0)
         self.probe_tab.setChecked(index == 1)
         self.auto_tab.setChecked(index == 2)
+        self.bank_tab.setChecked(index == 3)
+        self.keep_visible = self.centered or index == 3
         if index:
             self.refresh_effort()
         else:
@@ -187,7 +194,7 @@ class ModelPanel(QDialog):
         self.apply_theme()
         if not self.isVisible() and self.sample_source:
             self.sync_samples(force=True)
-        self.keep_visible = centered
+        self.centered = centered
         if centered:
             self.turn.setCurrentIndex(0)
         self.select(1 if probe else 0)
@@ -401,6 +408,9 @@ class ModelPanel(QDialog):
         for item in (self.clear_btn, self.score_btn, self.latest_btn, self.raw_btn, *self.inputs):
             item.setEnabled(not running)
         self.refresh_effort()
+        self.bank_stop.setVisible(running)
+        for item in (self.bank_paste, self.bank_file):
+            item.setEnabled(not running)
         self.stop_btn.setVisible(running)
         if running:
             self.probe_timer.start()
@@ -411,6 +421,24 @@ class ModelPanel(QDialog):
         watch = visible_watch(self.host)
         current = watch.get('probe_effort')
         effort = self.task.effort if self.task and not self.task.manual else current
+        self.bank_confirm.setEnabled(bool(self.bank_text and not self.task))
+        self.bank_confirm.setText('✓  已核对官网三道原题' if self.bank_confirm.isChecked()
+                                  else '核对原题后点击确认 · 三题均来自官网且只要求输出数字')
+        self.bank_run.setEnabled(bool(self.bank_text and self.bank_confirm.isChecked() and effort
+                                      and not self.task and not self.host.auto_probe.running and not self.host._demo_mode))
+        if self.task:
+            caption = '正在抽测或计分…'
+        elif self.host.auto_probe.running:
+            caption = '等待自动抽检完成'
+        elif self.host._demo_mode:
+            caption = '预览模式 · 不发送请求'
+        elif not effort:
+            caption = '等待读取本轮推理档位'
+        else:
+            caption = f'原题并发抽测 3 次 · {effort_text(effort)} · 使用额度'
+        self.bank_run.setText(caption)
+        if self.stack.currentIndex() == 3:
+            self.refresh_bank_history()
         if self.stack.currentIndex() == 2:
             self.identity.setText('按触发轮次的推理档位抽检')
         else:
@@ -432,10 +460,12 @@ class ModelPanel(QDialog):
         self.run_btn.setEnabled(bool(effort) and not self.task and not self.host._demo_mode)
         self.run_btn.setText(f'并发抽测 {PROBE_COUNT} 组 · {effort_text(effort)} · 使用额度' if effort else '等待本轮推理档位 · 暂不抽测')
 
-    def run_probe(self, manual):
+    def run_probe(self, manual, *, bank=False):
         if self.task:
             return
         # 刷新间隔内自动批次可能已启动。粘贴样本的本地计分仍然可用。
+        if bank and (manual or not self.bank_text or not self.bank_confirm.isChecked()):
+            return
         if not manual and self.host.auto_probe.running:
             self.refresh_effort()
             return
@@ -460,12 +490,19 @@ class ModelPanel(QDialog):
                 provider = watch.get('provider', '')
                 source = Turn(self.host.thread, watch['turn'], time.time(), False, effort, provider)
                 self.pending_probe = Probe(source, '手动抽测', '抽测中', manual=True)
-                self.task = Detection(effort=effort, home=auto.home, provider=provider)
-                self.pending_probe.reason = '手动三次'
+                if bank:
+                    self.pending_probe.reason = 'ModelBank 原题'
+                    self.task = Detection(effort=effort, home=auto.home, provider=provider, bank_task=self.bank_text)
+                    self.bank_confirm.setChecked(False)
+                else:
+                    self.task = Detection(effort=effort, home=auto.home, provider=provider)
+                    self.pending_probe.reason = '手动三次'
                 self.pending_probe.attempts = 1
         except ValueError as exc:
             self.result_title.setText(exc.status if isinstance(exc, ProbeError) else '未开始')
             self.result_msg.setText(str(exc))
+            if bank:
+                self.bank_status.setText('未启动 · ' + str(exc))
             if self.pending_probe:
                 self.finish_probe(exc.status if isinstance(exc, ProbeError) else '启动失败',
                                   str(exc) if isinstance(exc, ProbeError) else '请检查抽测配置。')
@@ -473,12 +510,17 @@ class ModelPanel(QDialog):
         except OSError as exc:
             self.result_title.setText('无法启动检测')
             self.result_msg.setText(f'请检查本机 Codex 和 Dubias 安装（{type(exc).__name__}）。')
+            if bank:
+                self.bank_status.setText(self.result_msg.text())
             if self.pending_probe:
                 self.finish_probe('启动失败', self.result_msg.text())
             return
         self.busy(True)
         self.result_title.setText('正在本机计分…' if manual else '正在独立抽测…')
         self.result_msg.setText('正在载入参考库。' if manual else f'并发采集 {PROBE_COUNT} 组数字。仅被拒的组换语言补测一次。')
+        if bank:
+            self.result_msg.setText('ModelBank 原题 · 不换题、不补测。此处只显示 Dubias 本地评分。')
+            self.bank_status.setText('正在采集原题回复，请保留原网页。')
 
     def poll_probe(self):
         task = self.task
@@ -492,6 +534,8 @@ class ModelPanel(QDialog):
                 self.result_msg.setText('已停止本批请求。')
             elif not task.manual:
                 self.result_title.setText(f'正在独立抽测  ·  已用 {elapsed} 秒')
+                if self.pending_probe and self.pending_probe.reason == 'ModelBank 原题':
+                    self.bank_status.setText(self.result_title.text())
             return
         try:
             result = task.read()
@@ -529,7 +573,10 @@ class ModelPanel(QDialog):
         used_compat = bool(self.task and self.task.used_compat)
         cli_version = getattr(self.task, 'cli_version', '')
         native_url = getattr(self.task, 'native_url', False)
+        bank = self.pending_probe and self.pending_probe.reason == 'ModelBank 原题'
         if self.task:
+            if bank and not status and valid_bank_reply(self.task.bank_reply):
+                self.pending_probe.bank_reply = self.task.bank_reply
             self.task.close()
             self.task = None
         if self.pending_probe:
@@ -537,6 +584,11 @@ class ModelPanel(QDialog):
                 self.pending_probe.status, self.pending_probe.detail = status, detail
             self.host.auto_probe.record(self.pending_probe, used_compat=used_compat,
                                         cli_version=cli_version, native_url=native_url)
+            if bank:
+                p = self.pending_probe
+                note = '已备好三条数字回复，可复制回官网。' if p.bank_reply else '缺少三条可回填的纯数字回复。'
+                self.bank_status.setText(f'Dubias · {p.status}。{note}')
+                self.refresh_bank_history(select=p)
             latest = self.host._latest_probe()
             if latest is self.pending_probe or self.host.thread != self.sample_thread:
                 self.show_samples(latest, follow=True)
@@ -729,6 +781,121 @@ class ModelPanel(QDialog):
                 table.addTopLevelItem(item)
             table.scrollToTop()
         self.last_rows = rows
+
+    def bank_page(self):
+        box, line = page()
+        self.bank_text = ''
+        self.bank_key = None
+        self.bank_open = button('打开 ModelBank ↗', self.open_bank, 'toggle')
+        line.addLayout(horizontal(label('1   获取官网三题', 'section'), None, self.bank_open))
+        line.addWidget(label('选择「精准 · 3 题」→「交给 Agent」→「复制整组任务」。请保留原网页，不要换题或刷新。', 'note', True))
+        self.bank_paste = button('粘贴整组任务', lambda: self.load_bank_task(QApplication.clipboard().text()))
+        self.bank_file = button('打开离线任务…', self.load_bank_file)
+        self.bank_info = label('等待载入任务', 'sub')
+        line.addLayout(horizontal(self.bank_paste, self.bank_file, None, self.bank_info))
+        self.bank_questions = QPlainTextEdit()
+        self.bank_questions.setReadOnly(True)
+        self.bank_questions.setPlaceholderText('载入后在这里核对原题。只接受官网生成的 3 道整数取样题。')
+        self.bank_questions.setFixedHeight(130)
+        line.addWidget(self.bank_questions)
+        self.bank_confirm = QPushButton('核对原题后点击确认 · 三题均来自官网且只要求输出数字')
+        self.bank_confirm.setObjectName('toggle')
+        self.bank_confirm.setAutoDefault(False)
+        self.bank_confirm.setCheckable(True)
+        self.bank_confirm.setEnabled(False)
+        self.bank_confirm.setCursor(Qt.PointingHandCursor)
+        self.bank_confirm.toggled.connect(self.refresh_effort)
+        line.addWidget(self.bank_confirm)
+        line.addWidget(label('2   同批取样与本地计分', 'section'))
+        line.addWidget(label('使用本机 Codex 登录与当前线路。每题独立请求一次，不换题、不补测。自定义线路可能产生 API 费用。', 'note', True))
+        self.bank_run = button('原题并发抽测 3 次 · 使用额度', lambda: self.run_probe(False, bank=True), 'primary')
+        self.bank_stop = button('停止', self.cancel)
+        self.bank_stop.hide()
+        line.addLayout(horizontal(self.bank_run, self.bank_stop))
+        self.bank_status = label('载入任务不会发起抽检。', 'note', True)
+        line.addWidget(self.bank_status)
+        line.addWidget(label('3   回到原网页比对', 'section'))
+        self.bank_history = QComboBox()
+        self.bank_history.setMinimumWidth(150)
+        self.bank_history.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.bank_history.currentIndexChanged.connect(self.bank_selection)
+        self.bank_copy = button('复制三组回复 JSON', self.copy_bank_reply, 'toggle')
+        line.addLayout(horizontal(self.bank_history, self.bank_copy))
+        self.bank_summary = label('', 'field', True)
+        line.addWidget(self.bank_summary)
+        line.addWidget(label('在原网页点击「导入回复」→「检查并填入」→「查看检测结果」。插件仅复制题组编号和数字，不自动上传。', 'note', True))
+        line.addWidget(label('插件内排名及指示灯来自 Dubias。ModelBank 在官网计分，同批数据的两次评分不能证明实际后台型号。', 'sub', True))
+        line.addStretch()
+        return box
+
+    def open_bank(self):
+        if not QDesktopServices.openUrl(QUrl(MODEL_BANK_URL)):
+            self.bank_status.setText('无法打开浏览器，请访问 https://modelbank.ai/zh/verify')
+
+    def load_bank_file(self):
+        name, _ = QFileDialog.getOpenFileName(self, '选择 ModelBank 离线任务', '', '离线任务 (*.txt)')
+        if name:
+            try:
+                with Path(name).open(encoding='utf-8-sig') as f:
+                    self.load_bank_task(f.read(20001))
+            except (OSError, UnicodeError):
+                self.load_bank_task('')
+                self.bank_status.setText('无法读取文件，请选择官网的 UTF-8 离线任务。')
+
+    def load_bank_task(self, text):
+        if self.task:
+            return
+        self.bank_confirm.setChecked(False)
+        self.bank_text = ''
+        self.bank_questions.clear()
+        self.bank_info.setText('等待载入任务')
+        try:
+            ident, questions = modelbank_task(text)
+        except ValueError as exc:
+            self.bank_status.setText(str(exc))
+        else:
+            self.bank_text = text
+            self.bank_info.setText('题组 ' + ident)
+            self.bank_questions.setPlainText('\n\n'.join(
+                f"第 {i} 题 · {q['expected_count']} 个数字\n{q['prompt']}" for i, q in enumerate(questions, 1)))
+            self.bank_status.setText('请核对全部原题。仅使用自己从官网取得的任务，勿导入他人发来的文件。')
+        self.refresh_effort()
+
+    def refresh_bank_history(self, select=None):
+        rows = [p for p in self.host.auto_probe.history if p.bank_reply]
+        key = tuple(p.finished_at for p in rows)
+        if key == self.bank_key and select is None:
+            return
+        self.bank_key = key
+        chosen = select.finished_at if select else self.bank_history.currentData()
+        self.bank_history.blockSignals(True)
+        self.bank_history.clear()
+        for p in rows:
+            self.bank_history.addItem(f"{probe_time(p.finished_at)}   ·   {p.bank_reply['set']}", p.finished_at)
+        index = self.bank_history.findData(chosen)
+        self.bank_history.setCurrentIndex(index if index >= 0 else 0)
+        self.bank_history.blockSignals(False)
+        self.bank_selection()
+
+    def selected_bank_probe(self):
+        stamp = self.bank_history.currentData()
+        return next((p for p in self.host.auto_probe.history if p.bank_reply and p.finished_at == stamp), None)
+
+    def bank_selection(self):
+        p = self.selected_bank_probe()
+        self.bank_copy.setEnabled(bool(p))
+        self.bank_copy.setText('复制三组回复 JSON')
+        self.bank_summary.setText(f'Dubias 本地 · {p.status} · {p.confidence_text}' if p else '暂无可回填的题组')
+
+    def copy_bank_reply(self):
+        p = self.selected_bank_probe()
+        auto = self.host.auto_probe
+        if not auto.login or auto.login != auth_signature(auto.home):
+            self.bank_status.setText('登录发生变化，请重新打开面板。')
+            return
+        if p and valid_bank_reply(p.bank_reply):
+            QApplication.clipboard().setText(json.dumps(p.bank_reply, ensure_ascii=False))
+            self.bank_copy.setText('已复制 · 回原网页导入')
 
     def probe_page(self):
         box, line = page()

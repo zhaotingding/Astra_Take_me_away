@@ -17,7 +17,7 @@ from accounts import QuotaGuard, auth_signature, recent_limit_events, timestamp
 from catalog import local_rollout
 from astra_watch import TARGET, probe_effort, provider_id
 from costs import price_identity
-from dubias_local import BATCH_TIMEOUT, PROBE_COUNT, Detection, ProbeError, guard_subscription
+from dubias_local import BATCH_TIMEOUT, PROBE_COUNT, Detection, ProbeError, guard_subscription, valid_bank_reply
 from routing import UUID
 
 DEFAULT_PERCENT = 20
@@ -157,6 +157,7 @@ class Probe:
     runner_up: float | None = None
     legacy: bool = False
     samples: list[dict] | None = None
+    bank_reply: dict | None = None
 
     @property
     def preflight_failed(self):
@@ -316,6 +317,7 @@ class AutoProbe:
                 return
             self.paused_providers = {p for p in saved.get('paused_providers', [])
                                      if isinstance(p, str) and provider_id({'model_provider': p}) == p}
+            bank_replies = saved.get('modelbank', {})
             for row in saved['records'][:self.history.maxlen]:
                 # 旧自动抽检每次只排名一个样本，旧手动记录可能只有部分成功。
                 row.pop('retry_limit', None)
@@ -342,6 +344,9 @@ class AutoProbe:
                 # 损坏的数字记录不影响同一批的摘要，也不影响其他记录。
                 if probe.samples is not None and not valid_samples(probe.samples):
                     probe.samples = None
+                if isinstance(bank_replies, dict):
+                    reply = bank_replies.get(str(probe.finished_at))
+                    probe.bank_reply = reply if valid_bank_reply(reply) and probe.reason == 'ModelBank 原题' else None
                 self.history.append(probe)
         except (OSError, KeyError, TypeError, ValueError):
             self.history.clear()
@@ -369,8 +374,17 @@ class AutoProbe:
         if not self.login:
             return
         # 数字样本随批次一起保留和淘汰，不保存题目、对话正文或登录内容。
-        saved = dict(login=self.login, records=[asdict(p) for p in self.history],
-                     paused_providers=sorted(self.paused_providers))
+        # 题组回填数据单独按批次索引，让旧版本仍能读原有的 records。
+        entries, bank_replies = [], {}
+        for entry in self.history:
+            row = asdict(entry)
+            reply = row.pop('bank_reply')
+            if valid_bank_reply(reply):
+                bank_replies[str(entry.finished_at)] = reply
+            entries.append(row)
+        saved = dict(login=self.login, records=entries, paused_providers=sorted(self.paused_providers))
+        if bank_replies:
+            saved['modelbank'] = bank_replies
         try:
             write_json_atomic(self.history_path, saved)
             self.history_error = ''

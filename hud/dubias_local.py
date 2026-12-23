@@ -24,6 +24,56 @@ REQUEST_TIMEOUT = 180
 BATCH_TIMEOUT = 2 * REQUEST_TIMEOUT + 30
 
 
+MODEL_BANK_URL = 'https://modelbank.ai/zh/verify?mode=manual&model=' + TARGET
+SET_ID = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{8}){2}')
+
+
+def modelbank_task(text):
+    """只提取官网离线任务的编号和三道整数题，忽略任务前的操作说明。"""
+    if not text or len(text) > 20000:
+        raise ValueError('请粘贴官网「精准 · 3 题」的整组任务。')
+    try:
+        body = text[text.index('{'):]
+        header, end = json.JSONDecoder().raw_decode(body)
+        payload = json.loads(body[end:].strip())
+    except (ValueError, RecursionError):
+        raise ValueError('任务格式不符。请复制整组任务或粘贴离线任务全文。') from None
+    if (not isinstance(header, dict) or set(header) != {'set', 'answers'}
+            or not isinstance(header['set'], str) or not SET_ID.fullmatch(header['set'])
+            or header['answers'] != [''] * PROBE_COUNT or not isinstance(payload, dict)
+            or set(payload) != {'prompts'} or not isinstance(payload['prompts'], list)
+            or len(payload['prompts']) != PROBE_COUNT):
+        raise ValueError('需要原始三题任务，不能使用单题、历史回复或其他 JSON。')
+    challenges = []
+    for i, prompt in enumerate(payload['prompts'], 1):
+        if (not isinstance(prompt, str) or not 100 <= len(prompt) <= 1500
+                or not all(c.isprintable() or c in '\u00a0\u202f' for c in prompt)
+                or re.search(r'[<>{}\\/@=$\x60|]', prompt)):
+            raise ValueError(f'第 {i} 题含不支持的字符或格式，未发起请求。')
+        numbers = re.findall('[0-9]+', prompt)
+        lengths = [n for n in numbers if n not in ('1', '355')]
+        if (len(lengths) != 1 or len(lengths[0]) != 3 or not 290 <= int(lengths[0]) <= 340
+                or '1' not in numbers or '355' not in numbers):
+            raise ValueError(f'第 {i} 题不是可识别的 1 至 355 整数取样题，请到官网重新复制。')
+        challenges.append(dict(id=f'modelbank-{i}', prompt=prompt, expected_count=int(lengths[0])))
+    return header['set'], challenges
+
+
+def valid_bank_reply(value):
+    if (not isinstance(value, dict) or set(value) != {'set', 'answers'}
+            or not isinstance(value['set'], str) or not SET_ID.fullmatch(value['set'])
+            or not isinstance(value['answers'], list) or len(value['answers']) != PROBE_COUNT):
+        return False
+    for answer in value['answers']:
+        if (not isinstance(answer, str) or len(answer) > 12000
+                or not re.fullmatch(r'[0-9\s,，、\[\];；]+', answer)):
+            return False
+        digits = re.findall('[0-9]+', answer)
+        if not 80 <= len(digits) <= 1000 or not all(len(n) <= 3 and 1 <= int(n) <= 355 for n in digits):
+            return False
+    return True
+
+
 def pasted_samples(blocks):
     result = []
     for i, block in enumerate(blocks, 1):
@@ -298,8 +348,13 @@ def _hello_command(executable, effort, provider_env):
 
 
 class Detection:
-    def __init__(self, samples=None, *, effort='', home=None, provider='', guard_action=''):
+    def __init__(self, samples=None, *, effort='', home=None, provider='', guard_action='', bank_task=None):
         self.manual = samples is not None
+        self.bank_set = self.bank_reply = None
+        if bank_task is not None:
+            if self.manual or guard_action:
+                raise ValueError('ModelBank 题组只能手动启动独立抽检。')
+            self.bank_set, challenges = modelbank_task(bank_task)
         self.hello = guard_action == 'hello'
         self.private_profile = None
         self.used_compat = False
@@ -345,6 +400,10 @@ class Detection:
                                     '--effort', self.effort, '--count', str(PROBE_COUNT), '--repeat', '1',
                                     '--parallel', str(PROBE_COUNT), '--retries', '0',
                                     '--timeout', str(REQUEST_TIMEOUT)])
+                    if self.bank_set:
+                        path = Path(self.temp.name) / 'challenges.json'
+                        path.write_text(json.dumps(challenges, ensure_ascii=False), encoding='utf-8')
+                        command.extend(['--challenges', str(path)])
             # 不继承整套环境；自定义线路只按配置引用单个认证变量。
             allowed = {'SYSTEMROOT', 'WINDIR', 'PATH', 'PATHEXT', 'COMSPEC', 'USERPROFILE',
                        'USERNAME', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'PROGRAMDATA',
@@ -356,7 +415,8 @@ class Detection:
                 if guard_action and profile != home:
                     self.private_profile = profile
                 env['CODEX_HOME'] = str(profile)
-                env['ASTRA_REPLACE_REJECTED_SAMPLE'] = '1'
+                if not self.bank_set:
+                    env['ASTRA_REPLACE_REJECTED_SAMPLE'] = '1'
                 # 取消任务时，三个 CLI 的临时工作目录随批次一起回收。
                 env['TEMP'] = env['TMP'] = self.temp.name
             self.proc = subprocess.Popen(command, cwd=self.temp.name, env=env, stdin=subprocess.DEVNULL,
@@ -378,7 +438,18 @@ class Detection:
                     if isinstance(event, dict) and event.get('type') == 'turn.completed':
                         return
             raise ProbeError('发送失败', 'CLI 未确认 HELLO 完成，不重复发送。')
-        return read_result(self.output.read(), self.proc.returncode)
+        raw = self.output.read()
+        if self.bank_set:
+            # 回填只用数字原文，避免把 Dubias 裁剪过的计分序列作为原始回复。
+            try:
+                samples = json.loads(raw)['rounds'][0]['samples']
+                reply = dict(set=self.bank_set, answers=[s['rawText'] for s in samples
+                             if s['state'] in ('complete','truncated')])
+                if len(samples) == PROBE_COUNT and valid_bank_reply(reply):
+                    self.bank_reply = reply
+            except (ValueError, IndexError, KeyError, TypeError):
+                self.bank_reply = None
+        return read_result(raw, self.proc.returncode)
 
     def close(self):
         if self.job:

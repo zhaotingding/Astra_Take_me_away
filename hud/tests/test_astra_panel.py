@@ -223,6 +223,61 @@ class PanelTests(unittest.TestCase):
             self.assertFalse(panel.findChildren(QCheckBox))
             self.assertEqual(spawn.call_count, 1)
 
+    def test_modelbank_tab_requires_review_and_copies_only_the_matching_numeric_reply(self):
+        import json
+        import time
+        from auto_probe import AutoProbe
+        from dubias_local import MODEL_BANK_URL
+        w = self.win
+        auto = w.auto_probe
+        auto.home.mkdir(exist_ok=True)
+        (auto.home/'auth.json').touch()
+        auto.reset_login()
+        self.click_region('model-probe')
+        panel = w._watch_dialog
+        ident = 'a1b2c3d4-1234abcd-12345678'
+        prompts = [f'Generate {n} integers between 1 and 355. Keep each choice independent and write only numbers separated with spaces.' for n in (310,320,330)]
+        text = json.dumps(dict(set=ident,answers=['']*3))+json.dumps(dict(prompts=prompts))
+        reply = dict(set=ident,answers=[' '.join([str(i)]*(300+10*i)) for i in (1,2,3)])
+        with patch('astra_panel.visible_watch',return_value=dict(turn='t',probe_effort='high')), \
+                patch('astra_panel.Detection') as start,patch('astra_panel.QDesktopServices.openUrl',return_value=True) as open_url, \
+                patch('astra_panel.QApplication.clipboard') as clipboard:
+            QTest.mouseClick(panel.bank_tab,Qt.LeftButton)
+            QTest.mouseClick(panel.bank_open,Qt.LeftButton)
+            self.assertEqual(open_url.call_args.args[0].toString(),MODEL_BANK_URL)
+            clipboard.return_value.text.return_value = text
+            QTest.mouseClick(panel.bank_paste,Qt.LeftButton)
+            self.assertFalse(panel.bank_run.isEnabled())
+            QTest.mouseClick(panel.bank_confirm,Qt.LeftButton)
+            self.assertTrue(panel.bank_run.isEnabled())
+            panel.load_bank_task('malformed')
+            self.assertFalse(panel.bank_run.isEnabled())
+            panel.load_bank_task(text)
+            self.assertFalse(panel.bank_confirm.isChecked())
+            start.assert_not_called()
+            task = start.return_value
+            task.manual = task.used_compat = False
+            task.start=time.monotonic()
+            task.effort='high'
+            task.proc.poll.return_value=0
+            task.bank_reply=reply
+            task.read.return_value=dict(used=3,counts=[310,320,330],bank=84,ranked=[(TARGET,.85),('other',.15)])
+            QTest.mouseClick(panel.bank_confirm,Qt.LeftButton)
+            QTest.mouseClick(panel.bank_run,Qt.LeftButton)
+            start.assert_called_once_with(effort='high',home=auto.home,provider='',bank_task=text)
+            self.assertFalse(panel.bank_run.isEnabled())
+            panel.poll_probe()
+            clipboard.return_value.setText.assert_not_called()
+            QTest.mouseClick(panel.bank_copy,Qt.LeftButton)
+            self.assertEqual(json.loads(clipboard.return_value.setText.call_args.args[0]),reply)
+            self.assertEqual(auto.history[0].reason,'ModelBank 原题')
+            stored = auto.history_path.read_text(encoding='utf8')
+            self.assertNotIn('Generate',stored)
+            self.assertNotIn('bank_reply',json.loads(stored)['records'][0])
+            restarted=AutoProbe(auto.home,auto.path.parent)
+            self.addCleanup(restarted.close)
+            self.assertEqual(restarted.history[0].bank_reply,reply)
+
     def test_manual_batch_cannot_overlap_running_auto_batch(self):
         from auto_probe import Probe, Turn
         self.click_region('model-probe')
