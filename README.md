@@ -2,11 +2,15 @@
 
 [简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-**Windows x64** · Codex Desktop · v1.2.2
+**Windows x64** · Codex Desktop · v1.2.3
 
 ## 简体中文
 
 在 Codex 对话旁查看生成速度、上下文占用和剩余额度。展开浮窗，可以追踪一轮对话的时间花在哪里、哪些内容占用了上下文，以及用量日志里的模型是否与当时的设置一致。
+
+**v1.2.3** 拖动完整面板的上下边缘即可按模块收放，优先保留模型指纹、实时速度和账户额度。在「面板设置」中可分别选择三组视图的显示项并改写五档额度提示词。Windows 登录改用启动文件夹快捷方式，Codex 重开后浮窗会重新连接。修复商店版 Codex 内置 CLI 可能被旧缓存遮蔽的问题，感谢 [@tjut-zjb 的 PR #1](https://github.com/zhaotingding/Astra_Take_me_away/pull/1)。
+
+**[额度守护](使用说明.md#额度与重置)默认关闭。** 点击闪电盾牌，为 5 小时和 7 天周期分别选择 HELLO 或独立抽检。开启后默认每 30 秒只读查询订阅额度，发现提前重置也会触发。发送消息和抽检都会消耗额度。此功能与按对话触发的自动抽检分开设置。
 
 **v1.2.2** 小窗会避开覆盖它的前台应用，切回 Codex 恢复上次手动展开或收起的状态。额度提示改用常规字重，四种视图都能显示后台收到的下载图标。切换到缺少本机日志的对话时保留账户额度，仅显示已确认归属的对话记录。费用区的小蚂蚁可打开 AntTrail。
 
@@ -46,6 +50,10 @@
 ## English
 
 Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it beside a conversation to see where time went, what fills the context window, and whether local usage records match the model settings for each turn.
+
+**v1.2.3** Drag the top or bottom edge to fit the panel to your workspace. Choose which modules to show in each view and customize all five quota messages. A Windows Startup shortcut launches the HUD at sign-in. It reconnects when Codex reopens. Thanks to [@tjut-zjb for PR #1](https://github.com/zhaotingding/Astra_Take_me_away/pull/1), the HUD can find the CLI bundled with the Microsoft Store app even when the cache is stale.
+
+**Quota Guard is off by default.** Click the lightning shield to choose HELLO or an independent probe separately for the 5-hour and 7-day windows. When enabled, the HUD checks subscription limits every 30 seconds by default and also responds to early resets. The check is read-only. Both actions consume quota. Quota Guard and automatic chat probes have separate controls.
 
 **v1.2.2** The input strip and floating capsule hide when another foreground window covers them. The HUD remembers manual expansion and collapse, uses regular weight for pace hints and shows the download icon in all four views. Account quotas stay visible when a chat has no local log. Chat history requires a confirmed match. The ant icon opens AntTrail.
 
