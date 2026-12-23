@@ -25,6 +25,18 @@ class SkinTests(unittest.TestCase):
                 dict(skin=DEFAULT_SKIN, minimal=False, compact=False, pin=False, position=None, scale=1.0, view_mode='expanded', hover_opens_panel=False),
             )
 
+    def test_display_preferences_survive_partial_updates_and_ignore_bad_input(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder)/'ui-settings.json'
+            write_preferences(p, 'forest', False, False)
+            self.assertNotIn('display', read_preferences(p))
+            options = dict(full=['trend','unknown'], mini=['speed','fingerprint','pace'],
+                           card=['status'], limit=3, phrases=dict(normal='放开用', severe=' ', unknown='x'))
+            write_preferences(p, 'forest', False, False, display=options)
+            write_preferences(p, 'cream', False, False, scale=1.25)
+            expected = dict(full=['trend'], mini=[], card=['status'], limit=3, phrases=dict(normal='放开用'))
+            self.assertEqual(read_preferences(p)['display'], expected)
+
     def test_first_launch_and_saved_choices(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'ui-settings.json'

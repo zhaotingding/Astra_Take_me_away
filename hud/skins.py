@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from local_io import write_json_atomic
+from hud_model import display_options
 from sizing import normalize_scale
 from transparent import mix
 
@@ -219,6 +220,8 @@ def read_preferences(path):
         value = json.loads(Path(path).read_text(encoding='utf-8'))
         if not isinstance(value, dict):
             return result
+        if isinstance(value.get('display'), dict):
+            result['display'] = display_options(value['display'])
         if value.get('skin') in SKINS:
             result['skin'] = value['skin']
         result['scale'] = normalize_scale(value.get('scale', 1.0))
@@ -246,7 +249,7 @@ def read_preferences(path):
     return result
 
 
-def write_preferences(path, skin, minimal, compact, pin=False, position=None, scale=1.0, view_mode=None, position_size=None, hover_opens_panel=False, panel_open=False):
+def write_preferences(path, skin, minimal, compact, pin=False, position=None, scale=1.0, view_mode=None, position_size=None, hover_opens_panel=False, panel_open=False, display=None):
     if skin not in SKINS:
         raise ValueError('Unknown skin')
     if view_mode not in VIEW_MODE_KEYS:
@@ -267,6 +270,10 @@ def write_preferences(path, skin, minimal, compact, pin=False, position=None, sc
         payload['panel_open'] = bool(panel_open)
     if position is not None and position_size:
         payload['position_size'] = list(position_size)
+    if display is None and path.exists():
+        display = read_preferences(path).get('display')
+    if display is not None:
+        payload['display'] = display_options(display)
     write_json_atomic(path, payload)
 
 

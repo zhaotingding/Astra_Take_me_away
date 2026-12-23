@@ -31,7 +31,7 @@ from composer import pace_ink
 from dubias_local import PROBE_COUNT, TurnRanking
 from auto_probe import AutoProbe, INSTALL_REASONS
 from hud_model import (
-    DETAIL_WIDTH, METRICS_HEIGHT, VIEW_MODES, context_rows, cost_buttons, cost_detail_layout,
+    DETAIL_WIDTH, METRICS_HEIGHT, VIEW_MODES, DISPLAY_GROUPS, context_rows, cost_buttons, cost_detail_layout,
     detail_layout, hud_dimensions,
 )
 from native_window import apply_acrylic, configure_hwnd, show_hwnd_noactivate
@@ -109,6 +109,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._tooltip = _TooltipBubble()
         self._watch_dialog = None
         self.settings_dialog = None
+        self.display_dialog = None
         self.update_available = None
         self.context_open = False
         self._turn_rank = TurnRanking()
@@ -383,7 +384,18 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
     def _compute_logical_size(self, state, snap):
         if state == 'expanded':
             return DETAIL_WIDTH, self._expanded_parts(snap)[0].height
-        return hud_dimensions(state, len(snap['quotas']), snap['feedback']['visible'])
+        width, height = hud_dimensions(state, len(snap['quotas']), snap['feedback']['visible'])
+        if state == 'pill':
+            # 精简后的胶囊收回空白，保留最右侧的更新和展开入口。
+            hidden = self.display_options['mini']
+            width -= sum(size for key, size in (('fingerprint', 58), ('speed', 72), ('pace', 54)) if key in hidden)
+        if state == 'compact':
+            hidden = self.display_options['card']
+            if 'speed' in hidden and 'status' in hidden:
+                height -= 42
+            if 'rounds' in hidden and 'quota' in hidden:
+                height -= 32
+        return width, height
 
     def _expanded_parts(self, snap):
         # Share measurement with paintEvent until this snapshot is replaced.
@@ -403,7 +415,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             return math.ceil(max(anywhere.height(), words.height() if words.width() <= space else 0))
         return cost_detail_layout(cost, self.cost_scope, width-32, measure, self.round_browser)
 
-    def _detail_layout(self, snap, width, breakdown=None):
+    def _detail_layout(self, snap, width, breakdown=None, *, limit=None):
         def text_height(font, text, space, minimum):
             bounds = QFontMetricsF(font).boundingRect(QRectF(0, 0, max(1, space), 100000), WRAPPED_TEXT, text)
             return max(minimum, math.ceil(bounds.height()))
@@ -422,6 +434,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             context_rows=len(context_rows(snap)) if self.context_open else 0,
             has_context=bool(snap.get('context_window') or snap['turn']['timing']),
             metrics_height=METRICS_HEIGHT if snap['turn']['timing'] else 0,
+            hidden=self.display_options['full'],
+            limit=self.display_options['limit'] if limit is None else limit,
         )
 
     def _target_geometry(self, state, snap):
@@ -529,6 +543,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._watch_dialog.apply_theme()
         if self.settings_dialog:
             self.settings_dialog.apply_theme()
+        if self.display_dialog:
+            self.display_dialog.apply_theme()
 
     def _active_theme(self):
         if self.skin == 'system':
@@ -692,6 +708,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                                strip.height*scale).toAlignedRect())
 
     def draw(self):
+        if self.resize_state and 'steps' in self.resize_state:
+            return
         snap = self.hud_snapshot()
         self._paint_snapshot = snap
         target = self._target_display_state()
@@ -711,11 +729,11 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             speed, pace, waiting = snap['composer']
             self.update_composer_dots(waiting)
             badge = self._small_probe_badge()
-            wide = self.composer_strip.logical_width == self.composer_strip.wide
             key = (self.composer_strip.logical_width, self.render_scale, self.composer_background,
                    self.update_available and self.update_available['version'],
-                   badge, bool((badge or self.update_available) and waiting), speed, pace if wide else '',
-                   pace_ink(self.composer_background, snap['lowest_quota']) if wide and pace else None)
+                   tuple(self.display_options['mini']), badge, bool((badge or self.update_available) and waiting),
+                   speed, pace,
+                   pace_ink(self.composer_background, snap['lowest_quota']) if pace else None)
             if key == self._strip_paint_key:
                 return
             self._strip_paint_key = key
@@ -737,6 +755,37 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             if rect.contains(lpos):
                 return action, tip, rect
         return None, '', None
+
+    def _height_steps(self):
+        # 以当前内容实测每一档，多周期额度、费用明细和展开的上下文都算作完整模块。
+        snap = self._paint_snapshot
+        detail = self._expanded_parts(snap)[1]
+        steps = {}
+        for limit in range(1, len(DISPLAY_GROUPS['full']) + 1):
+            height = self._detail_layout(snap, DETAIL_WIDTH, detail, limit=limit).height
+            steps.setdefault(height, limit)
+        steps[max(steps)] = 0  # 拉满后自动接纳后续出现的曲线等新数据。
+        return steps
+
+    def _resize_height(self, state, gp):
+        top = state['corner'] == 'top'
+        dy = gp.y() - state['pointer'][1]
+        desired = state['size'][1] + (-dy if top else dy)
+        steps, scale = state['steps'], state['scale']
+        logical = min(steps, key=lambda h: abs(h * scale - desired))
+        if logical == self.logical_height:
+            return
+        self.display_options['limit'] = steps[logical]
+        self._expanded_cache = None
+        self.logical_height = logical
+        self.height = round(logical * scale)
+        x, y = state['origin']
+        if top:
+            y += state['size'][1] - self.height
+        x, y = OverlayPlacement().move(self._placement_frame(), x, y, self.width, self.height)
+        self.setGeometry(x, y, self.width, self.height)
+        state['position'] = (x, y)
+        self.update()
 
     def _move_pointer(self, gp):
         if not self._passed_drag_threshold:
@@ -770,6 +819,9 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 self.setCursor(Qt.ClosedHandCursor)
         if self.resize_state:
             state = self.resize_state
+            if 'steps' in state:
+                self._resize_height(state, gp)
+                return
             bw, bh = state['base']
             self.scale = compute_drag_resize(state, gp.x(), gp.y())
             self.render_scale = effective_scale(self.scale, bw, bh, self.host)
@@ -811,7 +863,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._hover_target = action
             self._hover_tooltip = tip
             if action and action.startswith('resize-'):
-                self.setCursor(Qt.SizeFDiagCursor)
+                self.setCursor(Qt.SizeVerCursor if action in ('resize-top', 'resize-bottom') else Qt.SizeFDiagCursor)
             elif action and action.startswith('trend-'):
                 self.setCursor(Qt.CrossCursor)
             elif action and action != 'drag-title':
@@ -863,10 +915,22 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 base=(self.logical_width, self.logical_height),
             )
             self._refresh_acrylic(force_disable=True)
-            self.setCursor(Qt.SizeFDiagCursor)
+            if corner in ('top', 'bottom'):
+                self.resize_state['steps'] = self._height_steps()
+                self.setCursor(Qt.SizeVerCursor)
+            else:
+                self.setCursor(Qt.SizeFDiagCursor)
 
     def mouseDoubleClickEvent(self, event):
         action, _, _ = self._hit_test(self._logical_pos(event.position()))
+        if event.button() == Qt.LeftButton and action in ('resize-top', 'resize-bottom'):
+            self.display_options['limit'] = 0
+            if self.display_dialog:
+                self.display_dialog.sync()
+            self.save_preferences()
+            self.draw()
+            event.accept()
+            return
         if event.button() == Qt.LeftButton and action and action.startswith('cost-') and action != 'cost-note':
             self.mousePressEvent(event)
             return
@@ -924,6 +988,10 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 self.placement.move(self._placement_frame(), *state['position'], self.width, self.height)
                 self.manual = True
                 self.save_preferences()
+                if 'steps' in state:
+                    self.draw()
+                    if self.display_dialog:
+                        self.display_dialog.sync()
             self._refresh_acrylic()
         if self.drag_offset is not None:
             self.drag_offset = None
@@ -1140,6 +1208,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._tooltip.close()
         if self.settings_dialog:
             self.settings_dialog.close()
+        if self.display_dialog:
+            self.display_dialog.close()
         self.auto_probe.close()
         self._turn_rank.close()
         if self._watch_dialog:

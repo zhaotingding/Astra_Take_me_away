@@ -1076,6 +1076,129 @@ class HUDInteractionTests(unittest.TestCase):
             QTest.mouseClick(w, Qt.RightButton, pos=QPoint(40,20))
             close.assert_called_once_with(manual=True)
 
+    def test_vertical_edges_snap_without_zoom_or_losing_hidden_modules(self):
+        w = self.w
+        w._init_demo_data()
+        w.draw()
+        self.finish_animation()
+        steps = w._height_steps()
+        self.assertEqual(set(steps.values()), set(range(7)))
+        before = w.geometry()
+        initial = w.scale
+        start = self.hit('resize-top')
+        core = next(h for h, n in steps.items() if n == 3)
+        end = start + QPoint(0, before.height()-round(core*w.render_scale))
+        for event, pt in [(QEvent.MouseButtonPress, start), (QEvent.MouseMove, end),
+                          (QEvent.MouseButtonRelease, end)]:
+            self.mouse(event, pt)
+        self.assertEqual(w.logical_height, core)
+        self.assertEqual(w.geometry().bottom(), before.bottom())
+        self.assertEqual(w.geometry().width(), before.width())
+        self.assertEqual(w.scale, initial)
+        self.assertEqual(read_preferences(w.preferences_path)['display']['limit'], 3)
+        self.assert_stable(w.geometry())
+        w.repaint()
+        actions = {k for _, k, _ in w._hit_regions}
+        self.assertTrue({'model-watch','speed-mode','quota-0','quota-1'} <= actions)
+        self.assertFalse(actions & {'time-stats','cost-turn','context-window','trend-0'})
+        w.display_options['full'] = ['timing']
+        w.draw()
+        start = self.hit('resize-bottom')
+        end = start + QPoint(0, 600)
+        self.mouse(QEvent.MouseButtonPress, start)
+        self.mouse(QEvent.MouseMove, end)
+        self.mouse(QEvent.MouseButtonRelease, end)
+        self.assertEqual(w.display_options['limit'], 0)
+        self.assertEqual(w.display_options['full'], ['timing'])
+        w.repaint()
+        actions = {k for _, k, _ in w._hit_regions}
+        self.assertTrue({'cost-turn','context-window','quota-0'} <= actions)
+        self.assertNotIn('time-stats', actions)
+        w.toggle_pin()
+        w.repaint()
+        self.assertFalse(any(k.startswith('resize-') for _,k,_ in w._hit_regions))
+
+    def test_module_editor_updates_views_and_survives_restart(self):
+        w = self.w
+        w._init_demo_data()
+        w.draw()
+        self.finish_animation()
+        def open_editor():
+            menu = QApplication.activePopupWidget()
+            panel = next(a.menu() for a in menu.actions() if a.text() == '面板设置')
+            panel.actions()[-1].trigger()
+            menu.close()
+        QTimer.singleShot(0, open_editor)
+        w._show_context_menu(w.geometry().center())
+        d = w.display_dialog
+        self.assertTrue(d.isVisible())
+        for key in [('full','speed'),('full','cost'),('mini','speed'),('card','rounds'),('card','quota')]:
+            QTest.mouseClick(d.buttons[key], Qt.LeftButton)
+        w.repaint()
+        actions = {k for _,k,_ in w._hit_regions}
+        self.assertIn('time-stats', actions)
+        self.assertNotIn('speed-mode', actions)
+        self.assertNotIn('cost-turn', actions)
+        for i, field in enumerate(d.fields.values()):
+            field.setFocus()
+            field.selectAll()
+            QTest.keyClicks(field, f'level{i}')
+        QTest.keyClick(d, Qt.Key_Escape)
+        self.assertFalse(d.isVisible())
+        self.assertEqual(w.hud_snapshot()['composer'][1], 'level1')
+        w.set_view_mode('compact')
+        self.finish_animation()
+        self.assertEqual(w.logical_height, 86)
+        w.set_skin('frosted')
+        saved = read_preferences(w.preferences_path)['display']
+        self.assertEqual(saved['mini'], ['speed'])
+        self.assertEqual(saved['full'], ['speed','cost'])
+        self.assertEqual(len(saved['phrases']), 5)
+        new = QtHUDWindow(home=w.meter.home, data=w.meter.data, start_services=False)
+        try:
+            self.assertEqual(new.display_options, saved)
+        finally:
+            new.close()
+            new.meter.db.close()
+        d.reset()
+        self.assertFalse(w.display_options['phrases'])
+        self.assertEqual(w.hud_snapshot()['composer'][1], '可以猛用')
+
+    def test_custom_mini_text_does_not_cover_update_or_show_disabled_items(self):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QFontMetricsF
+        w = self.w
+        w.loading = False
+        w.rate = 42.2
+        w.windows = [dict(window_minutes=300, remaining_percent=30, resets_at=time.time()+9000)]
+        w.display_options['phrases']['critical'] = '这条提示比较长需要注意哦'
+        w.update_available = dict(version='2.0.0')
+        texts = {}
+        class Capture(QPainter):
+            def drawText(self, *args):
+                box = args[0]
+                x = box.left() if isinstance(box, QRectF) else box.x()
+                texts[args[-1]] = x + QFontMetricsF(self.font()).horizontalAdvance(args[-1])
+                return super().drawText(*args)
+        with patch('hud_qt.QPainter', Capture), patch.object(w, '_small_probe_badge', return_value=('模型一致','#99edb7',False)):
+            for mode, width in [('auto',400),('auto',155),('floating',0)]:
+                w.host['composer_slot'] = (-3280, w.host['y']+880, -3280+width, w.host['y']+908)
+                w.set_view_mode(mode)
+                self.finish_animation()
+                for hidden in (['fingerprint'], ['speed'], ['pace'], ['fingerprint','speed'], ['speed','pace']):
+                    w.display_options['mini'] = hidden
+                    texts.clear()
+                    w.draw()
+                    w.grab()
+                    update = next(r for r,k,_ in w._hit_regions if k == 'update-notice')
+                    self.assertEqual('模型一致' in texts, 'fingerprint' not in hidden)
+                    self.assertEqual(any('42.2' in t for t in texts), 'speed' not in hidden)
+                    if 'pace' in hidden:
+                        self.assertFalse(any('这条' in t for t in texts))
+                    elif width != 155 or 'speed' in hidden:
+                        self.assertTrue(any(t.startswith('这条') for t in texts), texts)
+                    self.assertLessEqual(max(texts.values()), update.left()+1, texts)
+
     def test_settings_menu_enables_and_persists_hover(self):
         self.use_pill()
         w = self.w

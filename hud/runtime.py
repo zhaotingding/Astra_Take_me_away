@@ -17,7 +17,7 @@ from composer import ComposerStrip, free_composer_slot
 from costs import estimate
 from hud_model import (
     VIEW_MODES,
-    build_hud_snapshot,
+    build_hud_snapshot, display_options,
     normalize_view_mode,
 )
 from live import visible_reply
@@ -62,6 +62,7 @@ class RuntimeEngine:
         self.status_writer = StatusWriter(self.meter.data / 'widget-status.json')
         self.preferences_path = self.meter.data / 'ui-settings.json'
         prefs = read_preferences(self.preferences_path)
+        self.display_options = display_options(prefs.get('display'))
         self.skin = prefs['skin']
         self.minimal = prefs['minimal']
         self.compact = prefs['compact']
@@ -994,8 +995,10 @@ class RuntimeEngine:
             total=self.total,
             windows=self.windows,
             quota_caption=self.quota_caption,
+            pace_phrases=self.display_options['phrases'],
             cost=self.cost if self.tail else None,
         )
+        snap['mini_hidden'] = self.display_options['mini']
         snap['composer'] = self.composer_readout(snap)
         snap['watch'] = visible_watch(self)
         return snap
@@ -1154,6 +1157,7 @@ class RuntimeEngine:
                 position_size=self.placement.reference_size(self.host),
                 hover_opens_panel=self.hover_opens_panel,
                 panel_open=self.composer_clicked,
+                display=self.display_options,
             )
         except OSError:
             self.status = '外观已应用，偏好文件暂时不可写'

@@ -19,6 +19,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -31,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidgetAction,
 )
 
-from hud_model import VIEW_MODES
+from hud_model import DISPLAY_GROUPS, PACE_LABELS, PHRASE_LIMIT, VIEW_MODES, display_options, quota_color
 from native_window import configure_hwnd
 from skins import SKINS
 import release
@@ -251,6 +252,189 @@ class _ChatPickerDialog(QWidget):
         p.drawPath(path)
 
 
+class DisplayDialog(QDialog):
+    """视图开关只控制呈现，采集、抽检和更新策略不受影响。"""
+
+    def __init__(self, hud):
+        super().__init__(hud, Qt.Tool | Qt.WindowStaysOnTopHint)
+        self.hud = hud
+        self.setWindowTitle('Astra  ·  面板设置')
+        self.setFixedWidth(424)
+        self.buttons = {}
+        self.fields = {}
+        self.dots = []
+        body = QVBoxLayout(self)
+        body.setContentsMargins(19, 15, 19, 16)
+        body.setSpacing(7)
+
+        def heading(title, hint=''):
+            row = QHBoxLayout()
+            name = QLabel(title)
+            name.setObjectName('heading')
+            row.addWidget(name)
+            row.addStretch()
+            if hint:
+                row.addWidget(QLabel(hint))
+            body.addLayout(row)
+            return row
+
+        def choices(group, keys):
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            for key in keys:
+                button = QPushButton()
+                button.setCheckable(True)
+                button.setAutoDefault(False)
+                button.setCursor(Qt.PointingHandCursor)
+                button.setAccessibleName(DISPLAY_GROUPS[group][key])
+                button.clicked.connect(lambda checked, g=group, k=key: self.toggle(g, k, checked))
+                self.buttons[group, key] = button
+                row.addWidget(button, 1)
+            body.addLayout(row)
+
+        self.limit = QPushButton()
+        self.limit.setObjectName('limit')
+        self.limit.setAutoDefault(False)
+        self.limit.clicked.connect(self.unlimit)
+        heading('完整面板').addWidget(self.limit)
+        keys = list(DISPLAY_GROUPS['full'])
+        choices('full', keys[:3])
+        choices('full', keys[3:])
+        body.addWidget(QLabel('拖动上下边缘，按上面的顺序优先保留已选模块。'))
+        body.addSpacing(4)
+        heading('小 UI', '输入栏统计条  /  独立悬浮胶囊')
+        choices('mini', DISPLAY_GROUPS['mini'])
+        body.addSpacing(4)
+        heading('精简速率卡')
+        choices('card', DISPLAY_GROUPS['card'])
+        body.addSpacing(6)
+        heading('额度提示词', f'每档最多 {PHRASE_LIMIT} 字，留空恢复默认')
+        body.addWidget(QLabel('差值 = 剩余额度占比 − 剩余时间占比（百分点）'))
+        bands = [('abundant', '差值 > 30', 40), ('surplus', '10 < 差值 ≤ 30', 20),
+                 ('normal', '−10 ≤ 差值 ≤ 10', 0), ('critical', '−30 ≤ 差值 < −10', -20),
+                 ('severe', '差值 < −30', -40)]
+        for key, name, gap in bands:
+            row = QHBoxLayout()
+            dot = QLabel()
+            dot.setFixedSize(10, 10)
+            self.dots.append((dot, gap))
+            row.addWidget(dot)
+            label = QLabel(name)
+            label.setFixedWidth(126)
+            row.addWidget(label)
+            field = QLineEdit()
+            field.setAccessibleName(name)
+            field.setMaxLength(PHRASE_LIMIT)
+            field.setPlaceholderText(PACE_LABELS[key])
+            field.textEdited.connect(lambda text, k=key: self.edit_phrase(k, text))
+            field.editingFinished.connect(self.hud.save_preferences)
+            self.fields[key] = field
+            row.addWidget(field)
+            body.addLayout(row)
+        body.addSpacing(6)
+        footer = QHBoxLayout()
+        reset = QPushButton('恢复显示默认值')
+        reset.setAutoDefault(False)
+        reset.clicked.connect(self.reset)
+        footer.addWidget(reset)
+        footer.addStretch()
+        footer.addWidget(QLabel('自动保存'))
+        done = QPushButton('完成')
+        done.setObjectName('done')
+        done.clicked.connect(self.accept)
+        footer.addWidget(done)
+        body.addLayout(footer)
+        self.sync()
+        self.apply_theme()
+
+    def apply_theme(self):
+        t = self.hud._active_theme()
+        accent = QColor(t['accent'])
+        tint = f'rgba({accent.red()},{accent.green()},{accent.blue()},0.13)'
+        self.setStyleSheet(f"""
+            QDialog {{background:{t['surface']}}}
+            QLabel, QPushButton, QLineEdit {{font:12px 'Microsoft YaHei UI';color:{t['muted']}}}
+            QLabel#heading {{color:{t['fg']};font-size:14px;font-weight:bold}}
+            QPushButton, QLineEdit {{border:1px solid {t['dim']};border-radius:6px;
+                background:{t['tile']};padding:5px 4px;min-height:17px}}
+            QLineEdit {{color:{t['fg']};padding-left:9px;font-size:13px}}
+            QLineEdit:focus, QPushButton:hover {{border-color:{t['accent']}}}
+            QPushButton:checked {{color:{t['accent']};background:{tint};border-color:{t['accent']}}}
+            QPushButton#limit {{border:0;background:transparent;color:{t['accent']};padding:1px}}
+            QPushButton#limit:disabled {{color:{t['muted']}}}
+            QPushButton#done {{padding:5px 22px;background:{t['accent']};color:{t['surface']};font-weight:bold}}
+        """)
+        for dot, gap in self.dots:
+            dot.setStyleSheet(f"background:{quota_color(gap, t['dark'])};border-radius:5px")
+
+    def sync(self):
+        options = self.hud.display_options
+        for (group, key), button in self.buttons.items():
+            visible = key not in options[group]
+            last = visible and len(options[group]) == len(DISPLAY_GROUPS[group])-1
+            button.setEnabled(not last)
+            button.setToolTip('每种视图至少保留一项' if last else '')
+            button.setChecked(visible)
+            button.setText(('✓  ' if visible else '') + DISPLAY_GROUPS[group][key])
+        limit = options['limit']
+        self.limit.setText(f'最多 {limit} 项 · 取消限制' if limit else '显示全部已选项')
+        self.limit.setEnabled(bool(limit))
+        for key, field in self.fields.items():
+            if not field.hasFocus():
+                field.setText(options['phrases'].get(key, PACE_LABELS[key]))
+
+    def toggle(self, group, key, checked):
+        hidden = self.hud.display_options[group]
+        if checked:
+            hidden.remove(key)
+        else:
+            hidden.append(key)
+        self.apply()
+
+    def edit_phrase(self, key, text):
+        phrases = self.hud.display_options['phrases']
+        if text.strip() and text.strip() != PACE_LABELS[key]:
+            phrases[key] = text.strip()
+        else:
+            phrases.pop(key, None)
+        self.hud.draw()
+
+    def done(self, result):
+        # 按 Esc 或关闭窗口时，编辑框可能尚未失去焦点。
+        if not self.hud.closed:
+            self.hud.save_preferences()
+        super().done(result)
+
+    def reset(self):
+        self.hud.display_options = display_options()
+        self.apply()
+
+    def unlimit(self):
+        self.hud.display_options['limit'] = 0
+        self.apply()
+
+    def apply(self):
+        self.sync()
+        self.hud._strip_paint_key = None
+        self.hud.draw()
+        self.hud.save_preferences()
+
+    def present(self):
+        self.sync()
+        self.apply_theme()
+        self.adjustSize()
+        anchor = self.hud.frameGeometry()
+        area = self.hud.screen().availableGeometry()
+        x = anchor.left() - self.width() - 12
+        if x < area.left():
+            x = anchor.right() + 12
+        self.move(max(area.left(), min(x, area.right()-self.width())),
+                  max(area.top()+34, min(anchor.top(), area.bottom()-self.height()-8)))
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+
 class DialogActions:
     """Secondary UI actions bound to the existing Qt window."""
 
@@ -337,6 +521,11 @@ class DialogActions:
         if not QDesktopServices.openUrl(QUrl(release.HOMEPAGE)):
             self._show_toast('无法打开浏览器，请从使用说明访问项目主页')
 
+    def show_display_options(self):
+        if self.display_dialog is None:
+            self.display_dialog = DisplayDialog(self)
+        self.display_dialog.present()
+
     def _show_context_menu(self, global_pos: QPoint):
         self._tooltip.hide()
         self._expand_timer.stop()
@@ -385,6 +574,8 @@ class DialogActions:
         hover.setCheckable(True)
         hover.setChecked(self.hover_opens_panel)
         hover.toggled.connect(self.set_hover_opens_panel)
+        panel_sub.addSeparator()
+        panel_sub.addAction('自定义显示与额度提示词…').triggered.connect(self.show_display_options)
 
         view_sub = menu.addMenu('视图模式')
         vg = QActionGroup(view_sub)
@@ -434,11 +625,11 @@ class DialogActions:
         from datetime import datetime, timezone
         from pathlib import Path
         from telemetry import SessionTelemetry
+        from astra_watch import TARGET, watch_turn
 
         t = SessionTelemetry(Path('demo-session'), 'demo-0001')
         base = int(time.time()) - 400
         iso = lambda off: datetime.fromtimestamp(base + off, timezone.utc).isoformat().replace('+00:00', 'Z')
-        t.consume(dict(type='turn_context', timestamp=iso(0), payload=dict(model='gpt-5.4')))
         for ident, sec, dur_ms, out_tok, reas_tok, in_tok in (
             ('t1', 0, 18000, 480, 180, 12000),
             ('t2', 20, 26000, 910, 320, 19000),
@@ -448,8 +639,10 @@ class DialogActions:
             ('t6', 140, 100000, 4220, 1810, 38500),
         ):
             t.consume(dict(type='event_msg', timestamp=iso(sec), payload=dict(type='task_started', turn_id=ident)))
+            t.consume(dict(type='turn_context', timestamp=iso(sec+1),
+                           payload=dict(turn_id=ident, model=TARGET, effort='high')))
             t.consume(dict(type='token_usage_record', timestamp=iso(sec + 2), payload=dict(
-                thread_id='demo-0001', turn_id=ident, response_id='r-' + ident,
+                thread_id='demo-0001', turn_id=ident, model=TARGET, response_id='r-' + ident,
                 usage=dict(input_tokens=in_tok, cached_input_tokens=int(in_tok * 0.8),
                            output_tokens=out_tok, reasoning_output_tokens=reas_tok, total_tokens=in_tok + out_tok),
             )))
@@ -459,6 +652,7 @@ class DialogActions:
                         output_tokens=42_000, reasoning_output_tokens=18_000, total_tokens=1_298_000)
         self.tail = t
         self.thread = 'demo-0001'
+        self.model_watch = (self.thread, watch_turn(t, t.turn))
         self.sessions = [
             dict(id='demo-0001', name='重构统计浮窗交互与外观', files=[]),
             dict(id='demo-0002', name='排查 Windows 焦点与毛玻璃渲染', files=[]),
@@ -468,6 +662,8 @@ class DialogActions:
         self.app_active = True
         self.loading = False
         self.total = 1_298_000
+        self.quota_caption = '演示数据'
+        self.cost = dict(turn='$0.38', session='$2.65', currency='USD', note='')
         self._demo_started_at = time.monotonic()
         self._apply_demo_state('calibrated')
 
@@ -507,6 +703,13 @@ class DialogActions:
                 dict(window_minutes=300, remaining_percent=68, resets_at=now + 8070),
                 dict(window_minutes=10080, remaining_percent=81, resets_at=now + 277200),
             ]
+        # 预览也要能试到七个模块。仅生成显示数据，不写入真实账单和抽检历史。
+        self.performance.update(
+            timing=dict(ttft_ms=2300, average_ms=43200, average_count=6,
+                        elapsed_ms=18400, model_ms=14500, tool_ms=3900),
+            context_window=dict(used=155040, limit=258400, free=103360, percent=60,
+                                cached=120000, fresh=34000, output=1040),
+            context_mix=dict(counts=dict(exchange=105000, messages=32000, tools=18040), overflow=False))
         self.draw()
 
     def _on_demo_tick(self):
@@ -516,4 +719,5 @@ class DialogActions:
             elapsed = max(1.0, time.monotonic() - self._demo_started_at)
             self.performance['duration_ms'] = int(elapsed * 1000)
             self.rate = round(52.0 + 4.5 * math.sin(elapsed * 0.7), 1)
-        self.update()
+            self.performance['timing'].update(elapsed_ms=int(elapsed*1000), model_ms=int(elapsed*1000)-3900)
+        self.draw()

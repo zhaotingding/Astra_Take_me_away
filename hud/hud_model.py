@@ -263,6 +263,33 @@ PACE_LABELS = {
 }
 
 
+# 排列顺序也是竖向收放时的保留优先级。设置只保存关闭的模块。
+DISPLAY_GROUPS = {
+    'full': dict(fingerprint='模型指纹', speed='实时速度', quota='账户额度', timing='用时统计',
+                 trend='速度曲线', context='上下文', cost='费用估算'),
+    'mini': dict(fingerprint='模型判定', speed='实时速度', pace='额度提示'),
+    'card': dict(speed='实时速度', status='本轮状态', rounds='完成轮数', quota='账户额度'),
+}
+PHRASE_LIMIT = 12
+
+
+def display_options(raw=None):
+    raw = raw if isinstance(raw, dict) else {}
+    options = {}
+    for group, modules in DISPLAY_GROUPS.items():
+        hidden = raw.get(group)
+        keys = [k for k in modules if k in hidden] if isinstance(hidden, list) else []
+        options[group] = keys if len(keys) < len(modules) else []
+    limit = raw.get('limit')
+    options['limit'] = limit if type(limit) is int and 0 < limit < len(DISPLAY_GROUPS['full']) else 0
+    phrases = raw.get('phrases')
+    options['phrases'] = {
+        key: text.strip()[:PHRASE_LIMIT] for key, text in phrases.items()
+        if PACE_LABELS.get(key) and isinstance(text, str) and text.strip() and text.strip().isprintable()
+    } if isinstance(phrases, dict) else {}
+    return options
+
+
 def quota_gap(remaining, time_left):
     """两者都以完整周期为 100%，直接相减得到百分点差。"""
     if any(type(x) not in (float, int) or not 0 <= x <= 100 for x in (remaining, time_left)):
@@ -444,6 +471,7 @@ def build_hud_snapshot(
     total=None,
     windows=None,
     quota_caption='等待快照',
+    pace_phrases=None,
     cost=None,
     now_wall=None,
     now_mono=None,
@@ -549,7 +577,7 @@ def build_hud_snapshot(
                     clock_text=reset_clock_text(resets_at, now_wall),
                     time_left_percent=time_left,
                     pace_gap=gap,
-                    pace_label=PACE_LABELS[alert],
+                    pace_label=(pace_phrases or {}).get(alert, PACE_LABELS[alert]),
                     alert_level=alert,
                     urgent=alert in ('critical', 'severe'),
                 )
@@ -774,24 +802,39 @@ class DetailLayout:
 
 def detail_layout(quota_count, has_feedback, has_sparkline, *,
                   amount_height=18, note_height=0, breakdown_height=0, context_open=False, has_context=False,
-                  metrics_height=METRICS_HEIGHT, context_rows=0):
+                  metrics_height=METRICS_HEIGHT, context_rows=0, hidden=(), limit=0):
     """One vertical flow for measurement, drawing, and click targets."""
+    available = dict(timing=bool(metrics_height), trend=has_sparkline, context=has_context)
+    selected = [k for k in DISPLAY_GROUPS['full'] if k not in hidden and available.get(k, True)]
+    shown = set(selected[:limit] if limit else selected)
     toolbar = Section(12, 22)
-    fingerprint = Section(toolbar.bottom + 8, 45)
-    turn_heading = Section(fingerprint.bottom + 18, 23)
-    speed = Section(turn_heading.bottom, SPEED_HEIGHT)
-    timing = Section(speed.bottom, metrics_height)
-    trend = Section(timing.bottom + (9 if has_sparkline else 0), TREND_HEIGHT-9 if has_sparkline else 0)
+    y = toolbar.bottom
+
+    def section(key, height, gap=0):
+        nonlocal y
+        if key not in shown:
+            return Section(y, 0)
+        row = Section(y + gap, height)
+        y = row.bottom
+        return row
+
+    fingerprint = section('fingerprint', 45, 8)
+    turn_heading = section('speed', 23, 18)
+    speed = section('speed', SPEED_HEIGHT)
+    timing = section('timing', metrics_height, 0 if speed.height else 9)
+    trend = section('trend', TREND_HEIGHT-9, 9)
     extra = CONTEXT_EXTRA + context_rows * CONTEXT_ROW if context_open else 0
-    context = Section(trend.bottom + 11, CONTEXT_HEIGHT + extra if has_context else 0)
-    quota_title = Section(context.bottom + (8 if has_context else 0) + 10, 22)
-    quotas = Section(quota_title.bottom, QUOTA_ROW_HEIGHT * quota_count if quota_count else 22)
-    cost_title = Section(quotas.bottom, 19)
-    amounts = Section(cost_title.bottom, amount_height)
-    detail = Section(amounts.bottom + 2, breakdown_height)
-    basis = Section(detail.bottom, 14 if breakdown_height else 0)
-    note = Section(basis.bottom, note_height)
-    feedback = Section(note.bottom + (6 if has_feedback else 0), 28 if has_feedback else 0)
+    context = section('context', CONTEXT_HEIGHT + extra, 11)
+    quota_title = section('quota', 22, 18 if context.height else 21)
+    quotas = section('quota', QUOTA_ROW_HEIGHT * quota_count if quota_count else 22)
+    cost_title = section('cost', 19, 0 if quotas.height else 10)
+    amounts = section('cost', amount_height)
+    detail = section('cost', breakdown_height, 2)
+    basis = section('cost', 14 if breakdown_height else 0)
+    note = section('cost', note_height)
+    if not shown and not has_feedback:
+        y += 36  # 仅选择了尚无数据的模块时，保留提示和设置入口。
+    feedback = Section(y + (6 if has_feedback else 0), 28 if has_feedback else 0)
     return DetailLayout(toolbar, fingerprint, turn_heading, speed, timing, trend, context, quota_title,
                         quotas, cost_title, amounts, detail, basis, note, feedback, feedback.bottom+14)
 
