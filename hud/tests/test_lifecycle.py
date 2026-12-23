@@ -11,6 +11,26 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from lifecycle import LifecyclePolicy,Runner,install
 
 class PolicyTests(unittest.TestCase):
+    def test_installed_login_recovers_after_crash_but_honors_shutdown(self):
+        import desktop
+        with patch('desktop.create_mutex',return_value=1), patch('desktop.time.sleep') as sleep, \
+                patch('desktop.subprocess.call',side_effect=[1,1,0]) as run:
+            self.assertEqual(desktop.launch_resident(),0)
+            self.assertEqual(run.call_count,3)
+            self.assertEqual(run.call_args.args[0][-1],'--background')
+            self.assertEqual([c.args[0] for c in sleep.call_args_list],[1,2])
+        with patch('desktop.create_mutex',return_value=None), patch('desktop.subprocess.call') as run:
+            self.assertEqual(desktop.launch_resident(),0)
+            run.assert_not_called()
+        with patch('desktop.create_mutex',return_value=1), patch('desktop.time.sleep'), \
+                patch('desktop.subprocess.call',return_value=10) as run:
+            self.assertEqual(desktop.launch_resident(),0)
+            run.assert_called_once()
+        with patch('desktop.create_mutex',return_value=1), patch('desktop.time.sleep'), \
+                patch('desktop.subprocess.call',return_value=3) as run:
+            self.assertEqual(desktop.launch_resident(),3)
+            self.assertEqual(run.call_count,4)
+
     def test_crashed_widget_recovers_with_backoff(self):
         config=dict(plugin_root='.',pythonw='python',data='.')
         r=Runner(config);r.policy.session=True;r.started_at=0

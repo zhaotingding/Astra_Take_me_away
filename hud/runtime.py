@@ -118,6 +118,8 @@ class RuntimeEngine:
         self.last_body = None
         self.q = queue.Queue()
         self.capture = None
+        self.capture_heartbeat = 0
+        self.missing_slot_since = None
         self.capture_info = []
         self.misses = 0
         self.capture_diagnostic = {}
@@ -366,6 +368,7 @@ class RuntimeEngine:
                     text=True,
                     creationflags=subprocess.CREATE_NO_WINDOW,
                 )
+                self.capture_heartbeat = time.monotonic()
                 self.capture = process
                 for line in process.stdout:
                     if self.closed or self.capture_stop.is_set():
@@ -375,6 +378,7 @@ class RuntimeEngine:
                     except ValueError:
                         continue
                     if isinstance(value, dict) and isinstance(value.get('frames'), list):
+                        self.capture_heartbeat = time.monotonic()
                         self.q.put(('frames', value))
                         delay = 1
             except (OSError, UnicodeError):
@@ -407,6 +411,17 @@ class RuntimeEngine:
                 break
             delay = min(10, delay * 2)
 
+    def recover_stalled_capture(self):
+        # UIA 可能在宿主退出时卡在跨进程调用。只结束自己启动且不再输出的采集器。
+        process = self.capture
+        if (process is not None and not self.closed and time.monotonic() - self.capture_heartbeat >= 15
+                and process.poll() is None):
+            try:
+                process.terminate()
+            except OSError:
+                if process.poll() is None:
+                    self.notice = '采集器未响应，暂时无法重连'
+
     def on_capture_lost(self, message):
         # A dead collector cannot prove that the last observed chat is still
         # foreground. Keep telemetry intact but hide it until a fresh frame arrives.
@@ -418,6 +433,8 @@ class RuntimeEngine:
         self.app_active = False
         self.hover = False
         self.no_hosts_since = None
+        if getattr(self, 'resident', False):
+            self._detach_desktop()
         self.status = str(message)
         self.route_status = str(message)
         self._ui_hide()
@@ -426,6 +443,18 @@ class RuntimeEngine:
         return bool(host and getattr(self, 'native_handle', None) and self.view_mode in ('auto', 'floating')
                     and not self.panel_open
                     and self.desktop_colors.foreground_covers(host.get('hwnd'), self.native_handle))
+
+    def _detach_desktop(self):
+        # 最后一个宿主窗口退出。保留设置和额度任务，清除旧窗口锚点和对话归属。
+        self.host = self.composer_strip = None
+        self._last_composer_slot = self._last_composer_slot_meta = None
+        self.missing_slot_since = None
+        self.current_view = None
+        self.views.clear()
+        self.ipc = dict(connected=False, ids=[])
+        if self.follow:
+            self.confirmed_thread = self.reconnecting_thread = self.proposed = None
+            self.loading = True
 
     def accept_frames(self, data):
         self.capture_diagnostic = {
@@ -445,6 +474,8 @@ class RuntimeEngine:
         if data.get('targets') == 0 and not data.get('error') and not data.get('failures'):
             if getattr(self, 'no_hosts_since', None) is None:
                 self.no_hosts_since = time.monotonic()
+                if getattr(self, 'resident', False):
+                    self._detach_desktop()
             elif time.monotonic() - self.no_hosts_since >= 3 and not getattr(self, 'resident', False):
                 self.close()
                 return
@@ -489,10 +520,16 @@ class RuntimeEngine:
                 self._ui_hide()
             return
         frame = active[0]
+        host_changed = bool(self.host and (self.host.get('hwnd'), self.host.get('pid'))
+                            != (frame.get('hwnd'), frame.get('pid')))
+        if host_changed:
+            self.missing_slot_since = None
+            if self.host.get('pid') != frame.get('pid') and getattr(self, 'resident', False):
+                self._detach_desktop()
         if 'composer_controls' in frame:
             slot = free_composer_slot(frame['composer_controls'])
             now = time.monotonic()
-            host_key = (frame.get('hwnd'), frame.get('x'), frame.get('y'), frame.get('width'), frame.get('height'))
+            host_key = (frame.get('hwnd'), frame.get('pid'), frame.get('x'), frame.get('y'), frame.get('width'), frame.get('height'))
             if slot:
                 self._last_composer_slot = slot
                 self._last_composer_slot_meta = (host_key, now)
@@ -509,7 +546,6 @@ class RuntimeEngine:
                 if background:
                     self.composer_background = background
         frame = self._ui_frame(frame)
-        host_changed = bool(self.host and self.host.get('hwnd') != frame.get('hwnd'))
         if host_changed:
             self.drag_end()
             self.manual = False
@@ -524,8 +560,17 @@ class RuntimeEngine:
         self.refresh_composer_strip()
         self._route_frame(frame)
         if 'composer_slot' in frame and self.view_mode == 'auto':
-            if self.composer_strip:
-                if self.composer_clicked:
+            # 已展开的面板有自己的停靠位置；启动时暂缺输入栏，不能把整块面板隐藏。
+            resident = getattr(self, 'resident', False)
+            fallback = resident and self.composer_clicked
+            if self.composer_strip or fallback:
+                self.missing_slot_since = None
+            elif resident:
+                if self.missing_slot_since is None:
+                    self.missing_slot_since = time.monotonic()
+                fallback = time.monotonic() - self.missing_slot_since >= 5
+            if self.composer_strip or fallback:
+                if self.composer_clicked or fallback:
                     self.position(frame)
                 else:
                     self.manual = False
@@ -1088,6 +1133,8 @@ class RuntimeEngine:
     def tick_update(self, geometry_str=''):
         if self.closed:
             return
+        if getattr(self, 'resident', False):
+            self.recover_stalled_capture()
         if self.open_requests:
             self.open_requests.receive(self.open_requested_thread, getattr(self, 'show_centered_panel', None))
         if self.loading:

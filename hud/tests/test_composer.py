@@ -554,6 +554,67 @@ class ComposerWindowTests(unittest.TestCase):
                 w.meter.db.close()
 
     @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
+    def test_resident_reattaches_to_reopened_host_even_without_composer(self):
+        from PySide6.QtWidgets import QApplication
+        from hud_qt import QtHUDWindow
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            prefs = root/'data/ui-settings.json'
+            write_preferences(prefs, 'system', True, False, view_mode='auto', panel_open=True)
+            w = QtHUDWindow(home=root/'home', data=root/'data', start_services=False)
+            self.enterContext(patch.object(w.desktop_colors, 'foreground', return_value=77))
+            w.resident = True
+            try:
+                w.accept_frames(self.frame(440))
+                old = w.geometry()
+                w.confirmed_thread = 'old'
+                w.views['stale'] = 'old'
+                saved = prefs.read_bytes()
+                for now in (10, 16):
+                    with patch('runtime.time.monotonic',return_value=now):
+                        w.accept_frames(dict(frames=[],targets=0))
+                    self.assertFalse(w.isVisible())
+                    self.assertFalse(w.closed)
+                    self.assertIsNone(w.host)
+                    self.assertIsNone(w.confirmed_thread)
+                self.assertFalse(w.views)
+                new = self.frame(440)
+                new['foreground_pid'] = new['frames'][0]['pid'] = 888
+                new['frames'][0]['composer_controls'] = []
+                w.accept_frames(new)
+                self.assertTrue(w.isVisible())
+                self.assertEqual(w._display_state, 'expanded')
+                self.assertIsNone(w.composer_strip)
+                self.assertEqual(w.geometry(), old)
+                self.assertEqual(prefs.read_bytes(),saved)
+                w._trigger_action('collapse')
+                w.accept_frames(dict(frames=[],targets=0))
+                saved = prefs.read_bytes()
+                with patch('runtime.time.monotonic',return_value=22):
+                    w.accept_frames(new)
+                self.assertFalse(w.visible)
+                with patch('runtime.time.monotonic',return_value=28):
+                    w.accept_frames(new)
+                self.assertTrue(w.visible)
+                self.assertEqual(w._display_state, 'pill')
+                self.assertFalse(w.composer_strip)
+                new['frames'][0]['composer_controls'] = self.frame(440)['frames'][0]['composer_controls']
+                w.accept_frames(new)
+                self.assertIsNotNone(w.composer_strip)
+                self.assertEqual(w.geometry().width(),w.composer_strip.size[0])
+                self.assertEqual(prefs.read_bytes(),saved)
+                # Electron 快速重启，两个采集帧间没有出现空窗口且句柄被复用。
+                w.views['stale'] = 'old'
+                new['foreground_pid'] = new['frames'][0]['pid'] = 999
+                new['frames'][0]['composer_controls'] = []
+                w.accept_frames(new)
+                self.assertFalse(w.views)
+                self.assertIsNone(w.composer_strip)
+            finally:
+                self.close_qt_window(app,w)
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
     def test_transient_uia_miss_and_uncovered_background_codex_keep_strip_visible(self):
         from PySide6.QtWidgets import QApplication
         from hud_qt import QtHUDWindow

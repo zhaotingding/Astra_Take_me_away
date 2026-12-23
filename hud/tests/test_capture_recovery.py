@@ -65,6 +65,20 @@ class CaptureRecoveryTests(unittest.TestCase):
         child.terminate.assert_called_once();child.wait.assert_called_once_with(timeout=1)
         pipe.close.assert_called_once()
 
+    def test_stuck_capture_is_recycled_but_live_or_exited_capture_is_untouched(self):
+        w = self.widget()
+        proc = w.capture = Mock()
+        proc.poll.return_value = None
+        w.capture_heartbeat = 10
+        with patch('runtime.time.monotonic',return_value=24):
+            w.recover_stalled_capture()
+        proc.terminate.assert_not_called()
+        with patch('runtime.time.monotonic',return_value=26):
+            w.recover_stalled_capture()
+            proc.poll.return_value = 0
+            w.recover_stalled_capture()
+        proc.terminate.assert_called_once()
+
     def test_stop_during_backoff_does_not_launch_again(self):
         w=self.widget();w.capture_stop.wait.return_value=True
         with patch('widget.subprocess.Popen',side_effect=OSError()) as launch:w.capture_loop()

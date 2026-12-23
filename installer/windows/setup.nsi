@@ -141,8 +141,15 @@ Section
   WriteRegStr HKCU "${REG}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${REG}" "NoModify" 1
   WriteRegDWORD HKCU "${REG}" "NoRepair" 1
-  !ifndef TEST
-    WriteRegStr HKCU "${RUN}" "${ID}" '"$INSTDIR\app\AstraHUD.exe" --background'
+  ; 单一登录入口，避免 MSIX 宿主下的 Run 注册表重定向。测试包只在隔离目录验证。
+  !ifdef TEST
+    CreateShortcut "$INSTDIR\Startup.lnk" "$INSTDIR\app\AstraHUD.exe" "--startup"
+  !else
+    CreateDirectory "$SMSTARTUP"
+    CreateShortcut "$SMSTARTUP\${ID}.lnk" "$INSTDIR\app\AstraHUD.exe" "--startup"
+    IfErrors failed
+    DeleteRegValue HKCU "${RUN}" "${ID}"
+    ClearErrors
   !endif
   CreateShortcut "$SMPROGRAMS\${ID}.lnk" "$INSTDIR\app\AstraHUD.exe"
   CreateShortcut "$DESKTOP\${ID}.lnk" "$INSTDIR\app\AstraHUD.exe"
@@ -154,7 +161,7 @@ Section
     WriteRegStr HKCU "${REG}" "PendingProbe" "update"
   ${EndIf}
   ${If} $Updating == 1
-    Exec '"$INSTDIR\app\AstraHUD.exe" --background'
+    Exec '"$INSTDIR\app\AstraHUD.exe" --startup'
     IfErrors failed
   ${EndIf}
   SetErrorLevel 0
@@ -203,6 +210,11 @@ Section "Uninstall"
   ${If} $Replacing != 1
     DeleteRegKey HKCU "${REG}"
     DeleteRegValue HKCU "${RUN}" "${ID}"
+    !ifdef TEST
+      Delete "$INSTDIR\Startup.lnk"
+    !else
+      Delete "$SMSTARTUP\${ID}.lnk"
+    !endif
     Delete "$SMPROGRAMS\${ID}.lnk"
     Delete "$DESKTOP\${ID}.lnk"
     Delete "$INSTDIR\astra.ini"

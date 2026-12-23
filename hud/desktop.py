@@ -8,22 +8,20 @@ import sys
 import time
 import traceback
 
-from PySide6.QtCore import QSettings, QTimer
-from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QMessageBox
-
 import release
 from local_io import write_json_atomic
+from native_window import create_mutex
 from lifecycle import runtime_dir, stop_watcher
-from meter import default_home
 from widget_control import WidgetRequests, SHOW_PANEL
 
 ROOT = Path(os.environ['LOCALAPPDATA']) / release.APP_ID
 OPEN = release.APP_ID + '-settings'
 STOP = release.APP_ID + '-shutdown'
+LAUNCHER = release.APP_ID + '-launcher'
 
 
 def profile():
+    from meter import default_home
     if release.TEST:
         return (ROOT/'home').resolve(), (ROOT/'data').resolve()
     legacy = runtime_dir()
@@ -63,8 +61,34 @@ def legacy_handoff(data, restore=False):
             raise
 
 
+def launch_resident():
+    # 登录启动器不加载 Qt，也不持有浮窗互斥量。正常退出、安装替换均不重拉。
+    if not create_mutex(LAUNCHER):
+        return 0
+    command = [sys.executable]
+    if not getattr(sys, 'frozen', False):
+        command.append(str(Path(__file__).resolve()))
+    failures = 0
+    while True:
+        start = time.monotonic()
+        code = subprocess.call([*command, '--background'], creationflags=subprocess.CREATE_NO_WINDOW)
+        if code in (0, 10):
+            return 0
+        if time.monotonic() - start >= 60:
+            failures = 0
+        if failures >= 3:
+            return code
+        time.sleep(2**failures)
+        failures += 1
+
+
 def main():
     ROOT.mkdir(parents=True, exist_ok=True)
+    if '--startup' in sys.argv:
+        return launch_resident()
+    from PySide6.QtCore import QSettings, QTimer
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import QApplication
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(release.APP_ID)
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
@@ -72,14 +96,17 @@ def main():
     home, data = profile()
     ipc = WidgetRequests(home)
     if '--shutdown' in sys.argv:
-        if ipc.running():
-            ipc.send(STOP, lambda: None)
-            for _ in range(100):
-                if not ipc.running():
-                    return 0
-                time.sleep(.05)
-            return 2
-        return 0
+        # 等待启动器与界面都释放 EXE。退避期间可能刚好没有窗口实例。
+        sent = False
+        for _ in range(160):
+            if ipc.running():
+                if not sent:
+                    ipc.send(STOP, lambda: None)
+                    sent = True
+            elif create_mutex(LAUNCHER):
+                return 0
+            time.sleep(.05)
+        return 2
     if '--restore' in sys.argv:
         legacy_handoff(data, restore=True)
         return 0
@@ -133,6 +160,6 @@ if __name__ == '__main__':
         sys.exit(main())
     except Exception as exc:
         (ROOT/'startup-error.log').write_text(traceback.format_exc(), encoding='utf-8')
-        if not {'--shutdown', '--restore'} & set(sys.argv):
+        if not {'--shutdown', '--restore', '--startup', '--background'} & set(sys.argv):
             ctypes.windll.user32.MessageBoxW(None, str(exc), 'Astra Take Me Away', 16)
         sys.exit(1)
