@@ -1,5 +1,6 @@
 """Local files shared by the HUD, the offline CLI, and the logon watcher."""
 
+import ctypes
 from functools import lru_cache
 import json
 import re
@@ -60,14 +61,56 @@ def cli_version(path):
     return _version(path, path.stat().st_mtime_ns) if path.is_file() else ''
 
 
+def _store_package_roots(family):
+    """Resolve installed MSIX package roots for a Windows Store package family."""
+    if os.name != 'nt':
+        return []
+    try:
+        kernel32 = ctypes.WinDLL('kernel32')
+        find = kernel32.FindPackagesByPackageFamily
+        find.argtypes = [
+            ctypes.c_wchar_p, ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_wchar_p),
+            ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_wchar),
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        find.restype = ctypes.c_int32
+        get_path = kernel32.GetPackagePathByFullName
+        get_path.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_wchar)]
+        get_path.restype = ctypes.c_int32
+    except (AttributeError, OSError):
+        return []
+    count = ctypes.c_uint32(0)
+    buf_len = ctypes.c_uint32(0)
+    # PACKAGE_FILTER_HEAD (0x10) returns main installed packages for the current user.
+    if find(family, 0x10, ctypes.byref(count), None, ctypes.byref(buf_len), None, None) != 122 or not count.value or not buf_len.value:
+        return []
+    names = (ctypes.c_wchar_p * count.value)()
+    buf = ctypes.create_unicode_buffer(buf_len.value)
+    if find(family, 0x10, ctypes.byref(count), names, ctypes.byref(buf_len), buf, None) != 0:
+        return []
+    roots = []
+    for i in range(count.value):
+        full = names[i]
+        if not full:
+            continue
+        plen = ctypes.c_uint32(0)
+        if get_path(full, ctypes.byref(plen), None) != 122 or not plen.value:
+            continue
+        pbuf = ctypes.create_unicode_buffer(plen.value)
+        if get_path(full, ctypes.byref(plen), pbuf) == 0 and pbuf.value:
+            roots.append(Path(pbuf.value))
+    return roots
+
+
 def desktop_codex(*, for_probe=False):
     """Only native executables in desktop installation directories, never PATH."""
     local = os.environ.get('LOCALAPPDATA')
     if not local:
         raise FileNotFoundError('缺少本机应用目录')
     base = Path(local)
-    roots = [base]
-    roots.extend((base / 'Packages').glob('OpenAI.Codex_*/LocalCache/Local'))
+    packages = [p for p in (base / 'Packages').glob('OpenAI.Codex_*') if p.is_dir()]
+    roots = [base, *(p / 'LocalCache' / 'Local' for p in packages)]
     candidates = []
     for root in roots:
         folder = (root / 'OpenAI' / 'Codex' / 'bin').resolve()
@@ -75,11 +118,21 @@ def desktop_codex(*, for_probe=False):
             resolved = path.resolve()
             if resolved.is_relative_to(folder) and resolved.is_file():
                 candidates.append(resolved)
+    for pkg in packages:
+        for install_root in _store_package_roots(pkg.name):
+            try:
+                resolved_root = install_root.resolve()
+                exe = (resolved_root / 'app' / 'resources' / 'codex.exe').resolve()
+            except OSError:
+                continue
+            if exe.is_relative_to(resolved_root) and exe.is_file():
+                candidates.append(exe)
+    candidates = list(dict.fromkeys(candidates))
     if not candidates:
         raise FileNotFoundError('找不到桌面版 Codex CLI')
     # 桌面缓存可能同时保留多个版本，旧文件复制时间更晚不等于 CLI 更新。
     def rank(path):
         version = cli_version(path) if for_probe else ''
         numbers = tuple(int(n) for n in re.findall(r'[0-9]+', version.split('-')[0]))
-        return numbers, path.stat().st_mtime_ns
+        return numbers, '-' not in version, path.stat().st_mtime_ns
     return max(candidates, key=rank)

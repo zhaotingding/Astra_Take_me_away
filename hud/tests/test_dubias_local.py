@@ -34,7 +34,7 @@ class DetectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'LOCALAPPDATA':folder}):
             root = Path(folder)/'OpenAI/Codex/bin'
             versions = {}
-            for n,version in enumerate(('0.179.0', '0.165.0')):
+            for n,version in enumerate(('0.179.0', '0.179.0-alpha.1', '0.165.0')):
                 p = root/str(n)/'codex.exe'
                 p.parent.mkdir(parents=True)
                 p.touch()
@@ -42,6 +42,29 @@ class DetectionTests(unittest.TestCase):
                 versions[p.resolve()] = version
             with patch('local_io.cli_version', side_effect=versions.get):
                 self.assertEqual(versions[native_codex(for_probe=True)], '0.179.0')
+
+    def test_store_msix_install_location_is_discovered_and_ranked_over_stale_cache(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'LOCALAPPDATA': folder}):
+            root = Path(folder)
+            stale = root / 'OpenAI/Codex/bin/old/codex.exe'
+            stale.parent.mkdir(parents=True)
+            stale.touch()
+            (root / 'Packages/OpenAI.Codex_sample/LocalCache/Local/OpenAI/Codex/bin').mkdir(parents=True)
+            (root / 'Packages/OpenAI.Codex_sample/LocalCache/Local/OpenAI/Codex/bin/rg.exe').touch()
+            msix = root / 'WindowsApps/OpenAI.Codex_26.1215.9514.0'
+            bundled = msix / 'app/resources/codex.exe'
+            bundled.parent.mkdir(parents=True)
+            bundled.touch()
+            os.utime(bundled, (100, 100))
+            os.utime(stale, (900, 900))
+            versions = {stale.resolve(): '0.165.0-alpha.1.2', bundled.resolve(): '0.179.0'}
+            with patch('local_io._store_package_roots', return_value=[msix]) as resolve_pkg, \
+                    patch('local_io.cli_version', side_effect=versions.get):
+                self.assertEqual(native_codex(for_probe=True), bundled.resolve())
+                resolve_pkg.assert_called_once_with('OpenAI.Codex_sample')
+            stale.unlink()
+            with patch('local_io._store_package_roots', return_value=[msix]):
+                self.assertEqual(native_codex(), bundled.resolve())
 
     def test_native_custom_provider_omits_url_without_changing_provider_or_login(self):
         with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
