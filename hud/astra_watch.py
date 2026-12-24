@@ -116,7 +116,7 @@ def _join(values):
 
 
 def unavailable(title='等待本轮记录'):
-    return dict(state='waiting', tone='muted', title=title, caption='核对模型与档位，或打开 Dubias 抽测',
+    return dict(state='waiting', tone='muted', title=title, caption='核对模型与档位，或打开数字指纹',
                 message='暂时没有可归属到本轮的记录。', count=0, models='', settings='', effort='',
                 routes=[], fingerprints=[], requests=[], start=None, turn=None, setting_effort='')
 

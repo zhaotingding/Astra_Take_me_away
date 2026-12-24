@@ -56,12 +56,51 @@ class PanelTests(unittest.TestCase):
             with self.subTest(probe=probe):
                 w.show_model_watch(probe=probe)
                 panel = w._watch_dialog
-                self.assertEqual(panel.stack.currentIndex(), 1 if probe else 0)
-                QTest.mouseClick(panel.bank_tab, Qt.LeftButton)
+                self.assertIs(panel.stack.currentWidget(), panel.digital if probe else panel.config_scroll)
+                if not probe:
+                    QTest.mouseClick(panel.probe_tab, Qt.LeftButton)
+                QTest.mouseClick(panel.bank_choice, Qt.LeftButton)
                 self.assertTrue(panel.bank_open.isVisible())
                 self.assertFalse(panel.bank_run.isEnabled())
                 self.assertIsNone(panel.task)
                 panel.reject()
+
+    def test_two_tabs_switch_library_and_jump_below_automatic_history(self):
+        from auto_probe import Probe, Turn
+        w = self.win
+        w.auto_probe.history.append(Probe(Turn('local','t',1,False,'high'), 'ModelBank 原题',
+                                          status='已停止', finished_at=3, manual=True))
+        self.click_region('model-probe')
+        p = w._watch_dialog
+        with patch('astra_panel.Detection') as dubias, patch('astra_panel.ModelBankRun') as bank:
+            self.assertEqual(p.stack.count(), 2)
+            self.assertEqual([p.probe_tab.text(),p.config_tab.text()], ['数字指纹','指纹配置'])
+            self.assertTrue(p.dubias_choice.isChecked() and p.dubias_open.isVisible())
+            self.assertTrue(p.run_btn.isVisible() and not p.bank_run.isVisible())
+            QTest.mouseClick(p.bank_choice, Qt.LeftButton)
+            self.assertTrue(p.bank_choice.isChecked() and p.bank_open.isVisible())
+            self.assertTrue(p.bank_run.isVisible() and not p.run_btn.isVisible())
+            QTest.mouseClick(p.config_tab, Qt.LeftButton)
+            QTest.qWait(40)
+            self.assertFalse(p.bank_choice.isVisible())
+            self.assertIs(p.live_section.parentWidget(), p.grade_hint.parentWidget())
+            self.assertGreater(p.live_section.y(),p.grade_hint.geometry().bottom())
+            self.assertGreater(p.grade_hint.y(),p.auto_table.geometry().bottom())
+            QTest.mouseClick(p.jump_live, Qt.LeftButton)
+            self.assertGreater(p.config_scroll.verticalScrollBar().value(), 0)
+            self.assertTrue(p.config_scroll.viewport().rect().contains(
+                p.title.mapTo(p.config_scroll.viewport(),p.title.rect().center())))
+            QTest.mouseClick(p.probe_tab, Qt.LeftButton)
+            self.assertTrue(p.bank_choice.isChecked())
+            QTest.mouseClick(p.dubias_choice, Qt.LeftButton)
+            self.assertTrue(p.run_btn.isVisible())
+            QTest.mouseClick(p.config_tab, Qt.LeftButton)
+            table = p.auto_table
+            QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=table.visualItemRect(table.topLevelItem(0)).center())
+            self.assertTrue(p.bank_choice.isChecked() and p.bank_open.isVisible())
+            self.assertIs(p.bank_source, w.auto_probe.history[0])
+            dubias.assert_not_called()
+            bank.assert_not_called()
 
     def test_integrated_button_and_reconnect(self):
         t = SessionTelemetry(Path('unused'), 'local')
@@ -91,7 +130,7 @@ class PanelTests(unittest.TestCase):
         QTest.mouseClick(panel.close_btn, Qt.LeftButton)
         with patch('astra_panel.Detection') as run:
             self.click_region('model-probe')
-            self.assertEqual(panel.stack.currentIndex(), 1)
+            self.assertIs(panel.stack.currentWidget(), panel.digital)
             QTest.mouseClick(panel.score_btn, Qt.LeftButton)
             self.assertEqual(panel.result_title.text(), '未开始')
             run.assert_not_called()
@@ -145,7 +184,7 @@ class PanelTests(unittest.TestCase):
             run.assert_called_once_with(effort='high', home=self.win.meter.home, provider='')
             self.assertIn('并发采集 3 组', panel.result_msg.text())
             panel.cancel()
-        QTest.mouseClick(panel.live_tab, Qt.LeftButton)
+        QTest.mouseClick(panel.config_tab, Qt.LeftButton)
         self.assertIn('High', panel.identity.text())
         self.assertNotIn('Max', panel.message.text())
 
@@ -221,10 +260,13 @@ class PanelTests(unittest.TestCase):
         (auto.home/'auth.json').touch()
         (auto.home/'AGENTS.md').write_text('fixture')
         auto.reset_login()
+        tail = SessionTelemetry(Path('unused'), 'local')
+        tail.consume(dict(type='event_msg', payload=dict(type='task_started', turn_id='t')))
+        tail.consume(dict(type='turn_context', payload=dict(model=TARGET, effort='high', turn_id='t')))
+        win.accept_tail(tail)
         self.click_region('model-probe')
         panel = win._watch_dialog
-        with patch('astra_panel.visible_watch', return_value=dict(probe_effort='high', turn='t')), \
-                patch('dubias_local.native_codex', return_value='codex.exe'), patch('dubias_local.KillJob'), \
+        with patch('dubias_local.native_codex', return_value='codex.exe'), patch('dubias_local.KillJob'), \
                 patch.object(Path, 'symlink_to', side_effect=PermissionError()), \
                 patch('dubias_local.subprocess.Popen') as spawn:
             panel.refresh()
@@ -234,7 +276,7 @@ class PanelTests(unittest.TestCase):
             self.assertFalse(panel.findChildren(QCheckBox))
             panel.cancel()
             self.assertIn('AGENTS.md', auto.history[0].detail)
-            QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
+            QTest.mouseClick(panel.config_tab, Qt.LeftButton)
             self.assertFalse(panel.findChildren(QCheckBox))
             self.assertEqual(spawn.call_count, 1)
 
@@ -247,11 +289,11 @@ class PanelTests(unittest.TestCase):
                 patch('astra_panel.QApplication.clipboard') as clipboard, patch('astra_panel.Detection') as start:
             QTest.qWait(40)
             self.assertTrue(p.dubias_open.isVisible())
-            self.assertLess(p.dubias_open.mapTo(p.scroll.viewport(), p.dubias_open.rect().topRight()).x(),
-                            p.scroll.viewport().width())
+            self.assertLess(p.dubias_open.mapTo(p.digital, p.dubias_open.rect().topRight()).x(),
+                            p.digital.width())
             QTest.mouseClick(p.dubias_open, Qt.LeftButton)
             self.assertEqual(visit.call_args.args[0].toString(), DUBIAS_URL)
-            QTest.mouseClick(p.bank_tab, Qt.LeftButton)
+            QTest.mouseClick(p.bank_choice, Qt.LeftButton)
             self.assertFalse(p.bank_questions.isVisible())
             self.assertFalse(p.bank_confirm.isVisible())
             self.assertTrue(p.bank_paste.isVisible())
@@ -291,7 +333,7 @@ class PanelTests(unittest.TestCase):
         with patch('astra_panel.visible_watch',return_value=dict(turn='t',probe_effort='high')), \
                 patch('astra_panel.ModelBankRun') as launch, patch('astra_panel.Detection') as manual, \
                 patch('astra_panel.QDesktopServices.openUrl') as visit, patch('astra_panel.QApplication.clipboard') as cb:
-            QTest.mouseClick(p.bank_tab,Qt.LeftButton)
+            QTest.mouseClick(p.bank_choice,Qt.LeftButton)
             self.assertTrue(p.bank_run.isEnabled() and p.bank_run.isVisible())
             launch.assert_not_called()
             task = launch.return_value
@@ -343,7 +385,7 @@ class PanelTests(unittest.TestCase):
         with patch('astra_panel.visible_watch',return_value=dict(turn='t',probe_effort='high')), \
                 patch('astra_panel.Detection') as start,patch('astra_panel.QDesktopServices.openUrl',return_value=True) as open_url, \
                 patch('astra_panel.QApplication.clipboard') as clipboard:
-            QTest.mouseClick(panel.bank_tab,Qt.LeftButton)
+            QTest.mouseClick(panel.bank_choice,Qt.LeftButton)
             QTest.mouseClick(panel.bank_open,Qt.LeftButton)
             self.assertEqual(open_url.call_args.args[0].toString(),MODEL_BANK_URL)
             clipboard.return_value.text.return_value = text
@@ -432,7 +474,7 @@ class PanelTests(unittest.TestCase):
         win.auto_probe = AutoProbe(win.meter.home, win.meter.data)
         self.click_region('model-watch')
         panel = win._watch_dialog
-        QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
+        QTest.mouseClick(panel.config_tab, Qt.LeftButton)
         self.assertEqual([b.isChecked() for b in panel.toggles], [True, True, True])
         self.assertEqual(panel.rate.value(), 20)
         self.assertIn('并发请求 3 次', panel.request_hint.text())
@@ -451,7 +493,7 @@ class PanelTests(unittest.TestCase):
             win.auto_probe.reset_login()
             self.click_region('model-watch')
             panel = win._watch_dialog
-            QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
+            QTest.mouseClick(panel.config_tab, Qt.LeftButton)
             self.assertEqual([b.isChecked() for b in panel.toggles], [True, True, True])
             self.assertEqual(panel.rate.value(), 20)
             self.assertIn('并发请求 3 次', panel.request_hint.text())
@@ -470,8 +512,8 @@ class PanelTests(unittest.TestCase):
         self.click_region('model-watch')
         panel = win._watch_dialog
         with patch('auto_probe.Detection') as auto, patch('astra_panel.Detection') as manual:
-            QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
-            self.assertEqual(panel.stack.currentIndex(), 2)
+            QTest.mouseClick(panel.config_tab, Qt.LeftButton)
+            self.assertIs(panel.stack.currentWidget(), panel.config_scroll)
             self.assertEqual(win.auto_probe.mode, '关闭')
             daily, new, random = panel.toggles
             QTest.mouseClick(daily, Qt.LeftButton)
@@ -505,7 +547,7 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(panel.probe_records.topLevelItem(0).text(4), 'test-model')
         QTest.mouseClick(panel.clear_btn, Qt.LeftButton)
         self.assertEqual(panel.probe_records.topLevelItemCount(), 1)
-        QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
+        QTest.mouseClick(panel.config_tab, Qt.LeftButton)
         self.assertEqual(panel.auto_table.topLevelItem(0).text(2), '随机 37%')
         self.win.auto_probe.history.clear()
         QTest.mouseClick(panel.probe_tab, Qt.LeftButton)
@@ -540,10 +582,10 @@ class PanelTests(unittest.TestCase):
         next_probe = record(2)
         panel.refresh()
         self.assertEqual(panel.inputs[0].toPlainText(), next_probe.samples[0]['text'])
-        QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
+        QTest.mouseClick(panel.config_tab, Qt.LeftButton)
         table = panel.auto_table
         QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=table.visualItemRect(table.topLevelItem(1)).center())
-        self.assertEqual(panel.stack.currentIndex(), 1)
+        self.assertIs(panel.stack.currentWidget(), panel.digital)
         self.assertIs(panel.sample_source, first)
         with patch('astra_panel.Detection') as run:
             task = run.return_value
@@ -646,7 +688,7 @@ class PanelTests(unittest.TestCase):
             if not before:
                 self.click_region('model-watch')
                 panel = win._watch_dialog
-                QTest.mouseClick(panel.auto_tab, Qt.LeftButton)
+                QTest.mouseClick(panel.config_tab, Qt.LeftButton)
                 QTest.mouseClick(panel.all_off, Qt.LeftButton)
             self.assertFalse(settings.contains('PendingProbe'))
             win.auto_probe.configure(True, True)
@@ -858,7 +900,7 @@ class PanelTests(unittest.TestCase):
         self.assertEqual((state['signal'], state['last_at'], state['used']), ('idle', None, None))
         self.click_region('model-probe')
         panel = win._watch_dialog
-        for tab, table in ((panel.auto_tab, panel.auto_table), (panel.probe_tab, panel.probe_records)):
+        for tab, table in ((panel.config_tab, panel.auto_table), (panel.probe_tab, panel.probe_records)):
             QTest.mouseClick(tab, Qt.LeftButton)
             row = table.topLevelItem(0)
             self.assertEqual(row.text(5), '旧版 1 组')
@@ -934,7 +976,7 @@ class PanelTests(unittest.TestCase):
                 win.grab()
             stamp = probe_time(expected.finished_at)
             self.assertIn('最近抽检 ' + stamp, drawn)
-            for tab, table in ((panel.auto_tab, panel.auto_table), (panel.probe_tab, panel.probe_records)):
+            for tab, table in ((panel.config_tab, panel.auto_table), (panel.probe_tab, panel.probe_records)):
                 QTest.mouseClick(tab, Qt.LeftButton)
                 self.assertEqual(table.topLevelItemCount(), 5)
                 self.assertEqual(table.topLevelItem(0).text(0), stamp)

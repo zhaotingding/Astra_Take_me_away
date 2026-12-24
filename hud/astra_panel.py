@@ -1,4 +1,4 @@
-"""Qt 面板。逐轮记录与独立的 Dubias 数字实验分开展示。"""
+"""Qt 模型指纹面板：手动选择指纹库，集中配置自动抽检和逐轮核对。"""
 import json
 from pathlib import Path
 import re
@@ -88,33 +88,52 @@ class ModelPanel(QDialog):
         self.identity = label('跟随本轮设置', 'sub')
         self.close_btn.setToolTip('收起面板，点击浮窗或桌面快捷方式可重新打开')
         body.addLayout(horizontal(label('模型指纹', 'title'), self.identity, None, self.close_btn))
-        self.live_tab = button('逐轮核对', lambda: self.select(0), 'tab')
-        self.probe_tab = button('Dubias 数字指纹', lambda: self.select(1), 'tab')
-        self.bank_tab = button('ModelBank', lambda: self.select(3), 'tab')
-        self.auto_tab = button('自动抽检', lambda: self.select(2), 'tab')
-        for tab in (self.live_tab, self.probe_tab, self.bank_tab, self.auto_tab):
+        self.probe_tab = button('数字指纹', lambda: self.select(), 'tab')
+        self.config_tab = button('指纹配置', lambda: self.select(config=True), 'tab')
+        for tab in (self.probe_tab, self.config_tab):
             tab.setCheckable(True)
-        body.addLayout(horizontal(self.live_tab, self.probe_tab, self.bank_tab, self.auto_tab))
+        body.addLayout(horizontal(self.probe_tab, self.config_tab))
+
         self.stack = QStackedWidget()
-        self.stack.addWidget(self.live_page())
-        self.stack.addWidget(self.probe_page())
-        self.stack.addWidget(self.auto_page())
-        self.stack.addWidget(self.bank_page())
+        self.digital, line = page()
+        line.setSpacing(6)
+        self.dubias_choice = button('Dubias', lambda: self.choose_library(False), 'library')
+        self.bank_choice = button('ModelBank', lambda: self.choose_library(True), 'library')
+        for choice in (self.dubias_choice, self.bank_choice):
+            choice.setCheckable(True)
+            choice.setFixedWidth(105)
+        self.dubias_choice.setChecked(True)
+        self.libraries = QStackedWidget()
+        self.dubias_scroll = self.scroll_page(self.probe_page())
+        self.bank_scroll = self.scroll_page(self.bank_page())
+        self.libraries.addWidget(self.dubias_scroll)
+        self.libraries.addWidget(self.bank_scroll)
         self.bank_history.hide()
         self.bank_controls(None)
-        scroll = self.scroll = QScrollArea()
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setWidget(self.stack)
-        body.addWidget(scroll, 1)
+        line.addLayout(horizontal(label('手动抽测', 'section'), self.dubias_choice,
+                                  self.bank_choice, None, self.dubias_open, self.bank_open))
+        line.addWidget(self.libraries, 1)
+        self.stack.addWidget(self.digital)
+        self.config_scroll = self.scroll_page(self.config_page())
+        self.stack.addWidget(self.config_scroll)
+        body.addWidget(self.stack, 1)
         self.poll = QTimer(self)
         self.poll.setInterval(450)
         self.poll.timeout.connect(self.refresh)
         self.probe_timer = QTimer(self)
         self.probe_timer.setInterval(300)
         self.probe_timer.timeout.connect(self.poll_probe)
-        self.select(0)
+        self.select()
+
+    @staticmethod
+    def scroll_page(content):
+        # 分开计算滚动高度，避免较长的配置页给数字指纹页留出空白。
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(content)
+        return scroll
 
     def live_page(self):
         box, line = page()
@@ -123,7 +142,7 @@ class ModelPanel(QDialog):
         self.turn.setFixedWidth(210)
         self.turn.setAccessibleName('选择核对轮次')
         self.turn.currentIndexChanged.connect(self.changed_turn)
-        line.addLayout(horizontal(self.title, None, self.turn))
+        line.addLayout(horizontal(label('逐轮核对', 'section'), self.title, None, self.turn))
         card = QFrame()
         card.setObjectName('card')
         fields = QGridLayout(card)
@@ -175,19 +194,29 @@ class ModelPanel(QDialog):
     def reset_copy(self):
         self.copy_btn.setText('复制取样题')
 
-    def select(self, index):
-        self.stack.setCurrentIndex(index)
-        self.scroll.verticalScrollBar().setValue(0)
-        self.live_tab.setChecked(index == 0)
-        self.probe_tab.setChecked(index == 1)
-        self.auto_tab.setChecked(index == 2)
-        self.bank_tab.setChecked(index == 3)
-        self.keep_visible = self.centered or index == 3
-        if index:
-            self.refresh_effort()
-        else:
+    def select(self, *, config=False):
+        self.stack.setCurrentWidget(self.config_scroll if config else self.digital)
+        self.probe_tab.setChecked(not config)
+        self.config_tab.setChecked(config)
+        self.keep_visible = self.centered or (not config and self.bank_choice.isChecked())
+        if config:
             self.rendered = None
+            self.config_scroll.verticalScrollBar().setValue(0)
+        else:
+            bank = self.bank_choice.isChecked()
+            self.dubias_open.setVisible(not bank)
+            self.bank_open.setVisible(bank)
+            self.libraries.currentWidget().verticalScrollBar().setValue(0)
         self.refresh()
+
+    def choose_library(self, bank):
+        self.dubias_choice.setChecked(not bank)
+        self.bank_choice.setChecked(bank)
+        self.libraries.setCurrentWidget(self.bank_scroll if bank else self.dubias_scroll)
+        self.select()
+
+    def jump_to_live(self):
+        self.config_scroll.verticalScrollBar().setValue(self.live_section.y())
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and event.position().y() < 52 and self.windowHandle():
@@ -202,7 +231,7 @@ class ModelPanel(QDialog):
         self.centered = centered
         if centered:
             self.turn.setCurrentIndex(0)
-        self.select(1 if probe else 0)
+        self.select(config=not (probe or centered))
         g = self.host.frameGeometry()
         host = self.host.host
         if centered and host:
@@ -238,7 +267,7 @@ class ModelPanel(QDialog):
             return
         self.apply_theme()
         self.refresh_auto()
-        if self.stack.currentIndex() != 0:
+        if self.stack.currentWidget() is self.digital:
             self.refresh_effort()
             return
         host = self.host
@@ -410,15 +439,19 @@ class ModelPanel(QDialog):
         stamp = item.data(0, Qt.UserRole)
         probe = next((p for p in self.host.auto_probe.history if stamp and p.finished_at == stamp), None)
         if probe:
-            self.show_samples(probe, follow=False)
-            self.show_saved_summary(probe)
-            self.select(1)
+            bank = probe.reason == 'ModelBank 原题'
+            self.choose_library(bank)
+            if bank:
+                self.refresh_bank_history(select=probe)
+            else:
+                self.show_samples(probe, follow=False)
+                self.show_saved_summary(probe)
 
     def busy(self, running):
         for item in (self.clear_btn, self.score_btn, self.latest_btn, self.raw_btn, *self.inputs):
             item.setEnabled(not running)
         self.refresh_effort()
-        for item in (self.bank_paste, self.bank_file):
+        for item in (self.bank_paste, self.bank_file, self.dubias_choice, self.bank_choice):
             item.setEnabled(not running)
         self.stop_btn.setVisible(running)
         if running:
@@ -442,11 +475,9 @@ class ModelPanel(QDialog):
         else:
             caption = f'并发抽测 3 组 · {effort_text(effort)} · 使用额度'
         self.bank_run.setText(caption)
-        if self.stack.currentIndex() == 3:
-            self.refresh_bank_history()
-        if self.stack.currentIndex() == 2:
-            self.identity.setText('按触发轮次的推理档位抽检')
-        else:
+        if self.stack.currentWidget() is self.digital:
+            if self.bank_choice.isChecked():
+                self.refresh_bank_history()
             provider = self.pending_probe.source.provider if self.pending_probe else watch.get('provider')
             self.identity.setText(f"独立抽测  ·  {TARGET_SHORT_LABEL} / {effort_text(effort)} · {provider or '默认'}")
         latest = self.host._latest_probe()
@@ -657,11 +688,13 @@ class ModelPanel(QDialog):
         self.hide()
         self.deleteLater()
 
-    def auto_page(self):
+    def config_page(self):
         box, line = page()
-        self.auto_mode = label('', 'section')
+        line.setSpacing(8)
+        self.auto_mode = label('', 'note')
+        self.jump_live = button('逐轮核对 ↓', self.jump_to_live, 'copySlot')
         self.all_off = button('全部关闭', lambda: self.set_auto(False, False, False))
-        line.addLayout(horizontal(self.auto_mode, None, self.all_off))
+        line.addLayout(horizontal(label('自动抽检', 'section'), self.auto_mode, None, self.jump_live, self.all_off))
         self.request_hint = label('', 'note', True)
         line.addWidget(self.request_hint)
         card = QFrame()
@@ -711,8 +744,16 @@ class ModelPanel(QDialog):
         self.auto_status = label('', 'sub', True)
         line.addLayout(horizontal(label('全部抽检记录', 'section'), self.auto_status, None, self.stop_auto))
         self.auto_table = self.record_table()
-        line.addWidget(self.auto_table, 1)
-        line.addWidget(label(GRADE_RULE + '\n抽检结果仅适用于独立样本。关闭面板后抽检继续，退出浮窗后停止。', 'sub', True))
+        self.auto_table.setFixedHeight(146)
+        line.addWidget(self.auto_table)
+        self.grade_hint = label(GRADE_RULE + '\n抽检结果仅适用于独立样本。关闭面板后抽检继续，退出浮窗后停止。', 'sub', True)
+        line.addWidget(self.grade_hint)
+        divider = QFrame()
+        divider.setFixedHeight(1)
+        divider.setObjectName('rule')
+        line.addWidget(divider)
+        self.live_section = self.live_page()
+        line.addWidget(self.live_section)
         self.last_rows = None
         return box
 
@@ -749,9 +790,6 @@ class ModelPanel(QDialog):
     def refresh_auto(self):
         auto = self.host.auto_probe
         enabled = auto.enabled
-        self.auto_tab.setText('自动抽检 · ' + ('开' if enabled else '关'))
-        if self.stack.currentIndex() == 0:
-            return
         if self.rate.value() != auto.percent:
             self.rate.blockSignals(True)
             self.rate.setValue(auto.percent)
@@ -759,7 +797,7 @@ class ModelPanel(QDialog):
         self.rate.setDisabled(self.host._demo_mode)
         self.request_hint.setText(f'每次命中会向 {TARGET_SHORT_LABEL} 并发请求 {PROBE_COUNT} 次。仅被拒的组换语言补测一次，'
                                   '每批最多 6 次，消耗额度或 API 费用。不发送聊天正文，档位未知时跳过。')
-        self.auto_mode.setText('当前模式  ·  ' + auto.mode)
+        self.auto_mode.setText('·  ' + auto.mode)
         self.all_off.setEnabled(enabled and not self.host._demo_mode)
         for toggle, checked in zip(self.toggles, (auto.daily, auto.new, auto.random)):
             toggle.setChecked(checked)
@@ -839,7 +877,7 @@ class ModelPanel(QDialog):
         self.bank_open = button('打开 ModelBank ↗', self.open_bank, 'toggle')
         self.bank_open.setToolTip('可选的手动检测入口。一键抽测无需打开官网。')
         self.bank_count = label('暂无记录', 'sub')
-        line.addLayout(horizontal(label('ModelBank 抽检记录', 'section'), None, self.bank_count, self.bank_open))
+        line.addLayout(horizontal(label('ModelBank 抽检记录', 'section'), None, self.bank_count))
         self.bank_history = QTreeWidget()
         self.bank_history.setRootIsDecorated(False)
         self.bank_history.setToolTip('选择一条记录查看原始数字及两边的结果。')
@@ -1150,7 +1188,7 @@ class ModelPanel(QDialog):
         self.probe_status = label('', 'sub')
         self.dubias_open = button('打开 Dubias ↗', self.open_dubias, 'toggle')
         line.addLayout(horizontal(label('全部抽检记录', 'section'), label('点选记录查看数字', 'sub'),
-                                  None, self.probe_status, self.dubias_open))
+                                  None, self.probe_status))
         self.probe_records = self.record_table()
         self.probe_records.setFixedHeight(116)
         line.addWidget(self.probe_records)
@@ -1242,6 +1280,8 @@ class ModelPanel(QDialog):
             QPushButton#copySlot {{color:{accent}; padding:2px 8px; font-size:11px;}}
             QPushButton#tab {{color:{muted}; background:{surface}; padding:7px 10px;}}
             QPushButton#tab:checked {{background:{tile}; color:{accent}; border-color:{accent};}}
+            QPushButton#library {{background:{tile};color:{muted};padding:5px 12px;}}
+            QPushButton#library:checked {{background:{accent};color:{ink};font-weight:bold;border-color:{accent};}}
             QPushButton#toggle {{background:{surface}; color:{accent};}}
             QPushButton#toggle:checked {{background:{accent}; color:{ink}; border-color:{accent};}}
             QPushButton#close {{background:transparent; color:{muted}; font-size:20px; padding:0; border:0;}}
