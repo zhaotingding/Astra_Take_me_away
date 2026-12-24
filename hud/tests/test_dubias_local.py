@@ -74,6 +74,63 @@ class DetectionTests(unittest.TestCase):
                 job.close()
             self.assertFalse(job.root.exists())
 
+    def test_modelbank_retries_only_transient_navigation_once(self):
+        script = """
+        const assert = require('node:assert/strict');
+        const {openPage} = require(process.argv[1]);
+        const fs = require('node:fs');
+        async function check(first, next, expected) {
+            const calls = [];
+            const page = {goto: async url => {
+                calls.push(url);
+                const item = calls.length === 1 ? first : next;
+                if (item instanceof Error) throw item;
+                return {ok: () => item === 200, status: () => item};
+            }};
+            if (expected) await assert.rejects(openPage(page), {message:expected});
+            else await openPage(page);
+            assert.deepEqual(calls, Array(next ? 2 : 1).fill('https://modelbank.ai/zh/verify?mode=manual'));
+            assert.equal(fs.existsSync('retry.txt'), Boolean(next));
+            fs.rmSync('retry.txt', {force:true});
+        }
+        (async () => {
+            await check(200);
+            await check(new Error('net::ERR_CONNECTION_RESET'), 200);
+            await check(503, Object.assign(new Error('secret'), {name:'TimeoutError'}), 'timeout');
+            await check(403, null, 'denied');
+            await check(429, null, 'limited');
+            await check(new Error('net::ERR_CERT_DATE_INVALID'), null, 'tls');
+        })().catch(e => { console.error(e); process.exitCode = 1; });
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run([str(NODE), '-e', script, str(NODE.parent/'modelbank.cjs')],
+                           cwd=folder, check=True, timeout=15)
+
+    def test_modelbank_retry_waits_for_questions_and_reports_missing_result(self):
+        from dubias_local import ModelBankRun
+        with tempfile.TemporaryDirectory() as d, patch('dubias_local.subprocess.Popen') as spawn, \
+                patch('dubias_local.KillJob'), patch('dubias_local.Detection') as collect:
+            home = Path(d)
+            (home/'auth.json').touch()
+            job = ModelBankRun(home=home, provider='', effort='high')
+            try:
+                spawn.return_value.poll.return_value = None
+                (job.root/'retry.txt').write_text('connection')
+                self.assertFalse(job.step())
+                self.assertIn('重试', job.phase)
+                job.since -= 76
+                with self.assertRaisesRegex(ProbeError, '75 秒'):
+                    job.step()
+                spawn.return_value.poll.return_value = 1
+                with self.assertRaisesRegex(ProbeError, '意外退出'):
+                    job.step()
+                (job.root/'result.json').write_text('{"error":"limited"}')
+                with self.assertRaisesRegex(ProbeError, '限制访问频率'):
+                    job.step()
+                collect.assert_not_called()
+            finally:
+                job.close()
+
     def test_modelbank_bad_web_result_keeps_local_score_and_never_resamples(self):
         from dubias_local import ModelBankRun
         with tempfile.TemporaryDirectory() as d, patch('dubias_local.subprocess.Popen') as spawn, \

@@ -476,7 +476,19 @@ class Detection:
 
 BANK_ERRORS = {
     'browser': '无法启动隔离浏览器，请检查是否安装 Edge 或 Chrome。',
-    'page': '未能打开 ModelBank 官网，请检查网络。',
+    'context': '隔离浏览器已启动，但无法创建检测页面。',
+    'bridge': '取题进程意外退出，请检查插件安装和安全软件拦截记录。',
+    'deadline': '浏览器取题超过 75 秒，已停止，未请求模型。',
+    'page': '浏览器未能打开 ModelBank 检测页，可点「打开 ModelBank」检查。',
+    'timeout': '检测页加载超时，已重试一次，未请求模型。',
+    'connection': '与 ModelBank 的连接中断，已重试一次，未请求模型。',
+    'dns': '无法解析 modelbank.ai，已重试一次，请检查 DNS。',
+    'unavailable': 'ModelBank 服务暂不可用，已重试一次，请稍后再试。',
+    'limited': 'ModelBank 限制访问频率，请稍后再试。',
+    'denied': 'ModelBank 拒绝访问，请打开官网确认访问条件。',
+    'http': 'ModelBank 检测页返回异常状态，请打开官网检查。',
+    'tls': 'ModelBank 安全连接失败，请检查系统时间、证书或代理。',
+    'proxy': '浏览器无法通过代理连接 ModelBank，请检查系统代理。',
     'task': '未能取得可信格式的三道原题，尚未请求模型。',
     'import': '官网没有接受本批回复，未追加请求。',
     'rank': '未取得 ModelBank 排名，已保留本批数字，未追加请求。',
@@ -543,10 +555,13 @@ class ModelBankRun:
             raise ProbeError('登录异常', '登录状态已变化，本批已停止。')
         if not self.started:
             path = self.root/'questions.txt'
-            if self.proc.poll() is not None or elapsed > 60:
-                self.bank_score = self._web_result('page')
+            exited = self.proc.poll() is not None
+            if exited or elapsed > 75:
+                self.bank_score = self._web_result('bridge' if exited else 'deadline')
                 raise ProbeError('取题失败', BANK_ERRORS[self.bank_score.get('error','task')])
             if not path.is_file():
+                if (self.root/'retry.txt').is_file():
+                    self.phase = '正在重试加载 ModelBank（1/1）· 尚未请求模型'
                 return False
             text = path.read_text(encoding='utf-8-sig')
             _, questions = modelbank_task(text)

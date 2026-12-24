@@ -22,6 +22,38 @@ async function waitForAnswer() {
 }
 
 let failure = 'browser';
+
+async function openPage(page) {
+  // 只重试公开检测页的 GET。一旦进入取题流程，不重新生成题组或重放模型请求。
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let reason;
+    try {
+      const response = await page.goto('https://modelbank.ai/zh/verify?mode=manual',
+                                       {waitUntil: 'domcontentloaded', timeout: attempt ? 25000 : 12000});
+      if (response.ok()) return;
+      const status = response.status();
+      if ([502, 503, 504].includes(status)) reason = 'unavailable';
+      else if (status === 429) reason = 'limited';
+      else if (status === 401 || status === 403) reason = 'denied';
+      else reason = 'http';
+    } catch (error) {
+      const code = error.message.match(/net::ERR_([A-Z0-9_]+)/)?.[1] || '';
+      if (error.name === 'TimeoutError' || code.includes('TIMED_OUT')) reason = 'timeout';
+      else if (code.startsWith('CERT_') || code.startsWith('SSL_')) reason = 'tls';
+      else if (code.includes('PROXY') || code.includes('TUNNEL')) reason = 'proxy';
+      else if (code === 'NAME_NOT_RESOLVED') reason = 'dns';
+      else if (/^(CONNECTION_|NETWORK_CHANGED|EMPTY_RESPONSE|HTTP2_PROTOCOL_ERROR)/.test(code)) reason = 'connection';
+      else reason = 'page';
+    }
+    if (attempt || !['timeout', 'connection', 'dns', 'unavailable'].includes(reason)) {
+      failure = reason;
+      throw new Error(reason);
+    }
+    await publish('retry.txt', reason);
+    await sleep(800);
+  }
+}
+
 async function verify() {
   let browser;
   for (const channel of ['msedge', 'chrome']) {
@@ -33,7 +65,7 @@ async function verify() {
     }
   }
   try {
-    failure = 'page';
+    failure = 'context';
     const context = await browser.newContext({locale: 'zh-CN', serviceWorkers: 'block'});
     let scoring = false;
     await context.routeWebSocket('**/*', socket => socket.close());
@@ -49,7 +81,7 @@ async function verify() {
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
     const button = name => page.getByRole('button', {name, exact: true});
-    await page.goto('https://modelbank.ai/zh/verify?mode=manual', {waitUntil: 'domcontentloaded',timeout: 30000});
+    await openPage(page);
     failure = 'task';
     const precise = page.getByRole('radio', {name:/精准.*3/});
     if (!await precise.isChecked()) await precise.click();
@@ -82,7 +114,10 @@ async function verify() {
   }
 }
 
-verify().then(result => publish('result.json', JSON.stringify(result))).catch(async () => {
-  await publish('result.json', JSON.stringify({error:failure}));
-  process.exitCode = 1;
-});
+module.exports = {openPage};
+if (require.main === module) {
+  verify().then(result => publish('result.json', JSON.stringify(result))).catch(async () => {
+    await publish('result.json', JSON.stringify({error:failure}));
+    process.exitCode = 1;
+  });
+}
