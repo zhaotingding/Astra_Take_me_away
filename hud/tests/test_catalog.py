@@ -78,6 +78,23 @@ class CatalogTests(unittest.TestCase):
             # A new row appears while the widget is already running.
             with closing(sqlite3.connect(db)) as c,c:c.execute('INSERT INTO threads VALUES(?,?,?,?)',(B,'sample topic',str(home/'sessions/later.jsonl'),'ping'))
             self.assertEqual({s['id'] for s in read_catalog(home,rows)},{A,B})
+    def test_existing_path_reused_but_changed_path_checked_again(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            (home/'sessions').mkdir()
+            source = home/'sessions'/'a.jsonl'
+            source.touch()
+            with closing(sqlite3.connect(home/'state_5.sqlite')) as db:
+                db.execute('CREATE TABLE threads(id,title,rollout_path)')
+                db.execute('INSERT INTO threads VALUES(?,?,?)', (A, 'example', str(source)))
+                db.commit()
+                rows = read_catalog(home)
+                with patch('catalog.local_rollout', side_effect=AssertionError('repeated resolution')):
+                    self.assertEqual(read_catalog(home, rows), rows)
+                db.execute('UPDATE threads SET rollout_path=?', (str(home/'outside.jsonl'),))
+                db.commit()
+                self.assertEqual(read_catalog(home, rows), rows)
+
     def test_unsafe_external_path_and_invalid_thread_id_not_followed(self):
         with tempfile.TemporaryDirectory() as d:
             home=Path(d)

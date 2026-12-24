@@ -205,9 +205,9 @@ def read_catalog(home, existing=()):
         if path and path not in item['files']:
             item['files'].append(path)
         # Short first-message anchors disambiguate repeated generated titles; never persisted.
-        if isinstance(anchor, str) and 1 < len(normalized(anchor)) <= 512 and not anchor.startswith('<'):
+        if isinstance(anchor, str) and not anchor.startswith('<'):
             value = normalized(anchor)
-            if value not in item['anchors']:
+            if 1 < len(value) <= 512 and value not in item['anchors']:
                 item['anchors'].append(value)
 
     for db in sorted(home.glob('state_*.sqlite'), reverse=True):
@@ -220,7 +220,10 @@ def read_catalog(home, existing=()):
                 for ident, title, path, first in conn.execute(
                     'SELECT id,title,rollout_path,' + anchor + ' FROM threads'
                 ):
-                    put(ident, title, local_rollout(home, path, roots=roots), first)
+                    # 已收录的绝对路径无需每轮再打开句柄解析。新增或变更路径仍检查目录边界。
+                    known = items.get(ident, {}).get('files', ())
+                    local = None if _strip_win_verbatim(path) in known else local_rollout(home, path, roots=roots)
+                    put(ident, title, local, first)
             break
         except (OSError, sqlite3.Error):
             continue

@@ -26,7 +26,7 @@ from placement import OverlayPlacement
 from pricing import PriceCatalog
 from rate_filter import StableRate
 from round_history import RoundBrowser
-from routing import IPCMonitor, chat_document_title, current_title_matches, needs_chat_selection, resolve_thread
+from routing import IPCMonitor, UNIQUE_DOCUMENT, chat_document_title, current_title_matches, needs_chat_selection, resolve_thread
 from sizing import normalize_scale
 from skins import (
     SKINS,
@@ -73,7 +73,7 @@ class RuntimeEngine:
         self._hold_pill = False
         self.price_catalog = PriceCatalog(self.meter.data)
         self.fetch_prices = False
-        self.cost_key = self.cost = None
+        self.cost = None
         self.model_watch = self.watch_key = None
         self.cost_scope = None
         self.round_browser = RoundBrowser()
@@ -259,6 +259,9 @@ class RuntimeEngine:
         self.mutex = handle
         return True
 
+    def _post_route_event(self, kind, value):
+        self.q.put((kind, value))
+
     def bind(self, ident, manual=False):
         if manual:
             self.follow = False
@@ -294,8 +297,9 @@ class RuntimeEngine:
         self.last_exact = None
         catalog = self.catalog_cache
         self.status = '读取当前对话数据中'
-        self.cost_key = self.cost = None
-        self.draw()
+        self.cost = None
+        cached = self.tails.get(ident)
+        lock = self.read_locks.setdefault(ident, threading.Lock())
 
         def work():
             try:
@@ -304,15 +308,19 @@ class RuntimeEngine:
                 files = list(dict.fromkeys([*known, *discovered]))
                 if not files:
                     raise FileNotFoundError('尚无该对话的本地用量记录')
-                tail = self.tails.get(ident) or SessionTelemetry(files, ident)
-                with self.read_locks.setdefault(ident, threading.Lock()):
+                with lock:
+                    if generation != self.epoch or self.closed:
+                        return
+                    tail = cached or SessionTelemetry(files, ident)
                     tail.paths = list(dict.fromkeys([*tail.paths, *map(Path, files)]))
                     tail.poll()
-                self.q.put(('loaded', (generation, ident, tail)))
             except Exception as exc:
-                self.q.put(('load_error', (generation, '日志读取失败 · ' + type(exc).__name__)))
+                self._post_route_event('load_error', (generation, '日志读取失败 · ' + type(exc).__name__))
+            else:
+                self._post_route_event('loaded', (generation, ident, tail))
 
         threading.Thread(target=work, daemon=True).start()
+        self.draw()
 
     def enable_follow(self):
         self.follow = True
@@ -379,7 +387,7 @@ class RuntimeEngine:
                         continue
                     if isinstance(value, dict) and isinstance(value.get('frames'), list):
                         self.capture_heartbeat = time.monotonic()
-                        self.q.put(('frames', value))
+                        self._post_route_event('frames', value)
                         delay = 1
             except (OSError, UnicodeError):
                 pass
@@ -665,7 +673,10 @@ class RuntimeEngine:
                     self.proposed_samples = 1
                 else:
                     self.proposed_samples += 1
-                if self.proposed_samples >= 2 and time.monotonic() - self.proposed_at >= 0.25:
+                # 前台文档当前标题唯一且与 IPC 无冲突时，首帧即可确认。
+                # 仅有页眉、旧别名、同名消歧或 IPC 单独推断时仍等待稳定帧。
+                direct = reason == UNIQUE_DOCUMENT and (not self.ipc.get('ids') or ident in self.ipc['ids'])
+                if direct or (self.proposed_samples >= 2 and time.monotonic() - self.proposed_at >= 0.25):
                     self.confirmed_thread = ident
                     self.bind(ident)
                     self.proposed = None
@@ -756,9 +767,9 @@ class RuntimeEngine:
             browser.close_requests()
         key = (tail.price_epoch, tail.price_revision, tail.turn, state, browser.request_turn,
                (tail.rate_limits or {}).get('plan_type'))
-        if key != self.cost_key:
-            self.cost = estimate(tail, state, request_turn=browser.request_turn)
-            self.cost_key = key
+        if tail.cost_cache is None or key != tail.cost_cache[0]:
+            tail.cost_cache = key, estimate(tail, state, request_turn=browser.request_turn)
+        self.cost = tail.cost_cache[1]
 
     def toggle_cost_detail(self, scope):
         self.cost_scope = None if self.cost_scope == scope else scope
@@ -868,7 +879,7 @@ class RuntimeEngine:
         self.reconnecting_thread = None
         self.route_status = '登录状态变化 · 正在重新识别'
         self.model_watch = self.watch_key = None
-        self.cost_key = self.cost = None
+        self.cost = None
         self.cost_scope = None
         self.round_browser = RoundBrowser()
         self.ipc = {'connected': False, 'ids': []}
@@ -961,6 +972,7 @@ class RuntimeEngine:
             elif kind == 'loaded':
                 generation, ident, tail = value
                 if generation == self.epoch:
+                    self.tails.pop(ident, None)  # 淘汰最久未访问的对话
                     self.tails[ident] = tail
                     if len(self.tails) > 8:
                         self.tails.pop(next(iter(self.tails)))

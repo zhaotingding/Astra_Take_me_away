@@ -210,6 +210,23 @@ class WidgetStateTests(unittest.TestCase):
     def test_late_poll_and_error_do_not_pollute_new_chat(self):
         w=self.widget();w.q.put(('polled',(1,'old')));w.q.put(('load_error',(1,'old failure')));w.pump()
         self.assertIsNone(w.tail);self.assertIsNone(w.error)
+    def test_unique_document_switches_immediately_but_alias_and_conflict_wait(self):
+        for title, ids, immediate in [('乙', [], True), ('乙', [B], True), ('乙', [A], False), ('旧乙', [], False)]:
+            with self.subTest(title=title, ids=ids):
+                w = self.widget()
+                w.thread = w.load_target = w.confirmed_thread = A
+                w.sessions = [dict(id=A, name='甲'), dict(id=B, name='乙', aliases=['旧乙'])]
+                w.ipc = dict(connected=True, ids=ids)
+                w.proposed = None
+                w.bind = Mock()
+                w._route_frame(dict(hwnd=1, document_title=title))
+                if immediate:
+                    w.bind.assert_called_once_with(B)
+                    self.assertEqual(w.confirmed_thread, B)
+                else:
+                    w.bind.assert_not_called()
+                    self.assertIsNone(w.confirmed_thread)
+
     def test_switch_keeps_window_visible_and_waits_for_stable_identity(self):
         w=self.widget();w.sessions=[dict(id=A,name='甲'),dict(id=B,name='乙')]
         w.ipc=dict(connected=True,ids=[A]);w.visible=True;w.host=None;w.manual=False;w.selector=None

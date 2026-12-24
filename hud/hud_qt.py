@@ -15,7 +15,7 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QProcess, QProcessEnvironment, QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation, Signal, Slot
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -207,6 +207,18 @@ class GuardPoller:
 class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
     """Frosted-glass floating HUD widget driven by PySide6 + RuntimeEngine."""
 
+    _route_ready = Signal()
+
+    def _post_route_event(self, kind, value):
+        super()._post_route_event(kind, value)
+        if not self.closed:
+            self._route_ready.emit()
+
+    @Slot()
+    def _drain_routes(self):
+        if not self.closed:
+            self.pump_queue()
+
     def __init__(self, thread=None, home=None, data=None, start_services=True, demo=False):
         QWidget.__init__(self)
         self._init_runtime_state(thread=thread, home=home, data=data)
@@ -268,6 +280,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._pulse_timer.setInterval(45)
         self._pulse_timer.timeout.connect(self._on_pulse_tick)
 
+        # 新窗口帧和日志读取结果直接唤醒主线程，空闲时不加快轮询。
+        self._route_ready.connect(self._drain_routes, Qt.QueuedConnection)
         self._pump_timer = QTimer(self)
         self._pump_timer.setInterval(180)
         self._pump_timer.timeout.connect(self.pump_queue)
@@ -289,6 +303,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._appear_timer.timeout.connect(self._update_appearance)
 
         self._expanded_cache = None
+        self._ready_sections = (False, False, False, 0)
         QApplication.styleHints().colorSchemeChanged.connect(self._system_scheme_changed)
         self._apply_skin_palette()
         self._sync_size_immediate()
@@ -568,15 +583,25 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         amounts = cost_buttons(cost, self.cost_scope)
         if breakdown is None:
             breakdown = self._cost_detail(cost, width)
+        timing = bool(snap['turn']['timing'])
+        trend = len(snap['turn']['sparkline']) >= 2
+        context = bool(snap.get('context_window') or timing)
+        note_height = text_height(self._font(9.5), cost['note'], width-34, 14) if cost['note'] else 0
+        # 切换时仅保留模块占位，绝不沿用旧会话的数值、曲线和交互区域。
+        if (snap['header']['status_code'] == 'loading' and not snap['feedback']['visible']
+                and not (timing or trend or context or note_height)):
+            timing, trend, context, note_height = self._ready_sections
+        elif not self.loading and not self.error:
+            self._ready_sections = timing, trend, context, note_height
         return detail_layout(
-            len(snap['quotas']), snap['feedback']['visible'], len(snap['turn']['sparkline']) >= 2,
+            len(snap['quotas']), snap['feedback']['visible'], trend,
             amount_height=max(text_height(self._font(11, medium=True), value, col_width-8, 22) for _, value in amounts),
-            note_height=text_height(self._font(9.5), cost['note'], width-34, 14) if cost['note'] else 0,
+            note_height=note_height,
             breakdown_height=breakdown.height,
             context_open=self.context_open and bool(snap.get('context_window')),
             context_rows=len(context_rows(snap)) if self.context_open else 0,
-            has_context=bool(snap.get('context_window') or snap['turn']['timing']),
-            metrics_height=METRICS_HEIGHT if snap['turn']['timing'] else 0,
+            has_context=context,
+            metrics_height=METRICS_HEIGHT if timing else 0,
             hidden=self.display_options['full'],
             limit=self.display_options['limit'] if limit is None else limit,
         )

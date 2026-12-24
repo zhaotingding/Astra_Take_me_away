@@ -132,6 +132,42 @@ class HUDInteractionTests(unittest.TestCase):
                 self.assertIn('缓存命中', drawn)
                 self.assertIn('已完成', drawn)
 
+    def test_switch_reserves_loaded_sections_without_reusing_old_readings(self):
+        w = self.w
+        w._init_demo_data()
+        w.cost['note'] = '本地费率'
+        w.set_view_mode('expanded')
+        self.finish_animation()
+        w.draw()
+        ready = w.geometry()
+        self.assertGreater(w._expanded_parts(w._paint_snapshot)[0].trend.height, 0)
+        w.loading = True
+        w.confirmed_thread = None
+        w.draw()
+        w.grab()
+        self.assertEqual(w.geometry(), ready)
+        self.assertEqual(w._paint_snapshot['turn']['sparkline'], [])
+        self.assertIsNone(w._paint_snapshot['turn']['speed_numeric'])
+        self.assertIsNone(w._paint_snapshot['context_window'])
+        self.assertNotIn('cost-note', [action for _, action, _ in w._hit_regions])
+        w.error = 'FileNotFoundError'
+        w.draw()
+        self.assertTrue(w._paint_snapshot['feedback']['visible'])
+        self.assertEqual(w._expanded_parts(w._paint_snapshot)[0].trend.height, 0)
+
+    def test_cost_cache_follows_each_tail_and_invalidates_on_new_usage(self):
+        from telemetry import SessionTelemetry
+        w = self.w
+        first, second = (SessionTelemetry(Path(name), name) for name in ('first','second'))
+        with patch('runtime.estimate', side_effect=[{'turn':'a'}, {'turn':'b'}, {'turn':'c'}]) as estimate:
+            for tail, value in [(first,'a'), (second,'b'), (first,'a')]:
+                w.sync_costs(tail)
+                self.assertEqual(w.cost['turn'], value)
+            first.price_revision += 1
+            w.sync_costs(first)
+            self.assertEqual(w.cost['turn'], 'c')
+            self.assertEqual(estimate.call_count, 3)
+
     def test_curve_color_changes_pixels_and_persists_across_modes(self):
         from PySide6.QtGui import QColor
         w=self.w

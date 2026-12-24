@@ -731,6 +731,12 @@ class HUDPainting:
         p.save()
         self._draw_rounded_box(p, box, 9, _qcolor(theme['tile'], theme['tile_alpha']),
                                _qcolor(theme['border'], 30), 0.8)
+        if len(samples) < 2:
+            p.setFont(self._font(12))
+            p.setPen(QColor(theme['muted']))
+            p.drawText(box, Qt.AlignCenter, '正在读取速度曲线…')
+            p.restore()
+            return
         peak = max((item['rate'] for item in samples if item['valid']), default=None)
         mid_label = f'{peak/2:.1f}' if peak else '—'
         p.setFont(self._font(12, mono=True))

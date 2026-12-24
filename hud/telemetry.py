@@ -195,6 +195,7 @@ class SessionTelemetry:
         self.recent_cache_revision = -1
         self.read_warning = None
         self.price_epoch = object()
+        self.cost_cache = None
         self.price_revision = 0
         self.price_models = set()
         self.model_at = None
@@ -405,12 +406,13 @@ class SessionTelemetry:
             state = self.file_states.setdefault(key, {'owner': None, 'turn': None, 'fork_at': None})
             with path.open('rb') as stream:
                 stream.seek(offset)
+                pos = offset
                 while True:
-                    pos = stream.tell()
                     line = stream.readline()
                     if not line or not line.endswith(b'\n'):
                         self.offsets[key] = pos
                         break
+                    pos += len(line)  # 二进制流按完整行推进，无需逐条查询系统文件位置。
                     head = line[:260]
                     if not any(
                         t in head

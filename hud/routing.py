@@ -9,7 +9,11 @@ import uuid
 
 UUID=re.compile(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',re.I)
 
-def normalized(value):return re.sub(r'\s+','',value or '').casefold()
+UNIQUE_DOCUMENT = '当前文档标题已校验'
+
+
+def normalized(value):
+    return ''.join((value or '').split()).casefold()
 
 def chat_document_title(frame):
     title = normalized(frame.get('document_title'))
@@ -57,6 +61,8 @@ def resolve_thread(frame,sessions,ipc):
     if not document and window_title not in ('', 'codex', 'chatgpt'):
         titles.add(window_title)
     candidates = current_title_matches(sessions, titles)
+    if document and len(candidates) == 1:
+        return candidates[0]['id'], UNIQUE_DOCUMENT
     if not candidates:
         candidates = [s for s in sessions if any(normalized(alias) in titles for alias in s.get('aliases', []))]
     matches={s['id'] for s in candidates}
