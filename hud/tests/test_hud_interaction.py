@@ -132,6 +132,37 @@ class HUDInteractionTests(unittest.TestCase):
                 self.assertIn('缓存命中', drawn)
                 self.assertIn('已完成', drawn)
 
+    def test_curve_color_changes_pixels_and_persists_across_modes(self):
+        from PySide6.QtGui import QColor
+        w=self.w
+        w._init_demo_data()
+        w.set_skin('forest')
+        w.set_view_mode('expanded')
+        self.finish_animation()
+        w.show_display_options()
+        dialog=w.display_dialog
+        def contains(hex_color):
+            rect=w._expanded_parts(w._paint_snapshot)[0].trend
+            image=w.grab().toImage()
+            scale=w.render_scale*image.devicePixelRatio()
+            return any(image.pixelColor(x,y).name()==hex_color
+                       for y in range(int(rect.top*scale),int(rect.bottom*scale))
+                       for x in range(image.width()))
+        self.assertTrue(contains(w._active_theme()['accent'].lower()))
+        QTest.mouseClick(dialog.swatches['#399cff'],Qt.LeftButton)
+        self.assertTrue(contains('#399cff'))
+        with patch('qt_dialogs.QColorDialog.getColor',return_value=QColor('#08befa')):
+            QTest.mouseClick(dialog.custom_color,Qt.LeftButton)
+        self.assertTrue(contains('#08befa'))
+        w.set_view_mode('auto')
+        self.finish_animation()
+        w._trigger_action('expand-pill')
+        self.finish_animation()
+        self.assertFalse(w.pin)
+        self.assertEqual(read_preferences(w.preferences_path)['display']['trend_color'],'#08befa')
+        QTest.mouseClick(dialog.swatches[''],Qt.LeftButton)
+        self.assertNotIn('trend_color', read_preferences(w.preferences_path)['display'])
+
     def test_clock_gap_tracks_elapsed_fraction_inside_one_visible_segment(self):
         import math
         from PySide6.QtCore import QRectF

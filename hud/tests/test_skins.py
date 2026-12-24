@@ -37,6 +37,21 @@ class SkinTests(unittest.TestCase):
             expected = dict(full=['trend'], mini=[], card=['status'], limit=3, phrases=dict(normal='放开用'))
             self.assertEqual(read_preferences(p)['display'], expected)
 
+    def test_old_pin_unlocks_without_losing_layout_and_new_choice_persists(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder)/'ui-settings.json'
+            p.write_text(json.dumps(dict(view_mode='auto',pin=True,scale=1.25,position=[610,125],
+                                         display=dict(trend_color='invalid'))))
+            old = read_preferences(p)
+            self.assertFalse(old['pin'])
+            self.assertTrue(old['panel_open'])
+            self.assertEqual((old['position'],old['scale']), ([610,125],1.25))
+            self.assertNotIn('trend_color',old['display'])
+            write_preferences(p,'forest',True,False,pin=True,display=dict(trend_color='#ABCDEF'))
+            saved = read_preferences(p)
+            self.assertTrue(saved['pin'])
+            self.assertEqual(saved['display']['trend_color'],'#abcdef')
+
     def test_first_launch_and_saved_choices(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'ui-settings.json'

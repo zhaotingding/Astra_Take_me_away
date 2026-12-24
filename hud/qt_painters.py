@@ -769,7 +769,7 @@ class HUDPainting:
         p.setPen(QPen(_qcolor(theme['muted'], 74), .9, Qt.DashLine))
         p.drawLine(QPointF(left, (top+bottom)/2), QPointF(right, (top+bottom)/2))
         p.drawLine(QPointF(cursor, top-3), QPointF(cursor, bottom+3))
-        pink = '#ff4b8c' if theme['dark'] else '#c72062'
+        line_color = self.display_options.get('trend_color', theme['accent'])
         # 按缺失点断开，每段内的平滑连接不超过相邻两个测量值。
         runs = []
         for idx, item in enumerate(samples):
@@ -780,8 +780,8 @@ class HUDPainting:
             dot = QPointF(left + idx*step, bottom - (bottom-top)*item['rate']/(peak or 1))
             runs[-1].append((idx, dot))
         fade = QLinearGradient(0, top, 0, bottom)
-        fade.setColorAt(0, _qcolor(pink, 62))
-        fade.setColorAt(1, _qcolor(pink, 2))
+        fade.setColorAt(0, _qcolor(line_color, 62))
+        fade.setColorAt(1, _qcolor(line_color, 2))
         for run in runs:
             line = QPainterPath(run[0][1])
             for (_, a), (_, b) in zip(run, run[1:]):
@@ -793,20 +793,20 @@ class HUDPainting:
             area.closeSubpath()
             p.fillPath(area, QBrush(fade))
             p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor(pink), 2))
+            p.setPen(QPen(QColor(line_color), 2))
             p.drawPath(line)
             for idx, dot in run:
                 if idx == selected:
-                    p.setPen(QPen(QColor(pink), 2))
+                    p.setPen(QPen(QColor(line_color), 2))
                     p.setBrush(QColor(theme['surface']))
                     radius = 3.8
                 else:
                     p.setPen(Qt.NoPen)
-                    p.setBrush(QColor(pink))
+                    p.setBrush(QColor(line_color))
                     radius = 1.8
                 p.drawEllipse(dot, radius, radius)
         cy = box.bottom()-13
-        p.setPen(QPen(QColor(pink), 2.5, Qt.SolidLine, Qt.RoundCap))
+        p.setPen(QPen(QColor(line_color), 2.5, Qt.SolidLine, Qt.RoundCap))
         key_x = box.left()+11
         p.drawLine(QPointF(key_x, cy), QPointF(key_x+10, cy))
         p.setFont(self._font(12))
@@ -815,7 +815,7 @@ class HUDPainting:
         peak_text = f'峰值  {peak:.1f} tok/s' if peak is not None else '峰值  —'
         p.drawText(QRectF(right-140, cy-9, 140, 18), Qt.AlignRight | Qt.AlignVCenter, peak_text)
         p.setFont(self._font(14, medium=True, mono=True))
-        p.setPen(QColor(pink))
+        p.setPen(QColor(line_color))
         rate = row.get('rate')
         p.drawText(QRectF(key_x+44, cy-9, 122, 18), Qt.AlignVCenter, f'{rate:.1f} tok/s' if rate is not None else '—')
         p.restore()

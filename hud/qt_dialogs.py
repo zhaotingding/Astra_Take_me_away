@@ -20,6 +20,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QColorDialog,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -459,6 +460,27 @@ class DisplayDialog(QDialog):
         heading('精简速率卡')
         choices('card', DISPLAY_GROUPS['card'])
         body.addSpacing(6)
+        heading('速率曲线颜色', '折线、渐变和速率读数同步变化')
+        palette = QHBoxLayout()
+        self.swatches = {}
+        for name, color in (('跟随主题', ''), ('蓝色', '#399cff'), ('青色', '#08b8b0'),
+                            ('绿色', '#26bd76'), ('橙色', '#f58b26'), ('粉色', '#ff4b8c'), ('紫色', '#9972ff')):
+            chip = QPushButton()
+            chip.setAccessibleName(name)
+            chip.setToolTip(name)
+            chip.setAutoDefault(False)
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.setCheckable(True)
+            chip.setFixedSize(78 if not color else 24, 24)
+            chip.clicked.connect(lambda checked=False, c=color: self.choose_trend(c))
+            self.swatches[color] = chip
+            palette.addWidget(chip)
+        self.custom_color = QPushButton('自选…')
+        self.custom_color.setAutoDefault(False)
+        self.custom_color.clicked.connect(self.pick_trend)
+        palette.addWidget(self.custom_color)
+        body.addLayout(palette)
+        body.addSpacing(4)
         heading('额度提示词', f'每档最多 {PHRASE_LIMIT} 字，留空恢复默认')
         body.addWidget(QLabel('差值 = 剩余额度占比 − 剩余时间占比（百分点）'))
         bands = [('abundant', '差值 > 30', 40), ('surplus', '10 < 差值 ≤ 30', 20),
@@ -518,8 +540,32 @@ class DisplayDialog(QDialog):
         for dot, gap in self.dots:
             dot.setStyleSheet(f"background:{quota_color(gap, t['dark'])};border-radius:5px")
 
+    def choose_trend(self, color):
+        if color:
+            self.hud.display_options['trend_color'] = color
+        else:
+            self.hud.display_options.pop('trend_color', None)
+        self.apply()
+
+    def pick_trend(self):
+        start = self.hud.display_options.get('trend_color', self.hud._active_theme()['accent'])
+        color = QColorDialog.getColor(QColor(start), self, '速率曲线颜色')
+        if color.isValid():
+            self.choose_trend(color.name())
+
     def sync(self):
         options = self.hud.display_options
+        current = options.get('trend_color', '')
+        for color, chip in self.swatches.items():
+            chip.setChecked(color == current)
+            if color:
+                chip.setStyleSheet(f'QPushButton {{background:{color};padding:0;min-height:0;'
+                                   'border:none;border-radius:12px;color:#101724;font-weight:bold;}')
+                chip.setText('✓' if current == color else '')
+            else:
+                chip.setText('跟随主题')
+                chip.setStyleSheet('QPushButton {min-height:0;padding:1px;}')
+        self.custom_color.setText(current.upper() if current not in self.swatches else '自选…')
         for (group, key), button in self.buttons.items():
             visible = key not in options[group]
             last = visible and len(options[group]) == len(DISPLAY_GROUPS[group])-1
@@ -762,7 +808,10 @@ class DialogActions:
             size_sub.addAction(act)
 
         menu.addSeparator()
-        menu.addAction('解锁位置' if self.pin else '锁定位置').triggered.connect(self.toggle_pin)
+        lock = menu.addAction('解锁位置  ·  当前已锁定' if self.pin else '锁定位置  ·  当前可拖动')
+        lock.setCheckable(True)
+        lock.setChecked(self.pin)
+        lock.triggered.connect(self.toggle_pin)
         act_dock = menu.addAction('恢复独立浮窗右下角位置')
         act_dock.triggered.connect(self.redock)
 

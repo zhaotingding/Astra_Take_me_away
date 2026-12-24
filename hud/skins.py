@@ -225,7 +225,9 @@ def read_preferences(path):
         if value.get('skin') in SKINS:
             result['skin'] = value['skin']
         result['scale'] = normalize_scale(value.get('scale', 1.0))
-        for key in ('minimal', 'compact', 'pin', 'hover_opens_panel'):
+        # 旧版 pin 无法区分固定面板与主动锁定，首次迁移解锁但保留位置与缩放。
+        result['pin'] = value.get('position_locked') is True
+        for key in ('minimal', 'compact', 'hover_opens_panel'):
             if type(value.get(key)) is bool:
                 result[key] = value[key]
         mode = value.get('view_mode')
@@ -261,6 +263,7 @@ def write_preferences(path, skin, minimal, compact, pin=False, position=None, sc
         minimal=bool(minimal),
         compact=bool(compact),
         pin=bool(pin),
+        position_locked=bool(pin),
         position=position,
         scale=normalize_scale(scale),
         view_mode=view_mode,

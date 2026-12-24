@@ -6,6 +6,7 @@ and fully testable in headless CI environments.
 from __future__ import annotations
 
 import math
+import re
 import time
 from dataclasses import dataclass
 from routing import needs_chat_selection
@@ -282,6 +283,9 @@ def display_options(raw=None):
         options[group] = keys if len(keys) < len(modules) else []
     limit = raw.get('limit')
     options['limit'] = limit if type(limit) is int and 0 < limit < len(DISPLAY_GROUPS['full']) else 0
+    color = raw.get('trend_color')
+    if isinstance(color, str) and re.fullmatch('#[0-9a-fA-F]{6}', color):
+        options['trend_color'] = color.lower()
     phrases = raw.get('phrases')
     options['phrases'] = {
         key: text.strip()[:PHRASE_LIMIT] for key, text in phrases.items()
