@@ -238,6 +238,46 @@ class PanelTests(unittest.TestCase):
             self.assertFalse(panel.findChildren(QCheckBox))
             self.assertEqual(spawn.call_count, 1)
 
+    def test_dubias_link_and_bank_manual_samples_do_not_send_probes(self):
+        import time
+        from astra_panel import DUBIAS_URL
+        self.click_region('model-probe')
+        p = self.win._watch_dialog
+        with patch('astra_panel.QDesktopServices.openUrl',return_value=True) as visit, \
+                patch('astra_panel.QApplication.clipboard') as clipboard, patch('astra_panel.Detection') as start:
+            QTest.qWait(40)
+            self.assertTrue(p.dubias_open.isVisible())
+            self.assertLess(p.dubias_open.mapTo(p.scroll.viewport(), p.dubias_open.rect().topRight()).x(),
+                            p.scroll.viewport().width())
+            QTest.mouseClick(p.dubias_open, Qt.LeftButton)
+            self.assertEqual(visit.call_args.args[0].toString(), DUBIAS_URL)
+            QTest.mouseClick(p.bank_tab, Qt.LeftButton)
+            self.assertFalse(p.bank_questions.isVisible())
+            self.assertFalse(p.bank_confirm.isVisible())
+            self.assertTrue(p.bank_paste.isVisible())
+            digits = [' '.join([str(i)]*300) for i in (1,2,3)]
+            for edit,value in zip(p.bank_inputs,digits):
+                edit.setPlainText(value)
+            self.assertTrue(p.bank_score.isEnabled())
+            self.assertFalse(p.bank_copy.isEnabled())
+            QTest.mouseClick(p.bank_copies[1],Qt.LeftButton)
+            clipboard.return_value.setText.assert_called_once_with(digits[1])
+            start.assert_not_called()
+            task = start.return_value
+            task.start = time.monotonic()
+            task.manual = True
+            task.proc.poll.return_value = 0
+            task.read.return_value = dict(used=3,ranked=[(TARGET,.94),('other',.06)])
+            QTest.mouseClick(p.bank_score, Qt.LeftButton)
+            start.assert_called_once_with([dict(text=x,expected_count=300) for x in digits])
+            p.poll_probe()
+            self.assertIn('94.0%',p.bank_summary.text())
+            self.assertFalse(self.win.auto_probe.history)
+            QTest.mouseClick(p.bank_clear, Qt.LeftButton)
+            self.assertFalse(p.bank_score.isEnabled())
+            self.assertFalse(any(e.toPlainText() for e in p.bank_inputs))
+            self.assertFalse(any(e.toPlainText() for e in p.inputs))
+
     def test_modelbank_tab_requires_review_and_copies_only_the_matching_numeric_reply(self):
         import json
         import time
@@ -263,7 +303,19 @@ class PanelTests(unittest.TestCase):
             clipboard.return_value.text.return_value = text
             QTest.mouseClick(panel.bank_paste,Qt.LeftButton)
             self.assertFalse(panel.bank_run.isEnabled())
+            self.assertTrue(panel.bank_questions.isVisible())
             QTest.mouseClick(panel.bank_confirm,Qt.LeftButton)
+            self.assertFalse(panel.bank_questions.isVisible())
+            self.assertTrue(panel.bank_run.isEnabled())
+            for edit, answer in zip(panel.bank_inputs,reply['answers']):
+                edit.setPlainText(answer)
+                self.assertFalse(panel.bank_run.isEnabled())
+            self.assertTrue(panel.bank_copy.isVisible())
+            QTest.mouseClick(panel.bank_copy, Qt.LeftButton)
+            self.assertEqual(json.loads(clipboard.return_value.setText.call_args.args[0]),reply)
+            clipboard.return_value.setText.reset_mock()
+            QTest.mouseClick(panel.bank_clear, Qt.LeftButton)
+            self.assertFalse(panel.bank_copy.isEnabled())
             self.assertTrue(panel.bank_run.isEnabled())
             panel.load_bank_task('malformed')
             self.assertFalse(panel.bank_run.isEnabled())
@@ -286,6 +338,17 @@ class PanelTests(unittest.TestCase):
             QTest.mouseClick(panel.bank_copy,Qt.LeftButton)
             self.assertEqual(json.loads(clipboard.return_value.setText.call_args.args[0]),reply)
             self.assertEqual(auto.history[0].reason,'ModelBank 原题')
+            self.assertEqual([e.toPlainText() for e in panel.bank_inputs],reply['answers'])
+            self.assertTrue(all(e.isReadOnly() for e in panel.bank_inputs))
+            self.assertEqual(panel.bank_history.topLevelItemCount(),1)
+            QTest.mouseClick(panel.bank_change,Qt.LeftButton)
+            self.assertFalse(panel.bank_copy.isEnabled())
+            self.assertFalse(panel.bank_text)
+            item = panel.bank_history.topLevelItem(0)
+            QTest.mouseClick(panel.bank_history.viewport(),Qt.LeftButton,
+                             pos=panel.bank_history.visualItemRect(item).center())
+            self.assertEqual(panel.bank_payload(),reply)
+            self.assertTrue(panel.bank_copy.isVisible())
             stored = auto.history_path.read_text(encoding='utf8')
             self.assertNotIn('Generate',stored)
             self.assertNotIn('bank_reply',json.loads(stored)['records'][0])
