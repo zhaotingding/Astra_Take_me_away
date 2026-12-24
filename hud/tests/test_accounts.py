@@ -12,6 +12,27 @@ from meter import read_official
 
 RAW=dict(limit_id='codex',primary=dict(used_percent=20,window_minutes=300,resets_at=10000),secondary=dict(used_percent=30,window_minutes=10080,resets_at=20000))
 class AccountTests(unittest.TestCase):
+    def test_quota_tail_cache_tracks_append_and_removal(self):
+        from accounts import recent_limit_events
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            path = home/'sessions'/'test.jsonl'
+            path.parent.mkdir()
+            event = dict(type='event_msg', timestamp='2026-12-24T11:00:00Z',
+                         payload=dict(type='token_count', rate_limits=RAW))
+            path.write_text(json.dumps(event)+'\n')
+            cache = {}
+            first = list(recent_limit_events(home, cache=cache))
+            self.assertEqual(len(first), 1)
+            with patch.object(Path, 'open', side_effect=AssertionError('reopened unchanged tail')):
+                self.assertEqual(list(recent_limit_events(home, cache=cache)), first)
+            with path.open('a') as stream:
+                stream.write(json.dumps(event)+'\n')
+            self.assertEqual(list(recent_limit_events(home, cache=cache)), first*2)
+            path.unlink()
+            self.assertEqual(list(recent_limit_events(home, cache=cache)), [])
+            self.assertFalse(cache)
+
     def test_plus_windows_update_independently_and_expired_readings_stay_expired(self):
         from accounts import QuotaReadings
         readings = QuotaReadings()

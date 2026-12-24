@@ -211,12 +211,14 @@ class WidgetStateTests(unittest.TestCase):
         w=self.widget();w.q.put(('polled',(1,'old')));w.q.put(('load_error',(1,'old failure')));w.pump()
         self.assertIsNone(w.tail);self.assertIsNone(w.error)
     def test_unique_document_switches_immediately_but_alias_and_conflict_wait(self):
-        for title, ids, immediate in [('乙', [], True), ('乙', [B], True), ('乙', [A], False), ('旧乙', [], False)]:
+        for title, connected, ids, immediate in [('乙', False, [], True), ('乙', True, [], False),
+                                                ('乙', True, [B], True), ('乙', True, [A], False),
+                                                ('旧乙', False, [], False)]:
             with self.subTest(title=title, ids=ids):
                 w = self.widget()
                 w.thread = w.load_target = w.confirmed_thread = A
                 w.sessions = [dict(id=A, name='甲'), dict(id=B, name='乙', aliases=['旧乙'])]
-                w.ipc = dict(connected=True, ids=ids)
+                w.ipc = dict(connected=connected, ids=ids)
                 w.proposed = None
                 w.bind = Mock()
                 w._route_frame(dict(hwnd=1, document_title=title))

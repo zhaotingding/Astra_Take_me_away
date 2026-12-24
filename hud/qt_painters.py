@@ -594,7 +594,8 @@ class HUDPainting:
                     p.drawText(QRectF(x+width-130,y+65,66,17), Qt.AlignVCenter | Qt.AlignRight, 'Token')
                     p.drawText(QRectF(x+width-62,y+65,62,17), Qt.AlignVCenter | Qt.AlignRight, '占窗口')
                 else:
-                    p.drawText(QRectF(x,y+65,width,17), Qt.AlignVCenter, '分项不可用 · 缺少可识别内容或本地词表')
+                    note = '正在后台计算上下文分类…' if snap.get('mix_pending') else '分项不可用 · 缺少可识别内容或本地词表'
+                    p.drawText(QRectF(x,y+65,width,17), Qt.AlignVCenter, note)
                 pos = y+84
                 for idx, (key, title, tint, tip, value) in enumerate(rows):
                     region = QRectF(x-4, pos, width+8, CONTEXT_ROW)

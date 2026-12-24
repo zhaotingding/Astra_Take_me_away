@@ -103,6 +103,18 @@ class CatalogTests(unittest.TestCase):
                 c.execute('INSERT INTO threads VALUES(?,?,?)',(A,'hello',str(home.parent/'outside.jsonl')))
                 c.execute('INSERT INTO threads VALUES(?,?,?)',('../invalid','hello','bad'))
             rows=read_catalog(home);self.assertEqual(len(rows),1);self.assertEqual(rows[0]['files'],[])
+    def test_catalog_refresh_reuses_titles_until_index_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            index = home/'session_index.jsonl'
+            index.write_text(json.dumps(dict(id=A,thread_name='first'))+'\n')
+            cache = CatalogRefresh(home)
+            rows = cache.poll([])
+            with patch('catalog.json.loads', side_effect=AssertionError('reparsed unchanged index')):
+                self.assertEqual(cache.poll(rows, max_age=0), rows)
+            index.write_text(json.dumps(dict(id=A,thread_name='second title'))+'\n')
+            self.assertEqual(cache.poll(rows)[0]['name'], 'second title')
+
     def test_index_and_db_titles_are_aliases_not_duplicate_catalog_entries(self):
         with tempfile.TemporaryDirectory() as d:
             home=Path(d)

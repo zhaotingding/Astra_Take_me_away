@@ -161,6 +161,25 @@ class TurnRecord:
         return getattr(self, name, default)
 
 
+def _trim_media(item):
+    # 按位置保留图片占位，保证 content_item_kinds 仍与文字一一对应。
+    for key in ('content', 'output'):
+        parts = item.get(key)
+        if isinstance(parts, list):
+            for index, part in enumerate(parts):
+                if isinstance(part, dict) and part.get('type') in ('image', 'input_image', 'output_image'):
+                    parts[index] = {'type': part['type']}
+
+
+def _compact_payload(payload):
+    history = payload.get('replacement_history')
+    if isinstance(history, list):
+        for item in history:
+            if isinstance(item, dict):
+                _trim_media(item)
+    return {'replacement_history': history, 'thread_id': payload.get('thread_id')}
+
+
 class SessionTelemetry:
     def __init__(self, path, session):
         self.path = Path(path) if not isinstance(path, (list, tuple)) else Path(path[0])
@@ -204,6 +223,8 @@ class SessionTelemetry:
         self.window_usage = self.window_at = None
         self.compactions = set()
         self.context_mix = ContextMix()
+        self.mix_pending = False
+        self._mix_jobs = None
         self.native_change_at = self.previous_native_change_at = self.native_change_usage = None
 
     def _turn(self, ident):
@@ -314,62 +335,36 @@ class SessionTelemetry:
             return zero()
         return state.reported_usage or (state.canonical if state.requests else state.fallback)
 
-    def _compaction_boundary(self):
-        """Preflight only new bytes. Mirrors and forks use the same ownership rules as poll."""
+    def _mix_event(self, method, *args):
+        if self._mix_jobs is not None:
+            self._mix_jobs.append((method, args))
+        else:
+            method(self.context_mix, *args)
+
+    @staticmethod
+    def _observe(mix, at, key, item):
+        mix.observe(at, key, item.get('type'), count_item(item))
+
+    def finish_context(self, cancelled):
+        """只用于首次加载。独立构建分类，完整后一次替换，避免发布中间快照。"""
+        mix = ContextMix()
+        jobs, self._mix_jobs = self._mix_jobs, None
+        for index, (method, args) in enumerate(jobs):
+            jobs[index] = None
+            if cancelled():
+                return False
+            try:
+                method(mix, *args)
+            except (TypeError, ValueError, AttributeError, KeyError):
+                self.read_warning = '日志格式异常 · 上下文分类可能不完整'
+        self.context_mix = mix
+        self.mix_pending = False
+        return True
+
+    def poll(self, *, defer_context=False, cancelled=None):
+        # 单遍读取。收集压缩边界后再按时间和序号消费，避免重复扫描、解析全部用量行。
         cutoff = self.context_mix.cutoff
         snapshots = set()
-        for path in self.paths:
-            key = str(path)
-            try:
-                offset = self.offsets.get(key, 0)
-                if path.stat().st_size <= offset:
-                    continue
-                state = self.file_states.get(key, {})
-                owner, fork_at = state.get('owner'), state.get('fork_at')
-                with path.open('rb') as stream:
-                    stream.seek(offset)
-                    for line in stream:
-                        head = line[:260]
-                        if not line.endswith(b'\n') or not any(
-                            k in head for k in (b'"compacted"', b'"session_meta"', b'"token_count"')
-                        ):
-                            continue
-                        try:
-                            obj = json.loads(line)
-                        except ValueError:
-                            continue
-                        if not isinstance(obj, dict) or not isinstance(obj.get('payload'), dict):
-                            continue
-                        p = obj['payload']
-                        at = timestamp(obj.get('timestamp'))
-                        if obj.get('type') == 'session_meta':
-                            owner = p.get('id')
-                            if p.get('forked_from_id') or p.get('forked_from_thread_id'):
-                                fork_at = at
-                            continue
-                        if (
-                            at is None
-                            or (owner and owner != self.session)
-                            or (p.get('thread_id') and p['thread_id'] != self.session)
-                            or (fork_at and at < fork_at)
-                        ):
-                            continue
-                        if (
-                            obj.get('type') == 'event_msg'
-                            and p.get('type') == 'token_count'
-                            and p.get('info')
-                        ):
-                            snapshots.add(at)
-                        if obj.get('type') == 'compacted' and (self.window_at is None or at > self.window_at):
-                            cutoff = at if cutoff is None else max(at, cutoff)
-            except OSError:
-                # poll handles missing mirrors and read warnings. Do not speculate on the cutoff.
-                return self.context_mix.cutoff
-        # Equal timestamps require ordinal ordering. Let consume handle the ambiguous case.
-        return self.context_mix.cutoff if cutoff in snapshots else cutoff
-
-    def poll(self):
-        cutoff = self._compaction_boundary()
         pending = []
         self.changed = False
         available = 0
@@ -408,6 +403,8 @@ class SessionTelemetry:
                 stream.seek(offset)
                 pos = offset
                 while True:
+                    if cancelled and cancelled():
+                        return None
                     line = stream.readline()
                     if not line or not line.endswith(b'\n'):
                         self.offsets[key] = pos
@@ -443,6 +440,20 @@ class SessionTelemetry:
                         continue
                     payload = obj.get('payload') or {}
                     typ = obj.get('type')
+                    # 在排队排序前释放不参与计时、指纹或上下文统计的大字段。
+                    if typ == 'compacted':
+                        obj['payload'] = payload = _compact_payload(payload)
+                    elif typ == 'response_item':
+                        _trim_media(payload)
+                    elif typ == 'event_msg' and payload.get('type') == 'item_completed':
+                        item = payload.get('item')
+                        if isinstance(item, dict):
+                            if item.get('type') in ('UserMessage', 'userMessage', 'user_message', 'AgentMessage'):
+                                _trim_media(item)
+                            else:
+                                payload['item'] = {'type': item.get('type')}
+                        del item
+                    del line
                     if typ == 'session_meta':
                         state['owner'] = payload.get('id')
                         state['provider'] = provider_id(payload)
@@ -454,25 +465,11 @@ class SessionTelemetry:
                     at = timestamp(obj.get('timestamp'))
                     if state['fork_at'] and at is not None and at < state['fork_at']:
                         continue
-                    if typ == 'response_item':
-                        # 在后台增量读入时分词。队列只保留分项计数和已有功能需要的字段。
-                        # 压缩不清空工具声明。仅跳过会被清空的文本，保留问题和工具时序。
-                        needed = at is not None and (
-                            cutoff is None or at > cutoff or payload.get('type') == 'additional_tools'
-                        )
-                        obj['_counts'] = count_item(payload) if needed else None
-                        if payload.get('role') != 'user':
-                            obj['payload'] = {
-                                k: payload.get(k)
-                                for k in (
-                                    'type',
-                                    'id',
-                                    'call_id',
-                                    'thread_id',
-                                    'turn_id',
-                                    'internal_chat_message_metadata_passthrough',
-                                )
-                            }
+                    if at is not None and (not payload.get('thread_id') or payload['thread_id'] == self.session):
+                        if typ == 'event_msg' and payload.get('type') == 'token_count' and payload.get('info'):
+                            snapshots.add(at)
+                        elif typ == 'compacted' and (self.window_at is None or at > self.window_at):
+                            cutoff = at if cutoff is None else max(at, cutoff)
                     if typ == 'turn_context':
                         state['turn'] = payload.get('turn_id') or state['turn']
                         payload.setdefault('model_provider', state.get('provider') or None)
@@ -484,7 +481,18 @@ class SessionTelemetry:
             raise FileNotFoundError('对话日志不存在或不可读')
         if unobserved_mirrors:
             self.paths = [p for p in self.paths if p not in unobserved_mirrors]
-        for _, _, obj, turn in sorted(pending, key=lambda r: (r[0], r[1])):
+        if cutoff in snapshots:
+            cutoff = self.context_mix.cutoff  # 同时间戳按 ordinal 处理
+        if defer_context and pending:
+            self._mix_jobs = []
+        pending.sort(key=lambda r: (r[0], r[1]))
+        for index, (at, _, obj, turn) in enumerate(pending):
+            if cancelled and cancelled():
+                return None
+            pending[index] = None
+            if (obj.get('type') == 'response_item' and cutoff is not None and at <= cutoff
+                    and obj['payload'].get('type') != 'additional_tools'):
+                obj['_skip_mix'] = True
             try:
                 self.consume(obj, turn)
             except (TypeError, ValueError, AttributeError, KeyError):
@@ -492,6 +500,9 @@ class SessionTelemetry:
                 row = self._turn(turn or self.turn or 'unknown')
                 row.rejected_usage = True
                 self._touch(row)
+        self.mix_pending = bool(self._mix_jobs)
+        if not self.mix_pending:
+            self._mix_jobs = None
         return self
 
     def consume(self, obj, context_turn=None):
@@ -513,8 +524,8 @@ class SessionTelemetry:
 
     def _on_response_item(self, obj, p, at, context_turn):
         key = (p.get('type'), p.get('id') or p.get('call_id') or (at, obj.get('ordinal')))
-        counts = obj['_counts'] if '_counts' in obj else count_item(p)
-        self.context_mix.observe(at, key, p.get('type'), counts)
+        if at is not None and not obj.get('_skip_mix'):
+            self._mix_event(self._observe, at, key, p)
         if p.get('type') in (
             'function_call',
             'function_call_output',
@@ -549,7 +560,7 @@ class SessionTelemetry:
         if at is not None:
             self.compactions.add(at)
             if self.window_at is None or at > self.window_at:
-                self.context_mix.compact(at, p.get('replacement_history'))
+                self._mix_event(ContextMix.compact, at, p.get('replacement_history'))
                 self.window_usage, self.window_at = None, at
         return
 
@@ -667,7 +678,7 @@ class SessionTelemetry:
         last = usage(info.get('last_token_usage'))
         if info and at is not None and (self.window_at is None or at >= self.window_at):
             self.window_usage, self.window_at = context_snapshot(info), at
-            self.context_mix.publish(self.window_usage)
+            self._mix_event(ContextMix.publish, self.window_usage)
         if total is None:
             return
         self._record_native_total(total, at or 0)
@@ -741,7 +752,7 @@ class SessionTelemetry:
         if model:
             self.price_models.add(model)
         values = usage(p.get('usage'))
-        self.context_mix.finish_request(at, values)
+        self._mix_event(ContextMix.finish_request, at, values)
         if values is None:
             self.rejected_records += 1
             if rid:

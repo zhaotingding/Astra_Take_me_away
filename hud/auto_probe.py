@@ -53,24 +53,41 @@ class DesktopTurns:
         self.first = {}
         self.pending = {}
         self.ready = []
+        self.index_key = None
+        self.index_rows = ()
+        self.refresh_at = 0
 
-    def scan(self):
+    def _desktop_rows(self):
         db = max(self.home.glob('state_*.sqlite'), key=lambda p: p.stat().st_mtime_ns, default=None)
         if db is None:
             raise FileNotFoundError('缺少桌面会话索引')
+        # 只缓存候选对话。日志追加、半行续写和等待档位的超时仍逐秒检查。
+        signature = []
+        for path in (db, Path(str(db)+'-wal'), Path(str(db)+'-journal')):
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                continue
+            signature.append((path, stat.st_ino, stat.st_size, stat.st_mtime_ns))
+        now = time.monotonic()
+        if signature == self.index_key and now < self.refresh_at:
+            return self.index_rows
         with closing(sqlite3.connect(db.as_uri()+'?mode=ro', uri=True, timeout=.4)) as conn:
             rows = conn.execute("""
                 SELECT id, rollout_path, created_at FROM threads
                 WHERE updated_at >= ? AND originator='Codex Desktop' AND thread_source='user'
                   AND archived=0 AND agent_role IS NULL AND attached_thread_parent_id IS NULL
             """, (int(self.since),)).fetchall()
+        self.index_rows = [(thread, Path(file), created) for thread, path, created in rows
+                           if UUID.fullmatch(thread) and (file := local_rollout(self.home, path))]
+        self.index_key, self.refresh_at = signature, now + 30
+        return self.index_rows
+
+    def scan(self):
         turns = self.ready
-        for thread, path, created in rows:
-            file = local_rollout(self.home, path)
-            if not file or not UUID.fullmatch(thread):
-                continue
+        for thread, file, created in self._desktop_rows():
             try:
-                self._append(Path(file), thread, created, turns)
+                self._append(file, thread, created, turns)
             except FileNotFoundError:
                 # 新对话可能先登记索引，下一次扫描再读实际落盘的文件。
                 continue
@@ -102,7 +119,7 @@ class DesktopTurns:
                 line = stream.readline()
                 if not line.endswith(b'\n'):
                     break
-                offset = stream.tell()
+                offset += len(line)
                 head = line[:240]
                 if (b'"session_meta"' not in head and b'"task_started"' not in head
                         and not (self.pending and b'"turn_context"' in head)):

@@ -1,4 +1,4 @@
-﻿param([int]$IntervalMs = 650, [uint32]$OwnerPid = 0)
+﻿param([int]$IntervalMs = 650, [uint32]$OwnerPid = 0, [switch]$Adaptive)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName UIAutomationClient
@@ -104,11 +104,13 @@ $textCache.Add([System.Windows.Automation.AutomationElement]::IsOffscreenPropert
 $textCache.Add($runtimeIdProperty)
 
 function Get-ComposerControls($root) {
-    $anchors = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $permissionCondition) | Where-Object { -not $_.Current.IsOffscreen })
+    $scope = $rowCache.Activate()
+    try { $anchors = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $permissionCondition) | Where-Object { -not $_.Cached.IsOffscreen }) }
+    finally { $scope.Dispose() }
     if ($anchors.Count -eq 0) { return }
     # 若页面中临时出现多个同名权限按钮，优先取最靠近底部输入栏的一个
-    $anchor = if ($anchors.Count -eq 1) { $anchors[0] } else { $anchors | Sort-Object { $_.Current.BoundingRectangle.Bottom } -Descending | Select-Object -First 1 }
-    $permission = $anchor.Current.BoundingRectangle
+    $anchor = if ($anchors.Count -eq 1) { $anchors[0] } else { $anchors | Sort-Object { $_.Cached.BoundingRectangle.Bottom } -Descending | Select-Object -First 1 }
+    $permission = $anchor.Cached.BoundingRectangle
     if ($permission.IsEmpty -or $permission.Height -le 0) { return }
     $group = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($anchor)
     if ($null -eq $group) { return }
@@ -129,6 +131,10 @@ function Get-ComposerControls($root) {
     }
 }
 
+# 独立运行仍输出完整帧。宿主按需请求下一帧的同名消歧和输入栏控件。
+$deep = -not $Adaptive
+$needComposer = $true
+$idleFrames = 0
 while ($true) {
     $frames = @()
     $failures = @()
@@ -168,7 +174,7 @@ while ($true) {
                 $headers = [System.Collections.Generic.List[string]]::new()
                 $headerKeys = [System.Collections.Generic.List[string]]::new()
                 $composer = @()
-                if ($active) {
+                if ($active -and ($deep -or $documentTitle -match '^\s*(Codex|ChatGPT)?\s*$')) {
                     $scope = $textCache.Activate()
                     try { $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$textCondition) }
                     finally { $scope.Dispose() }
@@ -183,6 +189,8 @@ while ($true) {
                             }
                         }
                     }
+                }
+                if ($active -and $needComposer) {
                     try { $composer = @(Get-ComposerControls $root) } catch { $composer = @() }
                 }
                 $text = $names -join "`n"
@@ -198,5 +206,13 @@ while ($true) {
     } catch {
         '{"frames":[],"error":"Windows UI Automation unavailable"}'
     }
-    Start-Sleep -Milliseconds $IntervalMs
+    if ($Adaptive) {
+        $mode = [Console]::ReadLine()
+        if ($null -eq $mode) { break }
+        $deep = $mode.Contains('deep')
+        $needComposer = $mode.Contains('composer')
+        if ($visibleCount -eq 0) { $idleFrames++ } else { $idleFrames = 0 }
+    }
+    if ($idleFrames -ge 8) { Start-Sleep -Milliseconds 1500 }
+    else { Start-Sleep -Milliseconds $IntervalMs }
 }

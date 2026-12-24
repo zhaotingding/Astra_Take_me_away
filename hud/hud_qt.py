@@ -212,7 +212,12 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
     def _post_route_event(self, kind, value):
         super()._post_route_event(kind, value)
         if not self.closed:
-            self._route_ready.emit()
+            try:
+                self._route_ready.emit()
+            except RuntimeError:
+                # 结束后台读取与 Qt 销毁窗口可能同时发生。
+                if not self.closed:
+                    raise
 
     @Slot()
     def _drain_routes(self):
@@ -283,7 +288,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         # 新窗口帧和日志读取结果直接唤醒主线程，空闲时不加快轮询。
         self._route_ready.connect(self._drain_routes, Qt.QueuedConnection)
         self._pump_timer = QTimer(self)
-        self._pump_timer.setInterval(180)
+        self._pump_timer.setInterval(1000)
         self._pump_timer.timeout.connect(self.pump_queue)
 
         self._tick_timer = QTimer(self)
@@ -303,6 +308,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._appear_timer.timeout.connect(self._update_appearance)
 
         self._expanded_cache = None
+        self._idle_frame = None
         self._ready_sections = (False, False, False, 0)
         QApplication.styleHints().colorSchemeChanged.connect(self._system_scheme_changed)
         self._apply_skin_palette()
@@ -427,7 +433,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         g = self.geometry()
         self.tick_update(f'{g.width()}x{g.height()}+{g.x()}+{g.y()}')
         # A resident process still accepts open requests while no desktop host exists.
-        idle = not self.visible and self.tail is None and self.no_hosts_since is not None
+        idle = not self.visible and self.no_hosts_since is not None
         for timer, regular in ((self._poll_timer, 1000), (self._catalog_timer, 2000)):
             interval = 10000 if idle else regular
             if timer.interval() != interval:
@@ -877,12 +883,37 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self.update(QRectF((strip.dots_x-1)*scale, 0, (strip.dots_width+2)*scale,
                                strip.height*scale).toAlignedRect())
 
-    def draw(self):
+    def _ui_draw(self):
+        if self.visible and self.app_active:
+            self.draw(passive=True)
+
+    def draw(self, *, passive=False):
         if self.resize_state and 'steps' in self.resize_state:
             return
         snap = self.hud_snapshot()
-        self._paint_snapshot = snap
         target = self._target_display_state()
+        # 仅对后台重复到达的相同画面去重。交互、主题和动画保持即时刷新。
+        if (target == 'expanded' and not snap['header']['pulse'] and not self._toast_text
+                and self._press_pos is None and not self._menu_open and self.selector is None
+                and self._morph_anim.state() == QVariantAnimation.Stopped):
+            host = self.host or {}
+            quota_key = tuple((q['label'], q['remaining_text'], q['reset_text'], q['clock_text'],
+                               q['pace_label'], q['alert_level'], q['observed_at'],
+                               round(q['time_left_percent'], 1) if q['time_left_percent'] is not None else None)
+                              for q in snap['quotas'])
+            latest = self._latest_probe()
+            key = (self.thread, snap['header'], snap['turn'], snap['session'], snap['watch'], snap['cost'],
+                   snap['context_window'], snap['context_mix'], snap['mix_pending'], snap['compactions'],
+                   snap['feedback'], snap['quota_caption'], quota_key, latest, self.auto_probe.running,
+                   self.auto_probe.guard.enabled, self.auto_probe.guard.error, self.auto_probe.guard_batch,
+                   self.update_available, self.composer_strip, host.get('width'), host.get('height'), host.get('work'))
+            if (passive and key == self._idle_frame and self._display_state == target
+                    and not (self._hover_target or '').startswith('clock-')):
+                return
+            self._idle_frame = key
+        else:
+            self._idle_frame = None
+        self._paint_snapshot = snap
         if self._morph_anim.state() == QVariantAnimation.Stopped and self._press_pos is None and not self._menu_open and self.selector is None:
             if target != self._display_state:
                 self._morph_to_state(target, snap)
@@ -1232,6 +1263,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._morph_to_state('pill')
 
     def reset_account(self):
+        self._idle_frame = None
+        self._ready_sections = (False, False, False, 0)
         self.context_open = False
         if self.guard_dialog:
             self.guard_dialog.reject()
@@ -1314,11 +1347,13 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         theme = self._active_theme()
 
         # A clipped pulse must preserve all existing interaction regions.
-        if (self._hit_regions and not self._toast_text and self._display_state == 'expanded'
+        if (self._hit_regions and not self._toast_text and not (self.composer_strip and self._display_state == 'pill')
                 and self._morph_anim.state() == QVariantAnimation.Stopped
-                and event.rect() == self._pulse_rect()):
-            self._draw_card_shell(p, w, h, 16.0, theme)
-            self._draw_status_dot(p, 20, 23, self._tone_color(theme, snap['header']['status_tone']),
+                and self._pulse_rect().adjusted(-1, -1, 1, 1).contains(event.rect())):
+            x, y, radius = {'expanded': (20, 23, 16), 'compact': (18, 22, 14),
+                            'pill': (19, h/2, h/2)}[self._display_state]
+            self._draw_card_shell(p, w, h, radius, theme)
+            self._draw_status_dot(p, x, y, self._tone_color(theme, snap['header']['status_tone']),
                                   snap['header']['pulse'])
             return
         self._hit_regions.clear()

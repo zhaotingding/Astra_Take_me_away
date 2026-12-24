@@ -339,21 +339,30 @@ class QuotaGuard:
             return periods, mode, label
 
 
-def recent_limit_events(home):
+def recent_limit_events(home, *, cache=None):
     from catalog import rollout_paths
     # Bounded tail reads inspect usage events only; do not open credentials or start any service.
     def dated_paths():
         for name in rollout_paths(home):
             p = Path(name)
             try:
-                yield p.stat().st_mtime_ns, p
+                stat = p.stat()
+                yield stat.st_mtime_ns, p, stat.st_size, stat.st_ino
             except OSError:
                 continue
 
-    for _, p in heapq.nlargest(24, dated_paths()):
+    recent = heapq.nlargest(24, dated_paths())
+    if cache is not None:
+        for stale in cache.keys() - set(recent):
+            del cache[stale]
+    for key in recent:
+        if cache is not None and key in cache:
+            yield from cache[key]
+            continue
+        _, p, size, _ = key
+        events = []
         try:
             with p.open('rb') as f:
-                size = p.stat().st_size
                 start = max(0, size - 512 * 1024)
                 f.seek(start)
                 if start:
@@ -374,9 +383,12 @@ def recent_limit_events(home):
                 raw = payload.get('rate_limits')
                 at = timestamp(r.get('timestamp'))
                 if isinstance(raw, dict) and at is not None:
-                    yield raw, at
+                    events.append((raw, at))
         except OSError:
             continue
+        if cache is not None:
+            cache[key] = events
+        yield from events
 
 
 def read_local_limits(home, now=None):

@@ -86,13 +86,6 @@ def main():
     ROOT.mkdir(parents=True, exist_ok=True)
     if '--startup' in sys.argv:
         return launch_resident()
-    from PySide6.QtCore import QSettings, QTimer
-    from PySide6.QtGui import QIcon
-    from PySide6.QtWidgets import QApplication
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(release.APP_ID)
-    app = QApplication(sys.argv)
-    app.setQuitOnLastWindowClosed(False)
-    app.setWindowIcon(QIcon(str(Path(__file__).with_name('astra.ico'))))
     home, data = profile()
     ipc = WidgetRequests(home)
     if '--shutdown' in sys.argv:
@@ -118,6 +111,13 @@ def main():
             ipc.send(SHOW_PANEL if panel else OPEN, lambda: None)
         return 0
 
+    from PySide6.QtCore import QSettings, QTimer
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import QApplication
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(release.APP_ID)
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name('astra.ico'))))
     from hud_qt import QtHUDWindow
     from update_panel import Settings, busy
     hud = QtHUDWindow(home=home, data=data)

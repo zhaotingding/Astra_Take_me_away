@@ -1,4 +1,5 @@
 """UI-independent session routing, telemetry, and shared preferences."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 import os
@@ -120,6 +121,7 @@ class RuntimeEngine:
         self.capture = None
         self.capture_heartbeat = 0
         self.missing_slot_since = None
+        self.need_headers = False
         self.capture_info = []
         self.misses = 0
         self.capture_diagnostic = {}
@@ -130,8 +132,10 @@ class RuntimeEngine:
         self.closed = False
         self.exit_code = 0
         self.official_busy = False
+        self.quota_files = {}
         self.next_quota_scan = 0
         self.count_busy = False
+        self.log_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='astra-log')
         self.follow = True
         self.loading = True
         self.epoch = 0
@@ -212,7 +216,7 @@ class RuntimeEngine:
             return False
         if os.name == 'nt':
             self.open_requests = WidgetRequests(self.meter.home)
-        self.monitor = IPCMonitor(lambda value: self.q.put(('ipc', value)))
+        self.monitor = IPCMonitor(lambda value: self._post_route_event('ipc', value))
         self.monitor.start()
         self.fetch_prices = True
         if os.name == 'nt':
@@ -231,22 +235,23 @@ class RuntimeEngine:
             try:
                 rows = cache.poll(existing, max_age)
                 if rows is not None:
-                    self.q.put(('catalog_event', (cache, 'catalog', rows)))
+                    self._post_route_event('catalog_event', (cache, 'catalog', rows))
             except Exception as exc:
-                self.q.put(('catalog_event', (cache, 'read_notice', '目录读取失败 · ' + type(exc).__name__)))
+                self._post_route_event('catalog_event', (cache, 'read_notice', '目录读取失败 · ' + type(exc).__name__))
             finally:
-                self.q.put(('catalog_event', (cache, 'catalog_done', None)))
+                self._post_route_event('catalog_event', (cache, 'catalog_done', None))
 
         threading.Thread(target=work, daemon=True).start()
 
     def initialize(self, cache):
         try:
             # Routing should not wait for a whole-history database scan.
-            self.q.put(('catalog_event', (cache, 'catalog', read_catalog(self.meter.home))))
-            sessions = cache.history()
-            self.q.put(('catalog_event', (cache, 'sessions', sessions)))
+            initial = read_catalog(cache.home, index_titles=cache.index_titles)
+            self._post_route_event('catalog_event', (cache, 'catalog', initial))
+            sessions = cache.history(initial)
+            self._post_route_event('catalog_event', (cache, 'sessions', sessions))
         except Exception as exc:
-            self.q.put(('catalog_event', (cache, 'read_notice', '历史索引读取失败 · ' + type(exc).__name__)))
+            self._post_route_event('catalog_event', (cache, 'read_notice', '历史索引读取失败 · ' + type(exc).__name__))
 
     def lock_instance(self):
         if os.name != 'nt':
@@ -281,6 +286,8 @@ class RuntimeEngine:
             self.reconnecting_thread = None
             self.composer_dots_started = None
         self.epoch += 1
+        if self.thread and self.thread not in self.tails:
+            self.read_locks.pop(self.thread, None)
         generation = self.epoch
         self.load_target = ident
         self.thread = ident
@@ -299,27 +306,42 @@ class RuntimeEngine:
         self.status = '读取当前对话数据中'
         self.cost = None
         cached = self.tails.get(ident)
+        price_state = self.price_catalog.state
         lock = self.read_locks.setdefault(ident, threading.Lock())
+
+        def cancelled():
+            return self.closed or generation != self.epoch
 
         def work():
             try:
+                if cancelled():
+                    return
                 known = candidate.get('files', []) if candidate else []
                 discovered = catalog.segments(ident, known)
                 files = list(dict.fromkeys([*known, *discovered]))
                 if not files:
                     raise FileNotFoundError('尚无该对话的本地用量记录')
                 with lock:
-                    if generation != self.epoch or self.closed:
+                    if cancelled():
                         return
                     tail = cached or SessionTelemetry(files, ident)
                     tail.paths = list(dict.fromkeys([*tail.paths, *map(Path, files)]))
-                    tail.poll()
+                    if cached is None:
+                        # 仅尚未发布的首次读取可以中途丢弃，已缓存对象必须保持增量游标完整。
+                        if tail.poll(defer_context=True, cancelled=cancelled) is None:
+                            return
+                    else:
+                        tail.poll()
+                    if cancelled():
+                        return
+                    self._cost_for(tail, price_state, None)
+                self._post_route_event('loaded', (generation, ident, tail))
+                if tail.mix_pending and tail.finish_context(cancelled):
+                    self._post_route_event('context_ready', (generation, ident, tail))
             except Exception as exc:
                 self._post_route_event('load_error', (generation, '日志读取失败 · ' + type(exc).__name__))
-            else:
-                self._post_route_event('loaded', (generation, ident, tail))
 
-        threading.Thread(target=work, daemon=True).start()
+        self.log_pool.submit(work)
         self.draw()
 
     def enable_follow(self):
@@ -369,7 +391,8 @@ class RuntimeEngine:
             try:
                 process = subprocess.Popen(
                     ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(ROOT / 'capture-visible.ps1'),
-                     '-OwnerPid', str(os.getpid())],
+                     '-OwnerPid', str(os.getpid()), '-Adaptive'],
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     encoding='utf-8',
@@ -384,7 +407,13 @@ class RuntimeEngine:
                     try:
                         value = json.loads(line)
                     except ValueError:
-                        continue
+                        value = None
+                    # 采集器只需要模式标记，不传回对话标题、正文或 ID。
+                    mode = 'deep' if getattr(self, 'need_headers', False) else 'basic'
+                    if getattr(self, 'view_mode', 'auto') == 'auto' and not self.composer_clicked:
+                        mode += ' composer'
+                    process.stdin.write(mode + '\n')
+                    process.stdin.flush()
                     if isinstance(value, dict) and isinstance(value.get('frames'), list):
                         self.capture_heartbeat = time.monotonic()
                         self._post_route_event('frames', value)
@@ -393,6 +422,11 @@ class RuntimeEngine:
                 pass
             finally:
                 if process:
+                    if process.stdin:
+                        try:
+                            process.stdin.close()
+                        except OSError:
+                            pass
                     if process.stdout:
                         try:
                             process.stdout.close()
@@ -414,7 +448,7 @@ class RuntimeEngine:
                     self.capture = None
             if self.closed or self.capture_stop.is_set():
                 break
-            self.q.put(('capture_lost', '窗口采集连接中断 · 正在自动重连'))
+            self._post_route_event('capture_lost', '窗口采集连接中断 · 正在自动重连')
             if self.capture_stop.wait(delay):
                 break
             delay = min(10, delay * 2)
@@ -460,13 +494,14 @@ class RuntimeEngine:
         self.current_view = None
         self.views.clear()
         self.ipc = dict(connected=False, ids=[])
+        self.need_headers = False
         if self.follow:
             self.confirmed_thread = self.reconnecting_thread = self.proposed = None
             self.loading = True
 
     def accept_frames(self, data):
         self.capture_diagnostic = {
-            k: data.get(k) for k in ('targets', 'minimized', 'failures', 'error', 'foreground_pid', 'foreground_hwnd')
+            k: data.get(k) for k in ('targets', 'minimized', 'failures', 'error')
         }
         self.capture_info = [
             {
@@ -582,7 +617,7 @@ class RuntimeEngine:
                     self.position(frame)
                 else:
                     self.manual = False
-                self.draw()
+                self._ui_draw()
                 if not self.visible or host_changed:
                     self._ui_show()
             elif self.visible:
@@ -643,6 +678,7 @@ class RuntimeEngine:
         }
         ident, reason = resolve_thread(frame, self.sessions, self.ipc)
         self.route_status = reason
+        self.need_headers = reason != UNIQUE_DOCUMENT
         self.route_source = 'ipc+header' if self.ipc.get('ids') else 'visible-header'
         if (
             not ident
@@ -662,7 +698,10 @@ class RuntimeEngine:
                 self.reconnecting_thread = None
         if ident:
             if view:
+                self.views.pop(view, None)
                 self.views[view] = ident
+                if len(self.views) > 64:
+                    self.views.pop(next(iter(self.views)))
             self.ever_matched = True
             if ident != self.load_target:
                 self.loading = True
@@ -675,7 +714,9 @@ class RuntimeEngine:
                     self.proposed_samples += 1
                 # 前台文档当前标题唯一且与 IPC 无冲突时，首帧即可确认。
                 # 仅有页眉、旧别名、同名消歧或 IPC 单独推断时仍等待稳定帧。
-                direct = reason == UNIQUE_DOCUMENT and (not self.ipc.get('ids') or ident in self.ipc['ids'])
+                ids = self.ipc.get('ids', ())
+                ipc_ok = ident in ids if self.ipc.get('connected') else not ids
+                direct = reason == UNIQUE_DOCUMENT and ipc_ok
                 if direct or (self.proposed_samples >= 2 and time.monotonic() - self.proposed_at >= 0.25):
                     self.confirmed_thread = ident
                     self.bind(ident)
@@ -695,22 +736,30 @@ class RuntimeEngine:
     def poll_logs_once(self):
         if self.closed:
             return
-        if self.tail and not self.count_busy:
+        if self.tail and not self.tail.mix_pending and not self.count_busy:
             tail = self.tail
             generation = self.epoch
+            lock = self.read_locks[tail.session]
+            price_state, request = self.price_catalog.state, self.round_browser.request_turn
             self.count_busy = True
 
             def work():
                 try:
-                    with self.read_locks.setdefault(tail.session, threading.Lock()):
+                    with lock:
+                        if self.closed or generation != self.epoch:
+                            return
+                        before = tail.file_signatures.copy(), tail.read_warning
                         tail.poll()
-                    self.q.put(('polled', (generation, tail)))
+                        if before == (tail.file_signatures, tail.read_warning) and not self.error:
+                            return
+                        self._cost_for(tail, price_state, request)
+                    self._post_route_event('polled', (generation, tail))
                 except Exception as exc:
-                    self.q.put(('load_error', (generation, '日志读取失败 · ' + type(exc).__name__)))
+                    self._post_route_event('load_error', (generation, '日志读取失败 · ' + type(exc).__name__))
                 finally:
-                    self.q.put(('poll_done', None))
+                    self._post_route_event('poll_done', None)
 
-            threading.Thread(target=work, daemon=True).start()
+            self.log_pool.submit(work)
 
     def accept_tail(self, tail):
         self.tail = tail
@@ -765,11 +814,16 @@ class RuntimeEngine:
         browser = self.round_browser
         if self.cost_scope == 'turn' and browser.request_turn != tail.turn:
             browser.close_requests()
-        key = (tail.price_epoch, tail.price_revision, tail.turn, state, browser.request_turn,
+        self.cost = self._cost_for(tail, state, browser.request_turn)
+
+    @staticmethod
+    def _cost_for(tail, state, request):
+        # 日志工作线程预先计算。用户打开明细或费率变化时按当前键重新核价。
+        key = (tail.price_epoch, tail.price_revision, tail.turn, state, request,
                (tail.rate_limits or {}).get('plan_type'))
         if tail.cost_cache is None or key != tail.cost_cache[0]:
-            tail.cost_cache = key, estimate(tail, state, request_turn=browser.request_turn)
-        self.cost = tail.cost_cache[1]
+            tail.cost_cache = key, estimate(tail, state, request_turn=request)
+        return tail.cost_cache[1]
 
     def toggle_cost_detail(self, scope):
         self.cost_scope = None if self.cost_scope == scope else scope
@@ -814,16 +868,17 @@ class RuntimeEngine:
         self.next_quota_scan = time.monotonic() + 60
         home = self.meter.home
         generation = self.account_boundary.generation
+        files = self.quota_files
         if manual:
             self.quota_caption = '读取本地快照…'
             self.draw()
 
         def work():
             try:
-                events = sorted(recent_limit_events(home), key=lambda item: item[1])
+                events = sorted(recent_limit_events(home, cache=files), key=lambda item: item[1])
             except (OSError, RuntimeError):
                 events = None
-            self.q.put(('quota_scan', (generation, manual, events)))
+            self._post_route_event('quota_scan', (generation, manual, events))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -854,6 +909,7 @@ class RuntimeEngine:
         self.epoch += 1
         self.views.clear()
         self.tails.clear()
+        self.read_locks = {}
         self.sessions = []
         self.follow = True
         self._ui_close_selector()
@@ -871,6 +927,7 @@ class RuntimeEngine:
         self.official_at = None
         self.last_quota_observation = None
         self.official_busy = False
+        self.quota_files = {}
         self.next_quota_scan = 0
         self.quota_caption = '等待快照'
         self.error = None
@@ -924,13 +981,14 @@ class RuntimeEngine:
                 kind, value = self.q.get_nowait()
             except queue.Empty:
                 break
-            changed = True
             if kind == 'catalog_event':
                 cache, kind, value = value
                 if cache is not self.catalog_cache:
                     continue
                 if kind == 'catalog' and (self.notice or '').startswith('目录读取失败'):
                     self.notice = None
+            if kind not in ('catalog_done', 'poll_done'):
+                changed = True
             if kind == 'frames':
                 frames = value
                 continue
@@ -969,13 +1027,19 @@ class RuntimeEngine:
                         self.sessions.append(dict(id=ident, name=name, files=[]))
             elif kind == 'ipc':
                 self.accept_ipc(value)
-            elif kind == 'loaded':
+            elif kind in ('loaded', 'context_ready'):
                 generation, ident, tail = value
                 if generation == self.epoch:
-                    self.tails.pop(ident, None)  # 淘汰最久未访问的对话
-                    self.tails[ident] = tail
-                    if len(self.tails) > 8:
-                        self.tails.pop(next(iter(self.tails)))
+                    if not getattr(tail, 'mix_pending', False):
+                        self.tails.pop(ident, None)
+                        self.tails[ident] = tail
+                        if len(self.tails) > 8:
+                            evicted = next(iter(self.tails))
+                            self.tails.pop(evicted)
+                            self.read_locks.pop(evicted, None)
+                    if kind == 'context_ready':
+                        self.performance['context_mix'] = tail.context_mix.snapshot
+                        continue
                     self.accept_tail(tail)
                     self.loading = self.follow and self.confirmed_thread != ident
                     self.error = None
@@ -1003,7 +1067,7 @@ class RuntimeEngine:
         if frames is not None:
             self.accept_frames(frames)
         if changed:
-            self.draw()
+            self._ui_draw()
 
     def composer_readout(self, snap):
         verified = self.thread is not None and self.thread == self.load_target and (
@@ -1059,6 +1123,7 @@ class RuntimeEngine:
             pace_phrases=self.display_options['phrases'],
             cost=self.cost if self.tail else None,
         )
+        snap['mix_pending'] = bool(self.tail and getattr(self.tail, 'mix_pending', False))
         snap['mini_hidden'] = self.display_options['mini']
         snap['composer'] = self.composer_readout(snap)
         snap['watch'] = visible_watch(self)
@@ -1162,7 +1227,7 @@ class RuntimeEngine:
                 and time.monotonic() >= self.next_quota_scan):
             self.request_quota_refresh(manual=False)
         self.sync_performance()
-        self.draw()
+        self._ui_draw()
         status = self.build_status_payload(geometry_str)
         try:
             self.status_writer.write(status)
@@ -1272,6 +1337,7 @@ class RuntimeEngine:
     def shutdown_background(self, manual=False):
         self.exit_code = 10 if manual else 0
         self.closed = True
+        self.log_pool.shutdown(wait=False, cancel_futures=True)
         self.capture_stop.set()
         if getattr(self, 'monitor', None):
             self.monitor.close()

@@ -54,6 +54,36 @@ class ContextMixTests(unittest.TestCase):
                             lambda t:watch_turn(t,'t1')):
                 self.assertEqual(extract(result),extract(reference))
 
+    def test_first_paint_precedes_tokenization_and_preserves_all_boundaries(self):
+        events = [
+            obj('response_item', dict(type='additional_tools',tools=[dict(name='note')]),1),
+            obj('response_item', message('user', [], ['old '*500]),2),
+            obj('compacted', dict(replacement_history=[message('developer', [], ['summary'])]),3),
+            obj('response_item', message('assistant', [], ['answer']),4),
+            raw(s=5), snapshot(6),
+            obj('response_item', message('user', [], ['following message']),7),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'test.jsonl'
+            path.write_text(''.join(json.dumps(event)+'\n' for event in events))
+            reference = SessionTelemetry(path, 's1').poll()
+            with patch('telemetry.count_item', side_effect=AssertionError('blocking tokenization')):
+                staged = SessionTelemetry(path, 's1').poll(defer_context=True)
+            self.assertEqual(staged.totals, reference.totals)
+            self.assertEqual(staged.window_usage, reference.window_usage)
+            self.assertTrue(staged.mix_pending)
+            self.assertIsNone(staged.context_mix.snapshot)
+            self.assertTrue(staged.finish_context(lambda: False))
+            self.assertFalse(staged.mix_pending)
+            self.assertEqual(vars(staged.context_mix), vars(reference.context_mix))
+            with path.open('a') as stream:
+                stream.write(json.dumps(snapshot(8))+'\n')
+            self.assertEqual(vars(staged.poll().context_mix), vars(reference.poll().context_mix))
+            self.assertIsNone(SessionTelemetry(path, 's1').poll(defer_context=True, cancelled=lambda:True))
+            stale = SessionTelemetry(path, 's1').poll(defer_context=True)
+            self.assertFalse(stale.finish_context(lambda: True))
+            self.assertIsNone(stale.context_mix.snapshot)
+
     def test_rank_colors_follow_quantity_and_small_categories_survive(self):
         counts = dict(tools=30, rules=40, system=10, messages=20, other=50)
         ctx = dict(used=150, limit=1000, free=850)

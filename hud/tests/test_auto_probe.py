@@ -255,6 +255,18 @@ class AutoProbeTests(unittest.TestCase):
         self.assertEqual([t.turn for t in reader.scan()], [second])
         self.assertEqual(reader.offsets[path][1], path.stat().st_size)
 
+    def test_unchanged_index_still_follows_appended_turns_without_sql(self):
+        reader = DesktopTurns(self.home, self.now - 10)
+        _, path = self.create()
+        self.assertEqual(reader.scan(), [])
+        turn = self.append(path)
+        with patch('auto_probe.sqlite3.connect', side_effect=AssertionError('unchanged index')):
+            self.assertEqual([x.turn for x in reader.scan()], [turn])
+            self.assertEqual(reader.scan(), [])
+        _, another = self.create()
+        new_turn = self.append(another)
+        self.assertEqual([x.turn for x in reader.scan()], [new_turn])
+
     def test_wait_for_matching_context_and_skip_unknown(self):
         reader = DesktopTurns(self.home, self.now - 10)
         _, path = self.create()

@@ -18,11 +18,21 @@ class CatalogRefresh:
         self.signature = None
         self.last_read = 0.0
         self.indexed = False
+        self.index_titles = {}
 
-    def history(self):
-        rows = read_catalog(self.home, rollout_index(self.home))
+    def history(self, initial=None):
+        # 冷启动已读过数据库和标题索引，后台只合并目录中额外的分段。
+        initial = read_catalog(self.home) if initial is None else initial
+        rows = {row['id']: dict(row, files=list(row['files'])) for row in initial}
+        for segment in rollout_index(self.home):
+            ident = segment['id']
+            if ident in rows:
+                previous = rows[ident]['files']
+                rows[ident]['files'] = list(dict.fromkeys([*segment['files'], *previous]))
+            else:
+                rows[ident] = dict(segment, aliases=[segment['name']], anchors=[])
         self.indexed = True
-        return rows
+        return list(rows.values())
 
     def segments(self, ident, known):
         # 索引建立后只查已有分段所在目录、当天目录和归档入口。
@@ -61,7 +71,7 @@ class CatalogRefresh:
         now = time.monotonic()
         if signature == self.signature and now - self.last_read < max_age:
             return None
-        rows = read_catalog(self.home, existing)
+        rows = read_catalog(self.home, existing, index_titles=self.index_titles)
         # Record the signature from before the read so concurrent writes trigger another read.
         self.signature, self.last_read = signature, now
         return rows
@@ -179,7 +189,30 @@ def stale_foreign_rollout(filename, thread_id):
     return False  # Existing mirrors still get their session_meta checked by the reader.
 
 
-def read_catalog(home, existing=()):
+def _index_names(path, cache):
+    try:
+        stat = path.stat()
+        key = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        if cache is not None and key in cache:
+            return cache[key]
+        names = []
+        with path.open(encoding='utf-8') as stream:
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    names.append((row.get('id'), row.get('thread_name') or row.get('title')))
+    except OSError:
+        return ()
+    if cache is not None:
+        cache.clear()
+        cache[key] = names
+    return names
+
+
+def read_catalog(home, existing=(), *, index_titles=None):
     home = Path(home)
     items = {
         s['id']: {
@@ -206,6 +239,9 @@ def read_catalog(home, existing=()):
             item['files'].append(path)
         # Short first-message anchors disambiguate repeated generated titles; never persisted.
         if isinstance(anchor, str) and not anchor.startswith('<'):
+            # 大段首条消息只需检查前缀，就能排除超出 512 字符的消歧锚点。
+            if len(anchor) > 1024 and len(normalized(anchor[:1024])) > 512:
+                return
             value = normalized(anchor)
             if 1 < len(value) <= 512 and value not in item['anchors']:
                 item['anchors'].append(value)
@@ -222,22 +258,17 @@ def read_catalog(home, existing=()):
                 ):
                     # 已收录的绝对路径无需每轮再打开句柄解析。新增或变更路径仍检查目录边界。
                     known = items.get(ident, {}).get('files', ())
-                    local = None if _strip_win_verbatim(path) in known else local_rollout(home, path, roots=roots)
-                    put(ident, title, local, first)
+                    raw = _strip_win_verbatim(path)
+                    if raw in known or (isinstance(raw, str) and known and
+                                        os.path.normcase(raw) in map(os.path.normcase, known)):
+                        put(ident, title, anchor=first)
+                    else:
+                        put(ident, title, local_rollout(home, path, roots=roots), first)
             break
         except (OSError, sqlite3.Error):
             continue
-    try:
-        with (home / 'session_index.jsonl').open(encoding='utf-8') as stream:
-            for line in stream:
-                try:
-                    r = json.loads(line)
-                    if isinstance(r, dict):
-                        put(r.get('id'), r.get('thread_name') or r.get('title'))
-                except ValueError:
-                    pass
-    except OSError:
-        pass
+    for ident, title in _index_names(home/'session_index.jsonl', index_titles):
+        put(ident, title)
     for ident, item in items.items():
         item['files'] = [name for name in item['files'] if not stale_foreign_rollout(name, ident)]
     # No timestamp ranking is used to decide which thread is on screen.

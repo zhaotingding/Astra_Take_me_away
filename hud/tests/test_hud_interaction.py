@@ -601,6 +601,40 @@ class HUDInteractionTests(unittest.TestCase):
         w.show_overlay()
         self.assertTrue(w._appear_timer.isActive())
 
+    def test_small_card_pulse_preserves_hits_and_skips_full_repaint(self):
+        w = self.w
+        for mode, painter in [('compact', '_paint_compact'), ('floating', '_paint_pill')]:
+            w.set_view_mode(mode)
+            self.finish_animation()
+            w._toast_text = ''
+            w.draw()
+            w.repaint()
+            regions = list(w._hit_regions)
+            self.assertTrue(regions)
+            with patch.object(w, painter, wraps=getattr(w, painter)) as paint, \
+                    patch.object(w, '_draw_status_dot', wraps=w._draw_status_dot) as dot:
+                w.repaint(w._pulse_rect())
+                dot.assert_called_once()
+                paint.assert_not_called()
+            self.assertEqual(w._hit_regions, regions)
+
+    def test_passive_duplicate_frame_skips_layout_but_manual_draw_does_not(self):
+        w = self.w
+        w._init_demo_data()
+        w.set_view_mode('expanded')
+        self.finish_animation()
+        w._toast_text = ''
+        w.windows = []
+        w.draw()
+        with patch.object(w, '_sync_size_immediate', wraps=w._sync_size_immediate) as layout:
+            w._ui_draw()
+            layout.assert_not_called()
+            w.draw()
+            layout.assert_called_once()
+            w.quota_caption = '新快照'
+            w._ui_draw()
+            self.assertEqual(layout.call_count, 2)
+
     def test_model_lamp_distinguishes_match_conflict_and_no_data(self):
         w = self.w
         for skin in ('obsidian', 'frosted'):
