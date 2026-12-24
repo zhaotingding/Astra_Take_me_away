@@ -31,7 +31,7 @@ Var Replacing
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE Validate
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_TEXT "安装完成。自动抽检开启时，每次安装或更新后，读到对话档位即抽检一批。默认抽检每日首轮（含续聊）和新对话首轮，其余轮次概率 20%。同轮只抽一批。每批并发请求 3 次，被拒的组换语言补测一次，最多 6 次，消耗额度或自定义线路 API 费用。可在「模型指纹 → 自动抽检」中关闭。已有设置会保留。"
+!define MUI_FINISHPAGE_TEXT "安装完成。自动抽检开启时，每次安装或更新后，读到对话档位即抽检一批。默认抽检每日首轮（含续聊）和新对话首轮，其余轮次概率 20%。同轮只抽一批。每批并发请求 3 次，被拒的组换语言补测一次，最多 6 次，消耗额度或自定义线路 API 费用。可在「模型指纹 → 指纹配置」中关闭。已有设置会保留。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\app\AstraHUD.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "打开应用并进行基础设置"
 !insertmacro MUI_PAGE_FINISH

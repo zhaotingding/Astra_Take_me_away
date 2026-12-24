@@ -2,11 +2,15 @@
 
 [简体中文](#简体中文) · [English](#english)　|　[Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-**Windows x64** · Codex Desktop · v1.2.3
+**Windows x64** · Codex Desktop · v1.2.4
 
 ## 简体中文
 
 在 Codex 对话旁查看生成速度、上下文占用和剩余额度。展开浮窗，可以追踪一轮对话的时间花在哪里、哪些内容占用了上下文，以及用量日志里的模型是否与当时的设置一致。
+
+**v1.2.4** 切换对话时优先显示速度、指纹与用量，后台再补齐上下文分类。浮窗按需读取窗口控件，减少空闲重绘和重复读盘。速度曲线默认绿色，可在「面板设置」中自选颜色。
+
+「数字指纹」支持选择 Dubias 或 [ModelBank](使用说明.md#modelbank-交叉复测)。ModelBank 手动抽测需要 Edge 或 Chrome，三组数字由官网和 Dubias 分别评分。自动抽检与主浮窗指示灯仍使用 Dubias。指纹排名仅供参考，无法证明后台模型身份。
 
 **v1.2.3** 拖动完整面板的上下边缘即可按模块收放，优先保留模型指纹、实时速度和账户额度。在「面板设置」中可分别选择三组视图的显示项并改写五档额度提示词。Windows 登录改用启动文件夹快捷方式，Codex 重开后浮窗会重新连接。修复商店版 Codex 内置 CLI 可能被旧缓存遮蔽的问题，感谢 [@tjut-zjb 的 PR #1](https://github.com/zhaotingding/Astra_Take_me_away/pull/1)。
 
@@ -50,6 +54,10 @@
 ## English
 
 Astra Take Me Away is a floating monitor for Codex Desktop on Windows. Expand it beside a conversation to see where time went, what fills the context window, and whether local usage records match the model settings for each turn.
+
+**v1.2.4** When you switch chats, the HUD shows speed, fingerprint status and usage first, then fills in the context breakdown in the background. It scans window controls on demand, reduces idle redraws and reuses unchanged log data. The speed chart defaults to green. Choose a different color in Panel Settings.
+
+In Digital Fingerprint, choose Dubias or [ModelBank](使用说明.md#modelbank-交叉复测). A manual ModelBank check requires Edge or Chrome and scores the same three responses on the ModelBank page and locally with Dubias. Automatic probes and the main indicator still use Dubias. Rankings alone cannot establish which model served a chat.
 
 **v1.2.3** Drag the top or bottom edge to fit the panel to your workspace. Choose which modules to show in each view and customize all five quota messages. A Windows Startup shortcut launches the HUD at sign-in. It reconnects when Codex reopens. Thanks to [@tjut-zjb for PR #1](https://github.com/zhaotingding/Astra_Take_me_away/pull/1), the HUD can find the CLI bundled with the Microsoft Store app even when the cache is stale.
 
