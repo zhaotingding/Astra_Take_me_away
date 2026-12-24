@@ -783,7 +783,7 @@ class DialogActions:
         from datetime import datetime, timezone
         from pathlib import Path
         from telemetry import SessionTelemetry
-        from astra_watch import TARGET, watch_turn
+        from astra_watch import TARGET
 
         t = SessionTelemetry(Path('demo-session'), 'demo-0001')
         base = int(time.time()) - 400
@@ -808,9 +808,9 @@ class DialogActions:
                 type='task_complete', turn_id=ident, duration_ms=dur_ms)))
         t.totals = dict(input_tokens=1_256_000, cached_input_tokens=1_000_000, cache_write_input_tokens=0,
                         output_tokens=42_000, reasoning_output_tokens=18_000, total_tokens=1_298_000)
-        self.tail = t
-        self.thread = 'demo-0001'
-        self.model_watch = (self.thread, watch_turn(t, t.turn))
+        self.thread = t.session
+        # 与真实会话共用初始化，逐轮核对页打开时需要对应的读取锁。
+        self.accept_tail(t)
         self.sessions = [
             dict(id='demo-0001', name='重构统计浮窗交互与外观', files=[]),
             dict(id='demo-0002', name='排查 Windows 焦点与毛玻璃渲染', files=[]),

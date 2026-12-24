@@ -48,6 +48,21 @@ class PanelTests(unittest.TestCase):
         QTest.mouseClick(self.win, Qt.LeftButton, pos=at)
         self.app.processEvents()
 
+    def test_demo_can_open_modelbank_from_both_fingerprint_entries(self):
+        w = self.win
+        w._demo_mode = True
+        w._init_demo_data()
+        for probe in (False, True):
+            with self.subTest(probe=probe):
+                w.show_model_watch(probe=probe)
+                panel = w._watch_dialog
+                self.assertEqual(panel.stack.currentIndex(), 1 if probe else 0)
+                QTest.mouseClick(panel.bank_tab, Qt.LeftButton)
+                self.assertTrue(panel.bank_open.isVisible())
+                self.assertFalse(panel.bank_run.isEnabled())
+                self.assertIsNone(panel.task)
+                panel.reject()
+
     def test_integrated_button_and_reconnect(self):
         t = SessionTelemetry(Path('unused'), 'local')
         t.consume(dict(type='event_msg', payload=dict(type='task_started', turn_id='t')))
