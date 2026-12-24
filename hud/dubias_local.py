@@ -11,7 +11,8 @@ import tomllib
 from urllib.parse import urlsplit
 
 from astra_watch import TARGET, probe_effort
-from local_io import cli_version, desktop_codex as native_codex
+from accounts import auth_signature
+from local_io import cli_version, desktop_codex as native_codex, write_json_atomic
 from lifecycle import KillJob
 
 
@@ -25,7 +26,7 @@ BATCH_TIMEOUT = 2 * REQUEST_TIMEOUT + 30
 
 
 MODEL_BANK_URL = 'https://modelbank.ai/zh/verify?mode=manual&model=' + TARGET
-SET_ID = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{8}){2}')
+SET_ID = re.compile(r'[0-9a-fA-F]{1,8}(?:-[0-9a-fA-F]{1,8}){2}')
 
 
 def modelbank_task(text):
@@ -410,8 +411,10 @@ class Detection:
                        'PROGRAMFILES', 'HOMEDRIVE', 'HOMEPATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'}
             env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
             if not self.manual:
+                if self.bank_set:
+                    env['ASTRA_BANK_NUMBERS_ONLY'] = '1'
                 env.update(provider_env)
-                profile, self.used_compat = _probe_home(home, Path(self.temp.name), private=bool(guard_action))
+                profile, self.used_compat = _probe_home(home, Path(self.temp.name), private=bool(guard_action or self.bank_set))
                 if guard_action and profile != home:
                     self.private_profile = profile
                 env['CODEX_HOME'] = str(profile)
@@ -467,6 +470,138 @@ class Detection:
             except OSError as exc:
                 if getattr(exc, 'winerror', None) not in (32, 145):
                     raise
+                time.sleep(delay)
+        self.temp.cleanup()
+
+
+BANK_ERRORS = {
+    'browser': '无法启动隔离浏览器，请检查是否安装 Edge 或 Chrome。',
+    'page': '未能打开 ModelBank 官网，请检查网络。',
+    'task': '未能取得可信格式的三道原题，尚未请求模型。',
+    'import': '官网没有接受本批回复，未追加请求。',
+    'rank': '未取得 ModelBank 排名，已保留本批数字，未追加请求。',
+    'samples': '没有取得三条可用的纯数字回复。',
+}
+
+
+def valid_bank_score(score):
+    if not isinstance(score, dict):
+        return False
+    if set(score) == {'error'}:
+        return isinstance(score['error'], str) and score['error'] in BANK_ERRORS
+    return (set(score) == {'model', 'percent', 'uncertain'} and isinstance(score['model'], str)
+            and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.+:/-]{0,99}', score['model']) is not None
+            and type(score['percent']) in (float, int) and 0 <= score['percent'] <= 100
+            and type(score['uncertain']) is bool)
+
+
+class ModelBankRun:
+    """网页与 Codex 分进程，浏览器只收到题组编号与经过校验的数字回复。"""
+    manual = False
+
+    def __init__(self, *, home, provider, effort):
+        self.home, self.provider, self.effort = home, provider, effort
+        self.login = auth_signature(home)
+        if not self.login:
+            raise ProbeError('登录异常', '未确认本机登录，未发起抽测。')
+        _provider_env(home, provider, {})
+        self.start = self.since = time.monotonic()
+        self.phase = '正在从 ModelBank 获取三道原题'
+        self.used_compat = self.native_url = self.started = False
+        self.cli_version = ''
+        self.task = self.result = self.failure = self.bank_reply = self.bank_score = None
+        self.temp = tempfile.TemporaryDirectory(prefix='astra-bank-')
+        self.root = Path(self.temp.name)
+        self.job = self.proc = None
+        # 不传入 CODEX_HOME、密钥、用户浏览器配置或会话标识。
+        allowed = {'SYSTEMROOT','WINDIR','PATH','PATHEXT','COMSPEC','USERPROFILE','APPDATA',
+                   'LOCALAPPDATA','PROGRAMDATA','PROGRAMFILES','PROGRAMFILES(X86)','PROGRAMW6432'}
+        env = {k:v for k,v in os.environ.items() if k.upper() in allowed}
+        env['TMP'] = env['TEMP'] = self.temp.name
+        try:
+            self.proc = subprocess.Popen([str(NODE), str(TOOLS/'modelbank.cjs')], cwd=self.root, env=env,
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+            self.job = KillJob(self.proc)
+            if os.name == 'nt' and not self.job.handle:
+                raise OSError('无法管理浏览器进程')
+        except OSError:
+            self.close()
+            raise
+
+    def _web_result(self, default):
+        try:
+            data = json.loads((self.root/'result.json').read_text(encoding='utf-8'))
+        except (ValueError, OSError):
+            return {'error':default}
+        return data if valid_bank_score(data) else {'error':default}
+
+    def step(self):
+        """由面板定时推进，等待网页时不阻塞 Qt，不重放已发出的模型请求。"""
+        elapsed = time.monotonic() - self.since
+        if self.login != auth_signature(self.home):
+            raise ProbeError('登录异常', '登录状态已变化，本批已停止。')
+        if not self.started:
+            path = self.root/'questions.txt'
+            if self.proc.poll() is not None or elapsed > 60:
+                self.bank_score = self._web_result('page')
+                raise ProbeError('取题失败', BANK_ERRORS[self.bank_score.get('error','task')])
+            if not path.is_file():
+                return False
+            text = path.read_text(encoding='utf-8-sig')
+            _, questions = modelbank_task(text)
+            if len({q['expected_count'] for q in questions}) != PROBE_COUNT:
+                raise ProbeError('题组异常', BANK_ERRORS['task'])
+            self.task = Detection(effort=self.effort, home=self.home, provider=self.provider, bank_task=text)
+            self.started = True
+            self.since = time.monotonic()
+            self.phase = '正在并发抽测 3 组'
+            self.cli_version = self.task.cli_version
+            self.used_compat, self.native_url = self.task.used_compat, self.task.native_url
+            return False
+        if self.task:
+            if self.task.proc.poll() is None:
+                if elapsed > REQUEST_TIMEOUT + 20:
+                    raise ProbeError('超时', '原题抽测超时，未追加请求。')
+                return False
+            try:
+                self.result = self.task.read()
+            except ProbeError as exc:
+                self.failure = exc
+            self.bank_reply = self.task.bank_reply
+            self.task.close()
+            self.task = None
+            if not valid_bank_reply(self.bank_reply):
+                self.bank_score = {'error':'samples'}
+                return True
+            self.phase = '正在读取 ModelBank 排名'
+            self.since = time.monotonic()
+            write_json_atomic(self.root/'reply.json', self.bank_reply)
+            return False
+        if self.proc.poll() is None and elapsed < 80:
+            return False
+        self.bank_score = self._web_result('rank')
+        return True
+
+    def read(self):
+        if self.failure:
+            raise self.failure
+        return self.result
+
+    def close(self):
+        if self.task:
+            self.task.close()
+            self.task = None
+        if self.job:
+            self.job.close()
+        if self.proc and self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait(timeout=3)
+        for delay in (.03, .08, .16, .32):
+            try:
+                self.temp.cleanup()
+                return
+            except PermissionError:
                 time.sleep(delay)
         self.temp.cleanup()
 

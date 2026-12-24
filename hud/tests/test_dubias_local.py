@@ -54,6 +54,55 @@ class DetectionTests(unittest.TestCase):
                 task.close()
             self.assertFalse(file.exists())
 
+    def test_modelbank_automatic_bridge_fails_closed_before_sampling(self):
+        from dubias_local import ModelBankRun
+        with tempfile.TemporaryDirectory() as d, patch('dubias_local.subprocess.Popen') as spawn, \
+                patch('dubias_local.KillJob'),patch('dubias_local.Detection') as collect, \
+                patch.dict(os.environ, {'OPENAI_API_KEY':'not-for-browser','CODEX_HOME':'other'}):
+            h = Path(d)
+            (h/'auth.json').touch()
+            job = ModelBankRun(home=h,provider='',effort='high')
+            spawn.return_value.poll.return_value = 1
+            (job.root/'result.json').write_text('{"error":"browser"}')
+            try:
+                with self.assertRaisesRegex(ProbeError,'Edge'):
+                    job.step()
+                self.assertNotIn('OPENAI_API_KEY',spawn.call_args.kwargs['env'])
+                self.assertNotIn('CODEX_HOME',spawn.call_args.kwargs['env'])
+                collect.assert_not_called()
+            finally:
+                job.close()
+            self.assertFalse(job.root.exists())
+
+    def test_modelbank_bad_web_result_keeps_local_score_and_never_resamples(self):
+        from dubias_local import ModelBankRun
+        with tempfile.TemporaryDirectory() as d, patch('dubias_local.subprocess.Popen') as spawn, \
+                patch('dubias_local.KillJob'),patch('dubias_local.Detection') as collect:
+            h = Path(d)
+            (h/'auth.json').touch()
+            job = ModelBankRun(home=h,provider='',effort='high')
+            ident='a23bc12-12345678-abcd1234'
+            items=[f'Generate {n} integers between 1 and 355. Keep each choice independent and write only numbers separated with spaces.' for n in (300,310,320)]
+            text=json.dumps(dict(set=ident,answers=['']*3))+json.dumps(dict(prompts=items))
+            task=collect.return_value
+            task.proc.poll.return_value=0
+            task.bank_reply=dict(set=ident,answers=['1 7 34 '*100]*3)
+            task.read.return_value=dict(used=3)
+            spawn.return_value.poll.return_value=None
+            try:
+                (job.root/'questions.txt').write_text(text)
+                self.assertFalse(job.step())
+                self.assertFalse(job.step())
+                self.assertEqual(json.loads((job.root/'reply.json').read_text()),task.bank_reply)
+                (job.root/'result.json').write_text('{"model":"fake","percent":101,"uncertain":false}')
+                spawn.return_value.poll.return_value=0
+                self.assertTrue(job.step())
+                self.assertEqual(job.read(),dict(used=3))
+                self.assertEqual(job.bank_score,dict(error='rank'))
+                collect.assert_called_once()
+            finally:
+                job.close()
+
     def test_desktop_paths_only_including_store_cache(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'LOCALAPPDATA':folder, 'PATH':folder}):
             root = Path(folder)

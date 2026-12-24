@@ -12,7 +12,7 @@ diff --git a/bin/detect-a0cx715z.js b/bin/detect-a0cx715z.js
        "--json",
        "--skip-git-repo-check",
        "--sandbox",
-@@ -73,10 +77,16 @@
+@@ -73,10 +77,18 @@
        "--model",
        options.config.model,
        "-c",
@@ -21,6 +21,8 @@ diff --git a/bin/detect-a0cx715z.js b/bin/detect-a0cx715z.js
      ];
      if (options.config.effort)
        args.push("-c", `model_reasoning_effort=${JSON.stringify(options.config.effort)}`);
++    if (process.env.ASTRA_BANK_NUMBERS_ONLY === "1")
++      args.push("--no-subagents", "-c", "features.shell_tool=false", "-c", "features.plugins=false");
 +    if (process.env.ASTRA_PROVIDER) {
 +      const provider = JSON.parse(process.env.ASTRA_PROVIDER);
 +      const fields = Object.entries(provider).map(([key, value]) => key + "=" + JSON.stringify(value));

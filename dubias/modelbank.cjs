@@ -1,0 +1,88 @@
+// 只操作 ModelBank 公开手动检测页。无登录、浏览器用户资料、剪贴板或模型密钥。
+const { chromium } = require('playwright-core');
+const fs = require('node:fs/promises');
+const { setTimeout: sleep } = require('node:timers/promises');
+
+async function publish(name, text) {
+  await fs.writeFile(name + '.tmp', text, 'utf8');
+  await fs.rename(name + '.tmp', name);
+}
+
+async function waitForAnswer() {
+  const deadline = Date.now() + 240000;
+  while (Date.now() < deadline) {
+    try {
+      return await fs.readFile('reply.json', 'utf8');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    await sleep(200);
+  }
+  throw new Error('timeout');
+}
+
+let failure = 'browser';
+async function verify() {
+  let browser;
+  for (const channel of ['msedge', 'chrome']) {
+    try {
+      browser = await chromium.launch({channel, headless: true, chromiumSandbox: true, timeout: 12000});
+      break;
+    } catch (error) {
+      if (channel === 'chrome') throw error;
+    }
+  }
+  try {
+    failure = 'page';
+    const context = await browser.newContext({locale: 'zh-CN', serviceWorkers: 'block'});
+    let scoring = false;
+    await context.routeWebSocket('**/*', socket => socket.close());
+    await context.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const staticAsset = /^\/static\/verify\/(?:bank\.[a-f0-9]+\.json|rk\.[a-f0-9]+\.bin)$/.test(url.pathname);
+      // 回填后只允许获取计分资源，禁止表单提交、统计、分享和其他外发请求。
+      if (url.origin !== 'https://modelbank.ai' || request.method() !== 'GET' ||
+          (scoring && (!staticAsset || url.search))) return route.abort();
+      return route.continue();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    const button = name => page.getByRole('button', {name, exact: true});
+    await page.goto('https://modelbank.ai/zh/verify?mode=manual', {waitUntil: 'domcontentloaded',timeout: 30000});
+    failure = 'task';
+    const precise = page.getByRole('radio', {name:/精准.*3/});
+    if (!await precise.isChecked()) await precise.click();
+    await page.getByText('交给 Agent',{exact:true}).first().click();
+    const [download] = await Promise.all([page.waitForEvent('download'),button('下载离线任务').click()]);
+    const path = await download.path();
+    if ((await fs.stat(path)).size > 24000) throw new Error('task');
+    const task = await fs.readFile(path, 'utf8');
+    await button('导入回复').click();
+    const input = page.getByRole('textbox', {name:'任务或回复 JSON'});
+    await input.waitFor();
+    await button('检查并填入').waitFor();
+    await publish('questions.txt', task);
+    const answer = await waitForAnswer();
+    failure = 'import';
+    scoring = true;
+    await input.fill(answer);
+    await button('检查并填入').click();
+    await page.getByText(/有效回复\s*3\s*\/\s*3/).first().waitFor();
+    failure = 'rank';
+    await button('查看检测结果').click();
+    const panel = page.getByRole('tabpanel', {name:'手动检测'});
+    await panel.getByText('最像的模型', {exact:true}).first().waitFor({timeout:55000});
+    const text = await panel.innerText();
+    const match = text.match(/最像的模型\s+([a-z0-9][a-z0-9_.+:/-]{0,99})\s+.{0,70}?\s+(\d+(?:\.\d+)?)%\s*置信度/is);
+    if (!match) throw new Error('rank');
+    return {model:match[1], percent:Number(match[2]), uncertain:text.includes('置信度不足')};
+  } finally {
+    await browser.close();
+  }
+}
+
+verify().then(result => publish('result.json', JSON.stringify(result))).catch(async () => {
+  await publish('result.json', JSON.stringify({error:failure}));
+  process.exitCode = 1;
+});

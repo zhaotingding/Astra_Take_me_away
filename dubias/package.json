@@ -1,1 +1,1 @@
-{"name":"astra-hud-dubias","version":"1.0.0","private":true,"dependencies":{"lmfpd":"0.0.1797620751605"}}
+{"name":"astra-hud-dubias","version":"1.0.0","private":true,"dependencies":{"lmfpd":"0.0.1797620751605","playwright-core":"1.66.1"}}

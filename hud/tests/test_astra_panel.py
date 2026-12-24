@@ -278,6 +278,52 @@ class PanelTests(unittest.TestCase):
             self.assertFalse(any(e.toPlainText() for e in p.bank_inputs))
             self.assertFalse(any(e.toPlainText() for e in p.inputs))
 
+    def test_modelbank_one_click_uses_one_batch_and_restores_both_results(self):
+        import time
+        from auto_probe import AutoProbe
+        w=self.win
+        auto=w.auto_probe
+        auto.home.mkdir(exist_ok=True)
+        (auto.home/'auth.json').touch()
+        auto.reset_login()
+        self.click_region('model-probe')
+        p=w._watch_dialog
+        with patch('astra_panel.visible_watch',return_value=dict(turn='t',probe_effort='high')), \
+                patch('astra_panel.ModelBankRun') as launch, patch('astra_panel.Detection') as manual, \
+                patch('astra_panel.QDesktopServices.openUrl') as visit, patch('astra_panel.QApplication.clipboard') as cb:
+            QTest.mouseClick(p.bank_tab,Qt.LeftButton)
+            self.assertTrue(p.bank_run.isEnabled() and p.bank_run.isVisible())
+            launch.assert_not_called()
+            task = launch.return_value
+            task.manual = task.used_compat = task.native_url = False
+            task.effort = 'high'
+            task.start = time.monotonic()
+            task.started = True
+            task.phase = '正在并发抽测 3 组'
+            task.step.side_effect = [False,True]
+            task.bank_reply = dict(set='123abcd-12345678-abcdef12', answers=['1 7 34 '*100]*3)
+            task.bank_score = dict(model='example.web',percent=84.2,uncertain=False)
+            task.read.return_value = dict(used=3,counts=[300]*3,bank=84,ranked=[(TARGET,.95),('other',.05)])
+            QTest.mouseClick(p.bank_run,Qt.LeftButton)
+            p.poll_probe()
+            self.assertFalse(p.bank_run.isEnabled())
+            self.assertIn('并发',p.bank_status.text())
+            p.poll_probe()
+            launch.assert_called_once_with(home=auto.home,provider='',effort='high')
+            manual.assert_not_called()
+            cb.assert_not_called()
+            visit.assert_not_called()
+            self.assertIn('example.web',p.bank_status.text())
+            self.assertIn(TARGET,p.bank_summary.text())
+            self.assertTrue(p.bank_run.isEnabled())
+            self.assertFalse(p.bank_copy.isVisible())
+            self.assertEqual(p.bank_history.topLevelItem(0).text(3),'84.2%')
+            self.assertEqual(p.bank_history.topLevelItem(0).text(5),'95.0%')
+            self.assertEqual(auto.history[0].winner,TARGET)
+            restored=AutoProbe(auto.home,auto.path.parent)
+            self.addCleanup(restored.close)
+            self.assertEqual(restored.history[0].bank_score, task.bank_score)
+
     def test_modelbank_tab_requires_review_and_copies_only_the_matching_numeric_reply(self):
         import json
         import time

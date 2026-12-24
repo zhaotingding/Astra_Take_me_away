@@ -81,7 +81,7 @@ def freeze(work, version, test, pub):
         raise RuntimeError('Unexpected Tcl/Tk dependencies in the Qt distribution')
     dubias = ROOT/'dubias'
     shutil.copytree(dubias/'node_modules', app/'dubias'/'node_modules')
-    for name in ('node.exe', 'NODE-LICENSE.txt', 'LICENSE.lmfpd', 'package.json', 'package-lock.json'):
+    for name in ('node.exe', 'modelbank.cjs', 'NODE-LICENSE.txt', 'LICENSE.lmfpd', 'package.json', 'package-lock.json'):
         shutil.copy2(dubias/name, app/'dubias')
     vocab = ROOT/'context-runtime'/'encoding'/VOCAB
     (app/'context-runtime'/'encoding').mkdir(parents=True)
