@@ -24,7 +24,7 @@ from astra_watch import fingerprint_card
 from auto_probe import INSTALL_REASONS, PROBE_COUNT, probe_time
 from hud_model import QUOTA_ROW_HEIGHT, compact_tokens, format_duration_ms, quota_color
 from hud_model import short_duration, speed_label
-from hud_model import CONTEXT_ROW, TOP_COLORS, context_rows, context_segments, context_tooltip
+from hud_model import CONTEXT_ROW, GREEN, GREEN_LIGHT, TOP_COLORS, context_rows, context_segments, context_tooltip, trend_color
 from hud_model import HUD_NAME, cost_buttons
 from pixel import GLYPHS, digit_cells
 from skins import SKINS
@@ -533,8 +533,8 @@ class HUDPainting:
         if ctx:
             self._hit_regions.append((box, 'context-window', '点击查看最近一次上下文的构成，按日志的实际窗口上限计算'))
             pct = ctx['percent']
-            color = theme['danger'] if pct >= 95 else theme['warn'] if pct >= 80 else theme['accent']
-            p.setPen(QColor(color))
+            color = GREEN if theme['dark'] else GREEN_LIGHT
+            p.setPen(QColor(theme['danger'] if pct >= 95 else color))
             p.setFont(self._font(14, bold=True, mono=True))
             p.drawText(QRectF(x+74, y+4, 54, 19), Qt.AlignVCenter, f'{pct:.1f}%')
             p.setFont(self._font(13, medium=True, mono=True))
@@ -580,7 +580,7 @@ class HUDPainting:
             p.setFont(self._fit_font(text, width-76, 12))
             p.drawText(QRectF(x, y+40, width-76, 18), Qt.AlignVCenter, text)
             p.setFont(self._font(12))
-            p.setPen(QColor(theme['accent']))
+            p.setPen(QColor(color))
             p.drawText(QRectF(x+width-72, y+40, 72, 18), Qt.AlignRight | Qt.AlignVCenter,
                        '收起  ▴' if expanded else '查看构成  ▾')
             if expanded:
@@ -694,7 +694,8 @@ class HUDPainting:
         step = 360 / ticks
         gap = math.degrees(separator / radius)
         remaining = (percent or 0) * ticks / 100
-        p.setPen(QPen(QColor(theme['accent']), 2.7, Qt.SolidLine, Qt.FlatCap))
+        green = GREEN if theme['dark'] else GREEN_LIGHT
+        p.setPen(QPen(QColor(green), 2.7, Qt.SolidLine, Qt.FlatCap))
         for i in range(ticks):
             fraction = min(1, remaining-i)
             if fraction <= 0:
@@ -712,14 +713,15 @@ class HUDPainting:
         for direction in (-1, 1):
             x, y = box.center().x(), box.top()
             p.drawLine(QPointF(x+direction*10, y-1), QPointF(x+direction*14, y+2))
-        colors = (dict(d='#55d2ff', h='#ffbf64', m='#72deb0', s='#e6acff') if theme['dark']
-                  else dict(d='#00679c', h='#ac5100', m='#077753', s='#873c9b'))
+        # 天/小时和小时/分钟都以首段为主，保留第二个单位的对比色。
+        secondary = '#ffbf64' if theme['dark'] else '#ac5100'
         pieces = re.findall(r'\d+[dhms]', text) or [text]
         p.setFont(self._fit_font(text, box.width()-5, 13, mono=True, bold=True))
         fm = QFontMetricsF(p.font())
         x = center.x() - (sum(fm.horizontalAdvance(v) for v in pieces)+len(pieces)-1)/2
-        for part in pieces:
-            p.setPen(QColor(colors.get(part[-1], theme['muted'])))
+        for index, part in enumerate(pieces):
+            ink = secondary if index else green
+            p.setPen(QColor(ink if percent is not None else theme['muted']))
             p.drawText(QPointF(x, center.y() + (fm.ascent()-fm.descent())/2), part)
             x += fm.horizontalAdvance(part)+1
         p.restore()
@@ -769,7 +771,7 @@ class HUDPainting:
         p.setPen(QPen(_qcolor(theme['muted'], 74), .9, Qt.DashLine))
         p.drawLine(QPointF(left, (top+bottom)/2), QPointF(right, (top+bottom)/2))
         p.drawLine(QPointF(cursor, top-3), QPointF(cursor, bottom+3))
-        line_color = self.display_options.get('trend_color', theme['accent'])
+        line_color = trend_color(self.display_options, theme)
         # 按缺失点断开，每段内的平滑连接不超过相邻两个测量值。
         runs = []
         for idx, item in enumerate(samples):
@@ -911,7 +913,7 @@ class HUDPainting:
         self._paint_match_lamp(p, QPointF(lamp_x, bar.center().y()+1), signal, theme)
         signal_tip = '当前对话暂无新版三组抽检结果。旧版记录只在历史中显示。'
         if testing:
-            signal_tip = f'{running.reason}中 · 并发 {PROBE_COUNT} 组，可在自动抽检页停止本次。'
+            signal_tip = f'{running.reason}中 · 并发 {PROBE_COUNT} 组，可在指纹配置中停止本次。'
         elif latest:
             signal_tip = f'{latest.reason} · 目标 {latest.target} · {latest.status}\n{latest.explanation}'
         self._hit_regions.append((QRectF(lamp_x-15, bar.y()+2, bar.right()-lamp_x+13, 21),
@@ -934,7 +936,7 @@ class HUDPainting:
         p.setFont(self._fit_font(info, caption_rect.width(), 12, medium=True))
         p.drawText(caption_rect, Qt.AlignLeft | Qt.AlignVCenter, info)
         p.setPen(QColor(theme['accent']))
-        link = 'Dubias 抽测 ›'
+        link = '数字指纹 ›'
         p.setFont(self._fit_font(link, probe_box.width(), 12, medium=True))
         p.drawText(probe_box, Qt.AlignCenter, link)
 

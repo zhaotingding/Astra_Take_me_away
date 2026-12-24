@@ -148,7 +148,8 @@ class HUDInteractionTests(unittest.TestCase):
             return any(image.pixelColor(x,y).name()==hex_color
                        for y in range(int(rect.top*scale),int(rect.bottom*scale))
                        for x in range(image.width()))
-        self.assertTrue(contains(w._active_theme()['accent'].lower()))
+        self.assertTrue(contains('#26bd76'))
+        self.assertTrue(dialog.swatches['#26bd76'].isChecked())
         QTest.mouseClick(dialog.swatches['#399cff'],Qt.LeftButton)
         self.assertTrue(contains('#399cff'))
         with patch('qt_dialogs.QColorDialog.getColor',return_value=QColor('#08befa')):
@@ -161,13 +162,17 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertFalse(w.pin)
         self.assertEqual(read_preferences(w.preferences_path)['display']['trend_color'],'#08befa')
         QTest.mouseClick(dialog.swatches[''],Qt.LeftButton)
-        self.assertNotIn('trend_color', read_preferences(w.preferences_path)['display'])
+        self.assertEqual(read_preferences(w.preferences_path)['display']['trend_color'],'theme')
+        self.assertTrue(contains(w._active_theme()['accent'].lower()))
+        dialog.reset()
+        self.assertTrue(contains('#26bd76'))
+        self.assertTrue(dialog.swatches['#26bd76'].isChecked())
 
     def test_clock_gap_tracks_elapsed_fraction_inside_one_visible_segment(self):
         import math
         from PySide6.QtCore import QRectF
         from PySide6.QtGui import QColor
-        from hud_model import reset_percent, reset_clock_text
+        from hud_model import GREEN, GREEN_LIGHT, reset_percent, reset_clock_text
         w = self.w
         theme = w._active_theme()
         now = 1700000000
@@ -186,7 +191,7 @@ class HUDInteractionTests(unittest.TestCase):
                     painter.end()
                 arc = [-math.tau*i/(ticks*1800) for i in range(1800)]
                 return sum(img.pixelColor(round(400+304*math.sin(a)),round(400-304*math.cos(a))).name()
-                           == theme['accent'] for a in arc)
+                           == (GREEN if theme['dark'] else GREEN_LIGHT) for a in arc)
             full = remaining_pixels(0)
             self.assertGreater(full, 1400)
             self.assertAlmostEqual(1 - remaining_pixels(elapsed)/full, elapsed/seconds, delta=.012)
@@ -609,6 +614,34 @@ class HUDInteractionTests(unittest.TestCase):
                 self.mouse(QEvent.MouseButtonRelease, point)
                 w.repaint()
             self.assertFalse(w.context_open)
+
+    def test_green_usage_in_dark_and_light_themes_does_not_follow_custom_curve(self):
+        from PySide6.QtCore import QRectF
+        from hud_model import context_rows
+        w = self.w
+        snap = w.hud_snapshot()
+        snap['context_window'] = dict(used=8770, limit=10000, free=1230, percent=87.7)
+        w.display_options['trend_color'] = '#9972ff'
+        for skin, green in [('forest','#26bd76'),('frosted','#087d50')]:
+            w.set_skin(skin)
+            theme = w._active_theme()
+            for mix in (None,dict(counts=dict(messages=7000,system=1000,tools=770),overflow=False)):
+                snap['context_mix'] = mix
+                rows = context_rows(snap,theme['dark'])
+                if rows:
+                    self.assertEqual(rows[0][2],green)
+                    self.assertEqual(len(set(r[2] for r in rows)),4)
+                img = QImage(320,70,QImage.Format_RGB32)
+                img.fill(0)
+                class Measure(QPainter):
+                    def drawText(self, *args):
+                        if args[-1] == '87.7%':
+                            self.percent_color = self.pen().color().name()
+                        return super().drawText(*args)
+                with Measure(img) as painter:
+                    w._paint_context(painter,QRectF(0,0,320,65),snap,theme,None,None)
+                self.assertEqual(painter.percent_color,green)
+                self.assertEqual(img.pixelColor(26,30).name(),green)
 
     def test_context_overflow_hover_shows_scaled_and_original_counts(self):
         w = self.w

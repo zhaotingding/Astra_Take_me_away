@@ -35,7 +35,8 @@ from PySide6.QtWidgets import (
 )
 
 from accounts import GUARD_ACTIONS, GUARD_PERIODS, POLL_SECONDS
-from hud_model import DISPLAY_GROUPS, PACE_LABELS, PHRASE_LIMIT, VIEW_MODES, display_options, quota_color
+from hud_model import (DISPLAY_GROUPS, GREEN, PACE_LABELS, PHRASE_LIMIT, VIEW_MODES,
+                       display_options, quota_color, trend_color)
 from native_window import configure_hwnd
 from skins import SKINS
 import release
@@ -464,7 +465,7 @@ class DisplayDialog(QDialog):
         palette = QHBoxLayout()
         self.swatches = {}
         for name, color in (('跟随主题', ''), ('蓝色', '#399cff'), ('青色', '#08b8b0'),
-                            ('绿色', '#26bd76'), ('橙色', '#f58b26'), ('粉色', '#ff4b8c'), ('紫色', '#9972ff')):
+                            ('绿色（默认）', GREEN), ('橙色', '#f58b26'), ('粉色', '#ff4b8c'), ('紫色', '#9972ff')):
             chip = QPushButton()
             chip.setAccessibleName(name)
             chip.setToolTip(name)
@@ -541,21 +542,20 @@ class DisplayDialog(QDialog):
             dot.setStyleSheet(f"background:{quota_color(gap, t['dark'])};border-radius:5px")
 
     def choose_trend(self, color):
-        if color:
-            self.hud.display_options['trend_color'] = color
-        else:
-            self.hud.display_options.pop('trend_color', None)
+        self.hud.display_options['trend_color'] = color or 'theme'
         self.apply()
 
     def pick_trend(self):
-        start = self.hud.display_options.get('trend_color', self.hud._active_theme()['accent'])
+        start = trend_color(self.hud.display_options, self.hud._active_theme())
         color = QColorDialog.getColor(QColor(start), self, '速率曲线颜色')
         if color.isValid():
             self.choose_trend(color.name())
 
     def sync(self):
         options = self.hud.display_options
-        current = options.get('trend_color', '')
+        current = options.get('trend_color', GREEN)
+        if current == 'theme':
+            current = ''
         for color, chip in self.swatches.items():
             chip.setChecked(color == current)
             if color:
@@ -765,7 +765,7 @@ class DialogActions:
         menu.addAction('切换或跟随对话…').triggered.connect(self.choose)
         act_retry = menu.addAction('重新读取当前对话数据')
         act_retry.triggered.connect(self.retry_read)
-        menu.addAction('模型指纹与档位 · Dubias').triggered.connect(lambda: self.show_model_watch())
+        menu.addAction('数字指纹与配置…').triggered.connect(lambda: self.show_model_watch(probe=True))
         menu.addSeparator()
 
         pin_view = menu.addAction('固定完整面板')

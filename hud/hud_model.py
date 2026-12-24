@@ -48,7 +48,9 @@ CONTEXT_PARTS = (
 
 
 # 颜色由占用排名决定。剩余空间不参加排名，原顺序只用于相同数量时稳定排序。
-TOP_COLORS = ('#38bdf8', '#ffb037', '#dd79ff')
+GREEN = '#26bd76'
+GREEN_LIGHT = '#087d50'
+TOP_COLORS = (GREEN, '#ffb037', '#dd79ff')
 SMALL_COLOR = '#96a5b9'
 
 
@@ -69,7 +71,7 @@ def context_rows(snapshot, dark=True):
         extra = ctx['used'] - sum(counts.values())
         for key in sorted(shares, key=lambda k: -shares[k][1])[:extra]:
             counts[key] += 1
-    colors = TOP_COLORS if dark else ('#0079c5', '#e88100', '#a13fcd')
+    colors = TOP_COLORS if dark else (GREEN_LIGHT, '#e88100', '#a13fcd')
     small = SMALL_COLOR if dark else '#728197'
     rows = [(key, name, colors[i] if i < len(colors) else small, note, counts[key])
             for i, (key, name, note) in enumerate(ranked)]
@@ -284,7 +286,7 @@ def display_options(raw=None):
     limit = raw.get('limit')
     options['limit'] = limit if type(limit) is int and 0 < limit < len(DISPLAY_GROUPS['full']) else 0
     color = raw.get('trend_color')
-    if isinstance(color, str) and re.fullmatch('#[0-9a-fA-F]{6}', color):
+    if isinstance(color, str) and (color == 'theme' or re.fullmatch('#[0-9a-fA-F]{6}', color)):
         options['trend_color'] = color.lower()
     phrases = raw.get('phrases')
     options['phrases'] = {
@@ -292,6 +294,13 @@ def display_options(raw=None):
         if PACE_LABELS.get(key) and isinstance(text, str) and text.strip() and text.strip().isprintable()
     } if isinstance(phrases, dict) else {}
     return options
+
+
+def trend_color(options, theme):
+    color = options.get('trend_color')
+    if color == 'theme':
+        return theme['accent']
+    return color or (GREEN if theme['dark'] else GREEN_LIGHT)
 
 
 def quota_gap(remaining, time_left):
