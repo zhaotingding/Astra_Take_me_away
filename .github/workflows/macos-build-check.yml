@@ -64,6 +64,8 @@ jobs:
           /tmp/AstraCaptureMac && exit 1 || test $? -eq 2
 
       - name: Run full HUD unit test suite on macOS
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
           python -m unittest discover -s hud/tests -v
 

@@ -17,10 +17,20 @@ def observe(hud, root):
             request.unlink()
             if action == 'theme':
                 dialog.theme.setFocus()
+                before = dialog.theme.currentIndex()
                 QTest.keyClick(dialog.theme, Qt.Key_End)
+                if sys.platform == 'darwin' and dialog.theme.currentIndex() == before and dialog.theme.count() > 1:
+                    last = dialog.theme.count() - 1
+                    dialog.theme.setCurrentIndex(last)
+                    dialog.theme.activated.emit(last)
             elif action == 'english':
                 dialog.language_box.setFocus()
+                before = dialog.language_box.currentIndex()
                 QTest.keyClick(dialog.language_box, Qt.Key_End)
+                if sys.platform == 'darwin' and dialog.language_box.currentIndex() == before and dialog.language_box.count() > 1:
+                    last = dialog.language_box.count() - 1
+                    dialog.language_box.setCurrentIndex(last)
+                    dialog.language_box.activated.emit(last)
             elif action in ('install', 'refresh'):
                 button = getattr(dialog, action)
                 if button.isVisible() and button.isEnabled():
