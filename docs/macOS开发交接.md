@@ -4,7 +4,7 @@
 
 [仓库](https://github.com/zhaotingding/Astra_Take_me_away) · [交接基线 d52350e](https://github.com/zhaotingding/Astra_Take_me_away/tree/d52350ea0aac198f1dd675b48d8479a2f078cb72) · [使用说明](../使用说明.md) · [现有四种视图](images/astra-views-v1.2.4.webp)
 
-基线已快进对齐至 Windows `v1.2.6`（`73467f7`），已含中文、英文和跟随系统。**两端功能对齐，版本号独立演进：Windows 当前为 `1.2.6`，macOS 自 `0.1.0` 起算。** 2026-12-25 已在独立工作树（`macos` 分支）完成跨平台解耦、原生 Swift 采集器、可信 CLI 定位、打包更新链路及 Windows 侧离线/跨平台单测回归；**尚未在 macOS 真机上运行验证**，最低系统版本（构建目标预置 macOS 13.0+）、架构支持和发布日期以实测为准。
+基线已快进对齐至 Windows `v1.2.6`（`73467f7`），已含中文、英文和跟随系统。**两端功能对齐，版本号独立演进：Windows 当前为 `1.2.6`，macOS 自 `0.1.0` 起算。** 2026-12-25 已在独立工作树（`macos` 分支）完成跨平台解耦、原生 Swift 采集器、可信 CLI 定位、打包更新链路，并在 GitHub Apple Silicon 云端真机（`Apple M1 (Virtual)` `arm64`、macOS `26.7.3` `25G342`、Python `3.11.9`、PySide6 `6.12.1` `QPA=cocoa`、Node `v24.11.1`）通过全部 476 项单测、`AstraCaptureMac` WindowServer 实连握手、独立面板 A → B → A 防串会话与四视图/中英设置框 Cocoa 渲染截图，以及 `0.0.9 → 0.1.0` 双包 `.dmg`（约 `118 MB`，含 `codesign --verify --deep --strict`、单实例复用、签名/断网/SHA-256 拦截与原位升级保留配置）回环验收；**仍待在安装有 macOS Codex Desktop 的本地 Mac 上完成交互式辅助功能（TCC）开关切换与真实客户端 AX 树输入栏锚点实测**。
 
 ## 先做这三件事
 

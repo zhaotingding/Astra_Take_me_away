@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -41,45 +42,37 @@ def cmd_out(args: list[str]) -> str:
 def write_synthetic_session(sessions_dir: Path, session_id: str, title: str,
                             in_tok: int, cached_tok: int, out_tok: int, reason_tok: int,
                             dur_sec: float, rem_5h: int, rem_7d: int):
-    day_dir = sessions_dir / '2026' / '12' / '25'
+    now_dt = datetime.now(timezone.utc) - timedelta(seconds=30)
+    end_dt = now_dt + timedelta(seconds=dur_sec)
+    day_dir = sessions_dir / now_dt.strftime('%Y') / now_dt.strftime('%m') / now_dt.strftime('%d')
     day_dir.mkdir(parents=True, exist_ok=True)
-    rollout = day_dir / f'rollout-2026-12-25T10-00-00-{session_id}.jsonl'
-    t0 = '2026-12-25T10:00:00.000Z'
-    t1 = f'2026-12-25T10:00:{dur_sec:06.3f}Z'
-    reset_5h = int(time.time()) + 3 * 3600
-    reset_7d = int(time.time()) + 5 * 86400
+    rollout = day_dir / f"rollout-{now_dt.strftime('%Y-%m-%dT%H-%M-%S')}-{session_id}.jsonl"
+    t0 = now_dt.strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
+    t1 = end_dt.strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
+    reset_5h = int(end_dt.timestamp()) + 3 * 3600
+    reset_7d = int(end_dt.timestamp()) + 5 * 86400
+    usage_obj = {
+        'input_tokens': in_tok, 'cached_input_tokens': cached_tok,
+        'output_tokens': out_tok, 'reasoning_output_tokens': reason_tok,
+        'total_tokens': in_tok + out_tok,
+    }
     records = [
         {'timestamp': t0, 'type': 'session_meta', 'payload': {'id': session_id, 'cwd': '/Users/demo/project'}},
-        {'timestamp': t0, 'type': 'turn_context', 'payload': {'turn_id': 'turn-1', 'model': 'gpt-5.4', 'effort': 'high', 'cwd': '/Users/demo/project'}},
+        {'timestamp': t0, 'type': 'turn_context', 'payload': {'turn_id': 'turn-1', 'model': 'gpt-5.2', 'effort': 'high', 'cwd': '/Users/demo/project'}},
         {'timestamp': t0, 'type': 'event_msg', 'payload': {'type': 'task_started', 'turn_id': 'turn-1'}},
         {'timestamp': t1, 'type': 'token_usage_record', 'payload': {
             'thread_id': session_id, 'turn_id': 'turn-1', 'response_id': f'resp-{session_id[:6]}',
-            'model': 'gpt-5.4',
-            'usage': {
-                'input_tokens': in_tok, 'cached_input_tokens': cached_tok,
-                'output_tokens': out_tok, 'reasoning_output_tokens': reason_tok,
-                'total_tokens': in_tok + out_tok,
-            },
-            'thread_token_usage': {
-                'input_tokens': in_tok, 'cached_input_tokens': cached_tok,
-                'output_tokens': out_tok, 'reasoning_output_tokens': reason_tok,
-                'total_tokens': in_tok + out_tok,
-            },
+            'model': 'gpt-5.2',
+            'usage': usage_obj,
+            'turn_token_usage': usage_obj,
+            'thread_token_usage': usage_obj,
         }},
         {'timestamp': t1, 'type': 'event_msg', 'payload': {
             'type': 'token_count',
             'info': {
                 'model_context_window': 272000,
-                'total_token_usage': {
-                    'input_tokens': in_tok, 'cached_input_tokens': cached_tok,
-                    'output_tokens': out_tok, 'reasoning_output_tokens': reason_tok,
-                    'total_tokens': in_tok + out_tok,
-                },
-                'last_token_usage': {
-                    'input_tokens': in_tok, 'cached_input_tokens': cached_tok,
-                    'output_tokens': out_tok, 'reasoning_output_tokens': reason_tok,
-                    'total_tokens': in_tok + out_tok,
-                },
+                'total_token_usage': usage_obj,
+                'last_token_usage': usage_obj,
             },
             'rate_limits': {
                 'limit_id': 'codex',
@@ -88,7 +81,10 @@ def write_synthetic_session(sessions_dir: Path, session_id: str, title: str,
                 'secondary': {'used_percent': 100 - rem_7d, 'window_minutes': 10080, 'resets_at': reset_7d},
             },
         }},
-        {'timestamp': t1, 'type': 'event_msg', 'payload': {'type': 'task_complete', 'turn_id': 'turn-1'}},
+        {'timestamp': t1, 'type': 'event_msg', 'payload': {
+            'type': 'task_complete', 'turn_id': 'turn-1',
+            'duration_ms': int(round(dur_sec * 1000)), 'time_to_first_token_ms': 420,
+        }},
     ]
     rollout.write_text('\n'.join(json.dumps(r, ensure_ascii=False) for r in records) + '\n', encoding='utf-8')
     return {'id': session_id, 'thread_name': title, 'updated_at': t1}
@@ -159,6 +155,7 @@ def verify_cocoa_hud_and_screenshots(screenshots_dir: Path) -> dict:
 
         hud = QtHUDWindow(home=home, data=data, start_services=False, standalone=True)
         try:
+            hud.set_skin('obsidian')
             hud.set_language('zh')
             hud.initialize(hud.catalog_cache)
             hud.pump_queue()
@@ -239,12 +236,14 @@ def verify_cocoa_hud_and_screenshots(screenshots_dir: Path) -> dict:
             dlg.repaint()
             assert '辅助功能' in dlg.capture_title.text()
             assert not dlg.open_ax.isHidden()
+            assert dlg.capture_help.height() >= dlg.capture_help.heightForWidth(dlg.capture_help.width())
             assert dlg.grab().save(str(screenshots_dir / '07-settings-macos-zh.png'))
 
             hud.set_language('en')
             app.processEvents()
             dlg.repaint()
             assert 'Accessibility' in dlg.capture_title.text()
+            assert dlg.capture_help.height() >= dlg.capture_help.heightForWidth(dlg.capture_help.width())
             assert dlg.grab().save(str(screenshots_dir / '08-settings-macos-en.png'))
             dlg.close()
             hud.settings_dialog = None

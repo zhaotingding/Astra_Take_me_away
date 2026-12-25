@@ -8,7 +8,7 @@ from urllib.error import HTTPError
 
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QLabel,
-                               QProgressBar, QPushButton, QVBoxLayout)
+                               QLayout, QProgressBar, QPushButton, QVBoxLayout)
 import release
 from macos_platform import (LATIN_FONT_CSS, UI_FONT_CSS, login_item_enabled,
                             open_accessibility_settings, set_login_item)
@@ -39,8 +39,10 @@ class Settings(QDialog):
         self.checking = False
         self.next_check = 0
         self.setWindowTitle('Astra Take Me Away · 设置与更新')
-        self.setMinimumWidth(390)
+        self.setMinimumWidth(432 if sys.platform == 'darwin' else 390)
         body = QVBoxLayout(self)
+        if sys.platform == 'darwin':
+            body.setSizeConstraint(QLayout.SetFixedSize)
         body.setContentsMargins(22, 20, 22, 20)
         body.setSpacing(13)
         title = QLabel(f'Astra Take Me Away    v{release.VERSION}')
@@ -81,21 +83,24 @@ class Settings(QDialog):
         self.capture_title = QLabel()
         self.capture_title.setObjectName('capture')
         self.capture_title.setTextFormat(Qt.PlainText)
-        self.open_ax = QPushButton('打开辅助功能设置')
-        self.open_ax.clicked.connect(open_accessibility_settings)
-        self.open_ax.hide()
         self.retry = QPushButton('重试采集')
         self.retry.clicked.connect(self.retry_capture)
         capture_row.addWidget(self.capture_title)
         capture_row.addStretch()
-        capture_row.addWidget(self.open_ax)
         capture_row.addWidget(self.retry)
         body.addLayout(capture_row)
         self.capture_help = QLabel()
         self.capture_help.setWordWrap(True)
         self.capture_help.setTextFormat(Qt.PlainText)
-        self.capture_help.setMaximumWidth(372)
+        if sys.platform == 'darwin':
+            self.capture_help.setFixedWidth(388)
+        else:
+            self.capture_help.setMaximumWidth(372)
         body.addWidget(self.capture_help)
+        self.open_ax = QPushButton('打开辅助功能设置')
+        self.open_ax.clicked.connect(open_accessibility_settings)
+        self.open_ax.hide()
+        body.addWidget(self.open_ax)
         channel = QLabel('隔离测试频道' if release.TEST else f'GitHub  ·  {release.REPOSITORY}')
         channel.setObjectName('hint')
         body.addWidget(channel)
