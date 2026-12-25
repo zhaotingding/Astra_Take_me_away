@@ -149,14 +149,27 @@ internal static class InstallTransaction
         catch { File.Delete(path); throw; }
     }
 
-    static void Publish(string path, byte[] data, bool replace)
+    static void Publish(string path, byte[] data, bool replace, string previous = null)
     {
         string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         WriteNew(tmp, data);
         try
         {
-            if (replace) File.Replace(tmp, path, null);
-            else File.Move(tmp, path);
+            if (!replace) { File.Move(tmp, path); return; }
+            for (int attempt = 0; ; attempt++)
+            {
+                try { File.Replace(tmp, path, null); return; }
+                catch (IOException ex)
+                {
+                    // 登记文件偶尔会被短暂占用。只在原内容和待写入内容未变时重试。
+                    int code = ex.HResult & 0xffff;
+                    if (previous == null || attempt >= 20 || (code != 32 && code != 33 && code != 1175))
+                        throw;
+                    Trace("replace attempt=" + attempt + " error=" + code);
+                    Thread.Sleep(250);
+                    Require(ReadFile(path) == previous && ReadFile(tmp) == Convert.ToBase64String(data));
+                }
+            }
         }
         finally { if (File.Exists(tmp)) File.Delete(tmp); }
     }
@@ -354,7 +367,7 @@ internal static class InstallTransaction
             if (now == wanted) continue;
             Require(now == (forward ? was : item.Value));
             if (wanted == null) File.Delete(path);
-            else Publish(path, Convert.FromBase64String(wanted), now != null);
+            else Publish(path, Convert.FromBase64String(wanted), now != null, now);
             Require(ReadFile(path) == wanted);
         }
         foreach (var item in s.Changes)

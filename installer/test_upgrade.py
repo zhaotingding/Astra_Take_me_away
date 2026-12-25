@@ -219,9 +219,15 @@ def recovery_matrix():
         status(run(), 8)
     unchanged()
     print('PASS 23 locked uninstaller prevented metadata replacement')
-    status(run('registered'), 8)
+    offset = len(trace.read_text())
+    with deny_rename(DEST/'Uninstall.exe'):
+        p = run('registered')
+        until(lambda: 'replace attempt=1 ' in trace.read_text()[offset:])
+    # 解锁后必须完成登记，随后由故障注入触发回滚，不能用任意失败冒充通过。
+    status(p, 8)
+    assert 'TEST: registered' in trace.read_text()[offset:]
     unchanged()
-    print('PASS 23 registration rollback including uninstall binary, registry and shortcuts')
+    print('PASS 23 transient file lock retried, registration completed and rolled back')
 
     p = run('pause-registered')
     until(lambda: 'paused registered' in trace.read_text())
