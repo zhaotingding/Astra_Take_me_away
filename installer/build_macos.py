@@ -227,11 +227,10 @@ def freeze_macos_app(work: Path, version: str, arch: str, test: bool, pub: str) 
             raise RuntimeError(f'Missing required macOS bundle file: {item}')
 
     identity = os.environ.get('APPLE_CODESIGN_IDENTITY', '-').strip() or '-'
-    sign_cmd = ['codesign', '--force', '--deep', '--sign', identity]
-    if identity != '-':
-        sign_cmd.extend(['--options', 'runtime', '--timestamp'])
-    sign_cmd.append(str(final_bundle))
-    subprocess.run(sign_cmd, check=True)
+    extra_flags = ['--options', 'runtime', '--timestamp'] if identity != '-' else []
+    for helper in (macos_dir / 'AstraCaptureMac', macos_dir / 'node'):
+        subprocess.run(['codesign', '--force', '--sign', identity, *extra_flags, str(helper)], check=True)
+    subprocess.run(['codesign', '--force', '--deep', '--sign', identity, *extra_flags, str(final_bundle)], check=True)
     subprocess.run(['codesign', '--verify', '--deep', '--strict', str(final_bundle)], check=True)
     return final_bundle
 

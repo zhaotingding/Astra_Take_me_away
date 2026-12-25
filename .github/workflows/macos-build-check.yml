@@ -1,6 +1,9 @@
 name: macOS Build & Test Check
 
 on:
+  push:
+    branches:
+      - macos
   workflow_dispatch:
     inputs:
       test_version:
@@ -29,6 +32,12 @@ jobs:
         with:
           node-version: "24.11.1"
 
+      - name: Record Apple Silicon & macOS environment
+        run: |
+          uname -m
+          sysctl -n machdep.cpu.brand_string
+          sw_vers
+
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
@@ -47,20 +56,34 @@ jobs:
           bash tools/prepare-dubias.sh --node "$(command -v node)"
           python tools/prepare-context.py
 
-      - name: Verify Swift native collector compilation
+      - name: Compile native Swift collector
         run: |
           swiftc -O -target arm64-apple-macos13.0 \
             -framework AppKit -framework ApplicationServices \
             hud/macos_capture.swift -o /tmp/AstraCaptureMac
           /tmp/AstraCaptureMac && exit 1 || test $? -eq 2
 
-      - name: Run HUD unit test suite on macOS
-        env:
-          QT_QPA_PLATFORM: offscreen
+      - name: Run full HUD unit test suite on macOS
         run: |
           python -m unittest discover -s hud/tests -v
 
-      - name: Build isolated macOS .app + .dmg & verify signed manifest
+      - name: Build two isolated macOS .app + .dmg versions (0.0.9 and 0.1.0)
         run: |
-          python installer/build_macos.py --test-version "${{ inputs.test_version }}" --arch arm64
-          ls -lh "installer/dist/test-macos/${{ inputs.test_version }}-arm64/"
+          python installer/build_macos.py --test-version 0.0.9 --arch arm64
+          python installer/build_macos.py --test-version "${{ inputs.test_version || '0.1.0' }}" --arch arm64
+          ls -lh installer/dist/test-macos/*/
+
+      - name: Run live Cocoa HUD, screenshot & DMG loopback upgrade verification
+        run: |
+          python installer/verify_macos_cloud.py \
+            --artifacts-dir /tmp/astra-macos-artifacts \
+            --capture-bin /tmp/AstraCaptureMac \
+            --arch arm64
+
+      - name: Upload macOS verification screenshots & report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-verification-evidence
+          path: /tmp/astra-macos-artifacts/
+          retention-days: 14

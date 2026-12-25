@@ -38,11 +38,18 @@ fi
 MNT="$(mktemp -d "${TMPDIR:-/tmp}/astra-dmg.XXXXXX")"
 STAGE="${TARGET_APP}.staging.$$"
 BACKUP="${TARGET_APP}.backup.$$"
+HANDED_OFF=0
 
-cleanup() {
-  rm -rf "$STAGE" >/dev/null 2>&1 || true
+detach_dmg() {
   hdiutil detach "$MNT" -quiet >/dev/null 2>&1 || hdiutil detach "$MNT" -force -quiet >/dev/null 2>&1 || true
   rmdir "$MNT" >/dev/null 2>&1 || true
+}
+
+cleanup() {
+  if [[ "$HANDED_OFF" -eq 0 ]]; then
+    rm -rf "$STAGE" >/dev/null 2>&1 || true
+  fi
+  detach_dmg
 }
 trap cleanup EXIT
 
@@ -55,12 +62,14 @@ fi
 
 rm -rf "$STAGE"
 ditto "$SRC_APP" "$STAGE"
+detach_dmg
 xattr -dr com.apple.quarantine "$STAGE" >/dev/null 2>&1 || true
 if [[ ! -x "$STAGE/Contents/MacOS/AstraHUD" ]]; then
   exit 13
 fi
 
-# 2. Staging succeeded. Detach into background swap phase and ask active HUD to shut down.
+# 2. Staging succeeded. Hand off $STAGE to detached swap subshell and ask active HUD to shut down.
+HANDED_OFF=1
 (
   trap '' HUP
   "$TARGET_APP/Contents/MacOS/AstraHUD" --shutdown >/dev/null 2>&1 || kill -TERM "$OWNER_PID" >/dev/null 2>&1 || true
@@ -78,23 +87,31 @@ fi
   rm -rf "$BACKUP"
   if ! mv "$TARGET_APP" "$BACKUP"; then
     rm -rf "$STAGE" >/dev/null 2>&1 || true
-    open -n "$TARGET_APP" >/dev/null 2>&1 || true
+    open -n "$TARGET_APP" >/dev/null 2>&1 || nohup "$TARGET_APP/Contents/MacOS/AstraHUD" >/dev/null 2>&1 &
     exit 15
   fi
   if ! mv "$STAGE" "$TARGET_APP"; then
     mv "$BACKUP" "$TARGET_APP" >/dev/null 2>&1 || true
-    open -n "$TARGET_APP" >/dev/null 2>&1 || true
+    open -n "$TARGET_APP" >/dev/null 2>&1 || nohup "$TARGET_APP/Contents/MacOS/AstraHUD" >/dev/null 2>&1 &
     exit 16
   fi
   rm -rf "$BACKUP" >/dev/null 2>&1 || true
   mkdir -p "$DATA_ROOT"
   printf '[General]\nPendingProbe=update\n' > "${DATA_ROOT}/install-state.ini.tmp.$$"
   mv "${DATA_ROOT}/install-state.ini.tmp.$$" "${DATA_ROOT}/install-state.ini"
-  open -n "$TARGET_APP" >/dev/null 2>&1 || "$TARGET_APP/Contents/MacOS/AstraHUD" >/dev/null 2>&1 &
+  REAL_HOME="$(eval echo "~$(id -un)")"
+  if [[ "${HOME:-}" == "$REAL_HOME" ]] && open -n "$TARGET_APP" >/dev/null 2>&1; then
+    true
+  else
+    nohup "$TARGET_APP/Contents/MacOS/AstraHUD" >/dev/null 2>&1 &
+  fi
 ) >/dev/null 2>&1 &
 
-# Hold briefly so monitor_install sees a live installer until shutdown arrives.
+# Hold only while the old HUD process is still exiting so monitor_install sees a live installer.
 for _ in $(seq 1 140); do
+  if ! kill -0 "$OWNER_PID" >/dev/null 2>&1; then
+    break
+  fi
   sleep 0.1
 done
 '''
