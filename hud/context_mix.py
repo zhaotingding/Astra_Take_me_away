@@ -8,7 +8,14 @@ from pathlib import Path
 import sys
 
 
-RUNTIME = Path(__file__).resolve().parents[1] / 'context-runtime'
+def _context_runtime_dir() -> Path:
+    here = Path(__file__).resolve().parents[1]
+    if sys.platform == 'darwin' and here.name == 'Contents' and (here / 'Resources' / 'context-runtime').is_dir():
+        return here / 'Resources' / 'context-runtime'
+    return here / 'context-runtime'
+
+
+RUNTIME = _context_runtime_dir()
 # 对应固定版本 tiktoken 的 o200k_base 缓存名和公开词表摘要。
 VOCAB = 'fb374d419588a4632f3f557e76b4b70aebbca790'
 DIGEST = '446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d'

@@ -18,6 +18,7 @@ from dubias_local import (BATCH_TIMEOUT, PROBE_COUNT, MODEL_BANK_URL, BANK_ERROR
                           modelbank_task, pasted_samples, valid_bank_reply)
 from round_history import speed_name
 from auto_probe import BANK_REASONS, REVIEW, DEFAULT_PERCENT, GRADE_RULE, Probe, Turn, probe_time
+from macos_platform import MONO_FONT_CSS, UI_FONT_CSS
 
 
 DUBIAS_URL = 'https://lm.ikale.io/'
@@ -1375,7 +1376,7 @@ class ModelPanel(QDialog):
         accent, edge = t['accent'], t['dim']
         ink = '#0b1723' if QColor(accent).lightnessF() > .50 else '#ffffff'
         self.setStyleSheet(f"""
-            QWidget {{font-family: "Microsoft YaHei UI"; font-size: 12px; color:{fg};}}
+            QWidget {{font-family: {UI_FONT_CSS}; font-size: 12px; color:{fg};}}
             QWidget#shell {{background:{surface}; border:1px solid {edge}; border-radius:15px;}}
             QScrollArea, QScrollArea > QWidget > QWidget, QStackedWidget, QLabel {{background: transparent;}}
             QScrollArea > QWidget {{background:{surface};}}
@@ -1389,7 +1390,7 @@ class ModelPanel(QDialog):
             QFrame#rule {{background:{edge};}}
             QTreeWidget,QLineEdit,QPlainTextEdit,QComboBox,QPushButton,QSpinBox {{
                 background:{tile}; color:{fg}; border:1px solid {edge}; border-radius:7px; padding:6px 9px;}}
-            QPlainTextEdit {{padding:5px; font-family:"Consolas","Microsoft YaHei UI";}}
+            QPlainTextEdit {{padding:5px; font-family:{MONO_FONT_CSS};}}
             QComboBox::drop-down {{border:none; width:19px;}}
             QComboBox QAbstractItemView {{color:{fg}; background:{tile}; selection-background-color:{edge};}}
             QTreeWidget {{background:{surface}; padding:0; border-radius:6px; outline:0;}}

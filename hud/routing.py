@@ -25,7 +25,7 @@ def current_title_matches(sessions, titles):
 
 
 def needs_chat_selection(status):
-    return (status or '').startswith(('同名对话待识别', '同名标识冲突'))
+    return (status or '').startswith(('同名对话待识别', '同名标识冲突', '手动模式待选对话', '未发现本地会话日志'))
 
 class ActiveRoutes:
     def __init__(self):self.connected=False;self.routes={};self.version=0

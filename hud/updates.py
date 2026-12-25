@@ -1,14 +1,14 @@
-"""Fetch signed GitHub release metadata and stage a verified Windows x64 installer."""
+"""Fetch signed GitHub release metadata and stage a verified desktop installer."""
 import base64
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import tempfile
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from macos_platform import app_data_root
 import release
 
 
@@ -39,7 +39,7 @@ def verify(raw):
 
 def check():
     try:
-        request = Request(f'{release.BASE}/latest/download/{release.MANIFEST}',
+        request = Request(release.manifest_url(),
                           headers={'Cache-Control': 'no-cache', 'Pragma': 'no-cache'})
         with urlopen(request, timeout=12) as response:
             return verify(response.read(16384))
@@ -50,8 +50,8 @@ def check():
 
 
 def download(item, progress):
-    url = f"{release.BASE}/download/v{item['version']}/{item['file']}"
-    directory = Path(os.environ['LOCALAPPDATA']) / release.APP_ID / 'updates'
+    url = release.download_url(item['version'], item['file'])
+    directory = app_data_root() / 'updates'
     directory.mkdir(parents=True, exist_ok=True)
     destination = directory / item['file']
     digest = hashlib.sha256()

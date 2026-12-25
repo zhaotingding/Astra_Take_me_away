@@ -1,7 +1,5 @@
 """Forward an explicit open request to the single HUD for a local Codex home."""
-import ctypes
-from native_window import windows_dll
-from ctypes import wintypes
+from native_window import mutex_exists
 import hashlib
 import os
 from pathlib import Path
@@ -12,6 +10,7 @@ from lifecycle import runtime_dir
 from routing import UUID
 
 SHOW_PANEL = 'open-astra-panel'
+OPEN_HUD = 'open-standalone-hud'
 
 
 def instance_name(home):
@@ -27,14 +26,7 @@ class WidgetRequests:
         self.actions = {}
 
     def running(self):
-        kernel = windows_dll('kernel32')
-        kernel.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
-        kernel.OpenMutexW.restype = wintypes.HANDLE
-        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-        handle = kernel.OpenMutexW(0x00100000, False, 'Local\\' + self.name)
-        if handle:
-            kernel.CloseHandle(handle)
-        return bool(handle)
+        return mutex_exists(self.name)
 
     def send(self, thread_id, start):
         self.folder.mkdir(parents=True, exist_ok=True)

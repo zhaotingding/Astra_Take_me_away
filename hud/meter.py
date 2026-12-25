@@ -316,7 +316,7 @@ def find_codex():
         if not Path(override).is_file():
             raise ValueError("CODEX_USAGE_CODEX_BIN 指向的程序不存在")
         return override
-    if os.name == "nt":
+    if os.name == "nt" or sys.platform == "darwin":
         try:
             return str(desktop_codex())
         except FileNotFoundError:
@@ -372,7 +372,7 @@ def open_widget(thread_id, home=None, data=None):
         return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0), cwd=ROOT)
 
-    if os.name == 'nt':
+    if os.name == 'nt' or sys.platform == 'darwin':
         from widget_control import WidgetRequests
         pid, launched = WidgetRequests(Path(home or default_home()).resolve()).send(thread_id, start)
     else:

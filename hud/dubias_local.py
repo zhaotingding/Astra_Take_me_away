@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -14,11 +15,21 @@ from astra_watch import model_id, probe_effort
 from accounts import auth_signature
 from local_io import cli_version, desktop_codex as native_codex, write_json_atomic
 from lifecycle import KillJob
+from macos_platform import NO_WINDOW_FLAGS
 
 
-TOOLS = Path(__file__).resolve().parent.parent / 'dubias'
+def _dubias_paths() -> tuple[Path, Path]:
+    here = Path(__file__).resolve().parent.parent
+    if sys.platform == 'darwin' and here.name == 'Contents' and (here / 'Resources' / 'dubias').is_dir():
+        tools = here / 'Resources' / 'dubias'
+        mac_node = Path(sys.executable).resolve().with_name('node')
+        return tools, (mac_node if mac_node.is_file() else tools / 'node')
+    tools = here / 'dubias'
+    return tools, tools / ('node.exe' if os.name == 'nt' else 'node')
+
+
+TOOLS, NODE = _dubias_paths()
 CLI = TOOLS / 'node_modules' / 'lmfpd' / 'bin' / 'fpd.js'
-NODE = TOOLS / 'node.exe'
 PROBE_COUNT = 3
 REQUEST_TIMEOUT = 180
 # 三组并发，每组最多再取一道题，另留启动和计分时间。
@@ -329,11 +340,13 @@ def _provider_env(home, provider, env):
 def guard_subscription(home):
     """只验证桌面 CLI 的登录类型，避免用 API 密钥执行定时任务。"""
     env = {k: v for k, v in os.environ.items() if k.upper() in
-           ('SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'PATH')}
+           ('SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP',
+            'HOME', 'TMPDIR', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+            'PATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY')}
     env['CODEX_HOME'] = str(home)
     result = subprocess.run([str(native_codex(for_probe=True)), 'login', 'status'], cwd=home, env=env,
                             stdin=subprocess.DEVNULL, capture_output=True, timeout=6,
-                            creationflags=subprocess.CREATE_NO_WINDOW)
+                            creationflags=NO_WINDOW_FLAGS)
     return result.returncode == 0 and b'logged in using chatgpt' in (result.stdout + result.stderr).lower()
 
 
@@ -413,7 +426,9 @@ class Detection:
             # 不继承整套环境；自定义线路只按配置引用单个认证变量。
             allowed = {'SYSTEMROOT', 'WINDIR', 'PATH', 'PATHEXT', 'COMSPEC', 'USERPROFILE',
                        'USERNAME', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'PROGRAMDATA',
-                       'PROGRAMFILES', 'HOMEDRIVE', 'HOMEPATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'}
+                       'PROGRAMFILES', 'HOMEDRIVE', 'HOMEPATH', 'HOME', 'TMPDIR', 'USER',
+                       'LOGNAME', 'LANG', 'LC_ALL', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+                       'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY'}
             env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
             if not self.manual:
                 if self.bank_set:
@@ -426,10 +441,11 @@ class Detection:
                 if not self.bank_set:
                     env['ASTRA_REPLACE_REJECTED_SAMPLE'] = '1'
                 # 取消任务时，三个 CLI 的临时工作目录随批次一起回收。
-                env['TEMP'] = env['TMP'] = self.temp.name
+                env['TEMP'] = env['TMP'] = env['TMPDIR'] = self.temp.name
+            popen_extra = {'start_new_session': True} if os.name != 'nt' else {}
             self.proc = subprocess.Popen(command, cwd=self.temp.name, env=env, stdin=subprocess.DEVNULL,
                                          stdout=self.output, stderr=subprocess.DEVNULL,
-                                         creationflags=subprocess.CREATE_NO_WINDOW)
+                                         creationflags=NO_WINDOW_FLAGS, **popen_extra)
             self.job = KillJob(self.proc)
             if os.name == 'nt' and not self.job.handle:
                 raise OSError('无法管理抽测子进程')
@@ -535,13 +551,19 @@ class ModelBankRun:
         self.job = self.proc = None
         # 不传入 CODEX_HOME、密钥、用户浏览器配置或会话标识。
         allowed = {'SYSTEMROOT','WINDIR','PATH','PATHEXT','COMSPEC','USERPROFILE','APPDATA',
-                   'LOCALAPPDATA','PROGRAMDATA','PROGRAMFILES','PROGRAMFILES(X86)','PROGRAMW6432'}
+                   'LOCALAPPDATA','PROGRAMDATA','PROGRAMFILES','PROGRAMFILES(X86)','PROGRAMW6432',
+                   'LANG','LC_ALL','SSL_CERT_FILE','SSL_CERT_DIR',
+                   'HTTP_PROXY','HTTPS_PROXY','NO_PROXY','ALL_PROXY'}
         env = {k:v for k,v in os.environ.items() if k.upper() in allowed}
-        env['TMP'] = env['TEMP'] = self.temp.name
+        env['TMP'] = env['TEMP'] = env['TMPDIR'] = self.temp.name
+        if os.name != 'nt':
+            env['HOME'] = self.temp.name
+        popen_extra = {'start_new_session': True} if os.name != 'nt' else {}
         try:
             self.proc = subprocess.Popen([str(NODE), str(TOOLS/'modelbank.cjs')], cwd=self.root, env=env,
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+                                         stderr=subprocess.DEVNULL, creationflags=NO_WINDOW_FLAGS,
+                                         **popen_extra)
             self.job = KillJob(self.proc)
             if os.name == 'nt' and not self.job.handle:
                 raise OSError('无法管理浏览器进程')

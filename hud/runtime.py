@@ -11,7 +11,8 @@ import threading
 import time
 
 from local_io import StatusWriter
-from native_window import create_mutex, windows_dll
+from macos_platform import NO_WINDOW_FLAGS
+from native_window import close_mutex, create_mutex, windows_dll
 from accounts import AccountBoundary, QuotaReadings, auth_signature, recent_limit_events
 from astra_watch import visible_watch, watch_turn
 from catalog import CatalogRefresh, read_catalog
@@ -58,6 +59,10 @@ def snapshot_caption(at, now):
 
 # 状态文件和界面只能输出固定原因和数字状态码，不保存 stderr 或窗口内容。
 CAPTURE_FAILURES = {
+    'accessibility_denied': (
+        '需要辅助功能权限才能自动跟随',
+        '请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 Astra Take Me Away，授权后点击重试。未授权时仍可打开独立浮窗手动选择会话。',
+    ),
     'script_blocked': ('PowerShell 禁止运行采集脚本', '请使用内置采集组件的新版安装包。受管电脑请联系管理员。'),
     'blocked': ('Windows 拒绝启动采集组件', '请联系管理员检查应用运行限制和安全软件记录。'),
     'missing': ('找不到窗口采集组件', '请从项目发布页重新下载安装包进行修复。'),
@@ -68,7 +73,26 @@ CAPTURE_FAILURES = {
 }
 
 
+def capture_failure_copy(state):
+    title, hint = CAPTURE_FAILURES[state]
+    if sys.platform == 'darwin':
+        if state == 'blocked':
+            return 'macOS 拒绝启动采集组件', '请检查系统隐私与安全性拦截记录，确认应用未被隔离阻止。'
+        if state == 'uia':
+            return title, '请将 Codex 恢复到前台，并确认辅助功能权限正常。'
+    return title, hint
+
+
 def capture_command():
+    if sys.platform == 'darwin':
+        if getattr(sys, 'frozen', False):
+            mac_bin = Path(sys.executable).resolve().with_name('AstraCaptureMac')
+            target = mac_bin if mac_bin.is_file() else (ROOT / 'AstraCaptureMac')
+            return 'macos_bundled', [str(target), str(os.getpid())]
+        bundled = ROOT / 'AstraCaptureMac'
+        if bundled.is_file() and os.access(bundled, os.X_OK):
+            return 'macos_bundled', [str(bundled), str(os.getpid())]
+        return 'macos_swift', ['swift', str(ROOT / 'macos_capture.swift'), str(os.getpid())]
     if getattr(sys, 'frozen', False):
         # 安装版只使用同包的可执行文件，损坏或被限制时不改用脚本。
         return 'bundled', [str(ROOT / 'AstraCapture.exe'), str(os.getpid())]
@@ -113,6 +137,8 @@ class RuntimeEngine:
         self.notice = None
         self.loading_since = None
         self.catalog_busy = False
+        self.catalog_ready = False
+        self.standalone_panel = False
         self.catalog_cache = CatalogRefresh(self.meter.home)
         self.attached = False
         self.manual = False
@@ -238,12 +264,12 @@ class RuntimeEngine:
         if not self.lock_instance():
             self._ui_schedule(100, self.close)
             return False
-        if os.name == 'nt':
+        if os.name == 'nt' or sys.platform == 'darwin':
             self.open_requests = WidgetRequests(self.meter.home)
         self.monitor = IPCMonitor(lambda value: self._post_route_event('ipc', value))
         self.monitor.start()
         self.fetch_prices = True
-        if os.name == 'nt':
+        if os.name == 'nt' or sys.platform == 'darwin':
             threading.Thread(target=self.capture_loop, daemon=True).start()
         threading.Thread(target=self.initialize, args=(self.catalog_cache,), daemon=True).start()
         return True
@@ -278,13 +304,13 @@ class RuntimeEngine:
             self._post_route_event('catalog_event', (cache, 'read_notice', '历史索引读取失败 · ' + type(exc).__name__))
 
     def lock_instance(self):
-        if os.name != 'nt':
+        if os.name != 'nt' and sys.platform != 'darwin':
             return True
         handle = create_mutex(instance_name(self.meter.home))
         if not handle:
             return False
         if self.mutex:
-            windows_dll('kernel32').CloseHandle(self.mutex)
+            close_mutex(self.mutex)
         self.mutex = handle
         return True
 
@@ -422,7 +448,7 @@ class RuntimeEngine:
                     stderr=subprocess.STDOUT,
                     encoding='utf-8', errors='replace',
                     text=True,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
+                    creationflags=NO_WINDOW_FLAGS,
                 )
                 self.capture_heartbeat = time.monotonic()
                 self.capture = process
@@ -534,22 +560,39 @@ class RuntimeEngine:
 
     def on_capture_lost(self, message):
         # A dead collector cannot prove that the last observed chat is still
-        # foreground. Keep telemetry intact but hide it until a fresh frame arrives.
-        self.drag_end()
-        self.loading = True
+        # foreground. Keep telemetry intact but hide it until a fresh frame arrives
+        # unless the user explicitly opened the standalone local panel.
+        standalone = getattr(self, 'standalone_panel', False)
+        if not standalone:
+            self.drag_end()
         self.confirmed_thread = None
         self.reconnecting_thread = None
         self.proposed = None
-        self.app_active = False
-        self.hover = False
         self.no_hosts_since = None
-        if getattr(self, 'resident', False):
+        if getattr(self, 'resident', False) or standalone:
             self._detach_desktop()
         failure = message if isinstance(message, dict) else {'state': 'exited'}
         self.capture_info = []
         last = {k: failure[k] for k in ('state', 'backend', 'at', 'winerror', 'exit_code') if k in failure}
         self.capture_diagnostic = dict(failure, last_failure=last)
-        self.status = self.route_status = CAPTURE_FAILURES[failure['state']][0] + ' · 正在自动重连'
+        title = capture_failure_copy(failure['state'])[0]
+        if standalone:
+            self.app_active = True
+            if not self.follow and self.tail and not self.error:
+                self.loading = False
+                self.status = title + ' · 手动模式'
+            else:
+                self.loading = True
+                self.route_status = ('未发现本地会话日志 · 右键可手动固定'
+                                     if getattr(self, 'catalog_ready', False) and not self.sessions
+                                     else '手动模式待选对话 · 右键可手动固定')
+                self.status = title + ' · 正在自动重连'
+            self._ui_draw()
+            return
+        self.loading = True
+        self.app_active = False
+        self.hover = False
+        self.status = self.route_status = title + ' · 正在自动重连'
         self._ui_hide()
 
     def _small_overlay_covered(self, host):
@@ -572,10 +615,11 @@ class RuntimeEngine:
 
     def accept_frames(self, data):
         targets, minimized = data.get('targets'), data.get('minimized', 0)
-        failures = ['access_denied' if name == 'access_denied' else 'uia' for name in data.get('failures', [])]
+        failures = [name if name in ('access_denied', 'accessibility_denied') else 'uia'
+                    for name in data.get('failures', [])]
         state = 'connected'
         if not data.get('frames') and (data.get('error') or failures):
-            state = 'uia'
+            state = 'accessibility_denied' if 'accessibility_denied' in failures else 'uia'
         elif targets == 0:
             state = 'no_window'
         elif targets and targets == minimized:
@@ -594,16 +638,19 @@ class RuntimeEngine:
             for f in data.get('frames', [])
         ]
         frames = [f for f in data.get('frames', []) if f.get('is_codex')]
-        if state == 'uia':
+        if state in ('uia', 'accessibility_denied'):
             # 进程仍存活但没有可用窗口帧时，同样不能把上一条会话留在屏幕上。
             self.on_capture_lost(dict(self.capture_diagnostic, at=int(time.time())))
             return
+        standalone = getattr(self, 'standalone_panel', False)
         if data.get('targets') == 0 and not data.get('error') and not data.get('failures'):
             if getattr(self, 'no_hosts_since', None) is None:
                 self.no_hosts_since = time.monotonic()
-                if getattr(self, 'resident', False):
+                if getattr(self, 'resident', False) or standalone:
                     self._detach_desktop()
-            elif time.monotonic() - self.no_hosts_since >= 3 and not getattr(self, 'resident', False):
+            elif (time.monotonic() - self.no_hosts_since >= 3
+                  and not getattr(self, 'resident', False)
+                  and not standalone):
                 self.close()
                 return
         else:
@@ -639,6 +686,16 @@ class RuntimeEngine:
         # 采集帧可能早于切换窗口。隐藏后也检查，避免旧帧反复唤起置顶条。
         covered = self._small_overlay_covered(active[0] if len(active) == 1 else getattr(self, 'host', None))
         if covered or len(active) != 1 or active[0].get('lightweight'):
+            if standalone and (not self.follow or not self.ever_matched):
+                self.app_active = True
+                if not self.follow and self.tail and not self.error:
+                    self.loading = False
+                elif self.follow and not self.confirmed_thread:
+                    self.route_status = ('未发现本地会话日志 · 右键可手动固定'
+                                         if getattr(self, 'catalog_ready', False) and not self.sessions
+                                         else '等待 Codex 桌面版 · 也可手动选对话')
+                self._ui_draw()
+                return
             self.drag_end()
             self.app_active = False
             self._confirm_background_target(frames, data)
@@ -646,6 +703,9 @@ class RuntimeEngine:
             if covered or (not data.get('failures') and not data.get('error')):
                 self._ui_hide()
             return
+        if standalone and self.follow:
+            # 收到可信前台 Codex 窗口后平滑转入自动跟随，切出应用或最小化时正常避让。
+            self.standalone_panel = False
         frame = active[0]
         host_changed = bool(self.host and (self.host.get('hwnd'), self.host.get('pid'))
                             != (frame.get('hwnd'), frame.get('pid')))
@@ -1081,14 +1141,22 @@ class RuntimeEngine:
                 self.on_capture_lost(value)
                 continue
             if kind == 'sessions':
+                self.catalog_ready = True
                 self.sessions = value
                 if self.thread:
                     self.bind(self.thread)
+                elif getattr(self, 'standalone_panel', False) and self.follow and not self.host:
+                    self.route_status = ('未发现本地会话日志 · 右键可手动固定'
+                                         if not self.sessions else '手动模式待选对话 · 右键可手动固定')
             elif kind == 'catalog':
+                self.catalog_ready = True
                 known = {s['id']: s for s in self.sessions}
                 for row in value:
                     known[row['id']] = row
                 self.sessions = list(known.values())
+                if getattr(self, 'standalone_panel', False) and self.follow and not self.host and not self.thread:
+                    self.route_status = ('未发现本地会话日志 · 右键可手动固定'
+                                         if not self.sessions else '手动模式待选对话 · 右键可手动固定')
                 if self.tail:
                     row = known.get(self.thread)
                     if row:
@@ -1433,3 +1501,6 @@ class RuntimeEngine:
                 process.terminate()
             except OSError:
                 pass
+        if self.mutex:
+            close_mutex(self.mutex)
+            self.mutex = None

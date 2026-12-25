@@ -1,6 +1,7 @@
 """Modeless desktop settings and background update checks."""
 from http.client import HTTPException
 import subprocess
+import sys
 import time
 from threading import Thread
 from urllib.error import HTTPError
@@ -9,7 +10,9 @@ from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QLabel,
                                QProgressBar, QPushButton, QVBoxLayout)
 import release
-from runtime import CAPTURE_FAILURES
+from macos_platform import (LATIN_FONT_CSS, UI_FONT_CSS, login_item_enabled,
+                            open_accessibility_settings, set_login_item)
+from runtime import CAPTURE_FAILURES, capture_failure_copy
 from skins import SKINS
 from ui_language import LANGUAGES
 import updates
@@ -64,14 +67,28 @@ class Settings(QDialog):
         self.language_box.activated.connect(lambda index: hud.set_language(self.language_box.itemData(index)))
         language_row.addWidget(self.language_box)
         body.addLayout(language_row)
+        self.login_btn = None
+        if sys.platform == 'darwin':
+            login_row = QHBoxLayout()
+            login_row.addWidget(QLabel('登录时自动启动'))
+            login_row.addStretch()
+            self.login_btn = QPushButton()
+            self.login_btn.setMinimumWidth(156)
+            self.login_btn.clicked.connect(self.toggle_login_item)
+            login_row.addWidget(self.login_btn)
+            body.addLayout(login_row)
         capture_row = QHBoxLayout()
         self.capture_title = QLabel()
         self.capture_title.setObjectName('capture')
         self.capture_title.setTextFormat(Qt.PlainText)
+        self.open_ax = QPushButton('打开辅助功能设置')
+        self.open_ax.clicked.connect(open_accessibility_settings)
+        self.open_ax.hide()
         self.retry = QPushButton('重试采集')
         self.retry.clicked.connect(self.retry_capture)
         capture_row.addWidget(self.capture_title)
         capture_row.addStretch()
+        capture_row.addWidget(self.open_ax)
         capture_row.addWidget(self.retry)
         body.addLayout(capture_row)
         self.capture_help = QLabel()
@@ -82,8 +99,11 @@ class Settings(QDialog):
         channel = QLabel('隔离测试频道' if release.TEST else f'GitHub  ·  {release.REPOSITORY}')
         channel.setObjectName('hint')
         body.addWidget(channel)
+        preview_hint = ('开发预览 · 自动安装仅适用于 macOS 正式安装版'
+                        if sys.platform == 'darwin'
+                        else '开发预览 · 自动安装仅适用于 Windows 安装版')
         self.status = QLabel(f'启动时及每 {CHECK_SECONDS//60} 分钟检查一次稳定版' if getattr(hud, 'resident', False)
-                             else '开发预览 · 自动安装仅适用于 Windows 安装版')
+                             else preview_hint)
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.PlainText)
         body.addWidget(self.status)
@@ -94,6 +114,9 @@ class Settings(QDialog):
         self.progress.connect(self.bar.setValue)
         body.addWidget(self.bar)
         actions = QHBoxLayout()
+        self.open_hud = QPushButton('打开独立浮窗')
+        self.open_hud.clicked.connect(self.hud.open_standalone_panel)
+        actions.addWidget(self.open_hud)
         self.refresh = QPushButton('检查更新')
         self.refresh.clicked.connect(self.check)
         actions.addWidget(self.refresh)
@@ -106,6 +129,7 @@ class Settings(QDialog):
         self.apply_theme()
         self.ui.apply(self)
         self.sync_language()
+        self.sync_login_item()
         self.refresh_capture()
         self.result.connect(self.finish)
         self.timer = QTimer(self)
@@ -119,7 +143,19 @@ class Settings(QDialog):
         self.language_box.setCurrentIndex(self.language_box.findData(self.hud.language))
         for i, title in enumerate(SKINS.values()):
             self.theme.setItemText(i, self.ui(title))
+        self.sync_login_item()
         self.adjustSize()
+
+    def sync_login_item(self):
+        if self.login_btn is not None:
+            self.ui.set(self.login_btn, '✓ 已开启' if login_item_enabled() else '未开启')
+
+    def toggle_login_item(self):
+        try:
+            set_login_item(not login_item_enabled())
+        except OSError:
+            self.ui.set(self.status, '无法更新登录启动项，请检查系统目录权限。')
+        self.sync_login_item()
 
     def apply_theme(self):
         self.theme.setCurrentIndex(self.theme.findData(self.hud.skin))
@@ -127,8 +163,8 @@ class Settings(QDialog):
         ink = '#091b19' if t['dark'] else '#ffffff'
         self.setStyleSheet(f"""
             QDialog {{background:{t['surface']}}}
-            QLabel, QPushButton, QComboBox, QAbstractItemView {{color:{t['fg']};font:13px 'Microsoft YaHei UI'}}
-            QLabel#name {{font:bold 17px 'Segoe UI'; color:{t['accent']}}}
+            QLabel, QPushButton, QComboBox, QAbstractItemView {{color:{t['fg']};font:13px {UI_FONT_CSS}}}
+            QLabel#name {{font:bold 17px {LATIN_FONT_CSS}; color:{t['accent']}}}
             QLabel#hint {{color:{t['muted']};font-size:12px}}
             QLabel#capture {{font-weight:bold}}
             QPushButton, QComboBox, QAbstractItemView {{background:{t['tile']};border:1px solid {t['dim']};
@@ -145,12 +181,15 @@ class Settings(QDialog):
         state = diag.get('state')
         failed = state in CAPTURE_FAILURES
         if failed:
-            title, hint = CAPTURE_FAILURES[state]
+            title, hint = capture_failure_copy(state)
             code = diag.get('winerror')
-            label = 'Windows 错误 ' + str(code) if code is not None else ''
+            label = ('Windows 错误 ' + str(code)) if (code is not None and sys.platform != 'darwin') else ''
             if diag.get('exit_code') is not None:
                 label = '退出码 ' + str(diag['exit_code'])
-            detail = '实时浮窗暂时隐藏，正在自动重连。' + hint
+            prefix = ('辅助功能未就绪，可先点下方「打开独立浮窗」手动选对话。'
+                      if state == 'accessibility_denied'
+                      else '实时浮窗暂时隐藏，正在自动重连。')
+            detail = prefix + hint
             detail += '\n诊断码  ' + state + (' · ' + label if label else '')
         elif state == 'no_window':
             title, detail = '等待 Codex 桌面版', '请打开 Codex 桌面版并进入一条对话，浮窗会自动显示。'
@@ -160,6 +199,7 @@ class Settings(QDialog):
             title, detail = '已连接 Codex', '切回 Codex 对话即可查看浮窗。点击输入栏的速率条可展开面板。'
         else:
             title, detail = '正在检测 Codex 窗口…', '检测完成后将自动连接。'
+        self.open_ax.setVisible(sys.platform == 'darwin' and state == 'accessibility_denied')
         if (self.ui(title), self.ui(detail)) == (self.capture_title.text(), self.capture_help.text()):
             return
         self.ui.set(self.capture_title, title)
@@ -182,6 +222,7 @@ class Settings(QDialog):
 
     def present(self):
         self.apply_theme()
+        self.sync_login_item()
         self.refresh_capture()
         # 重新打开时恢复最小化的窗口，并跟随浮窗所在屏幕。
         self.showNormal()
@@ -257,20 +298,30 @@ class Settings(QDialog):
             self.ui.set(self.status, '抽测尚未结束，已暂停更新。完成后请重试。')
         else:
             try:
-                self.installer = subprocess.Popen([str(value), '/S', '/UPDATE'])
+                if sys.platform == 'darwin':
+                    from macos_updater import launch_macos_update
+                    self.installer = launch_macos_update(value)
+                else:
+                    self.installer = subprocess.Popen([str(value), '/S', '/UPDATE'])
                 self.ui.set(self.status, '校验通过，正在安装并重启…')
                 self.monitor_install()
                 return
             except OSError:
-                self.ui.set(self.status, '无法启动安装包，请检查 Windows 权限后重试。')
+                msg = ('无法启动安装包，请检查系统权限后重试。'
+                       if sys.platform == 'darwin'
+                       else '无法启动安装包，请检查 Windows 权限后重试。')
+                self.ui.set(self.status, msg)
         self.working = False
         self.refresh.setEnabled(True)
         self.install.setVisible(bool(self.hud.update_available and getattr(self.hud, 'resident', False)))
         self.adjustSize()
 
     def monitor_install(self):
-        # NSIS asks this instance to close only after staging the replacement.
+        # Installer asks this instance to close only after staging the replacement.
         if self.installer.poll() is None:
             QTimer.singleShot(500, self, self.monitor_install)
         else:
-            self.finish(None, '安装未完成，请检查磁盘空间、抽测和安装目录后重试。')
+            msg = ('安装未完成，请检查磁盘空间、抽测和应用目录权限后重试。'
+                   if sys.platform == 'darwin'
+                   else '安装未完成，请检查磁盘空间、抽测和安装目录后重试。')
+            self.finish(None, msg)

@@ -1,6 +1,7 @@
 """Local release signing. Only the public key goes into the desktop build."""
 import base64
 import ctypes as ct
+import os
 from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -29,7 +30,24 @@ def dpapi(value, protect):
         free(result.data)
 
 
+def _posix_key(test=False, create=False):
+    if not test and os.environ.get('ASTRA_RELEASE_PRIVATE_KEY'):
+        raw = base64.b64decode(os.environ['ASTRA_RELEASE_PRIVATE_KEY'].strip(), validate=True)
+        return Ed25519PrivateKey.from_private_bytes(raw)
+    folder = Path.home() / '.astra-publisher'
+    path = folder / ('test.key' if test else 'release.key')
+    if create and not path.exists():
+        folder.mkdir(mode=0o700, exist_ok=True)
+        secret = Ed25519PrivateKey.generate().private_bytes_raw()
+        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(secret)
+    return Ed25519PrivateKey.from_private_bytes(path.read_bytes())
+
+
 def key(test=False, create=False):
+    if os.name != 'nt':
+        return _posix_key(test=test, create=create)
     path = Path.home() / '.astra-publisher' / ('test.dpapi' if test else 'release.dpapi')
     if create and not path.exists():
         path.parent.mkdir(exist_ok=True)

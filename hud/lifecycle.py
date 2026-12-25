@@ -17,6 +17,9 @@ import time
 RUN_NAME='CodexUsagePixelMeter'
 
 def runtime_dir():
+    if sys.platform == 'darwin':
+        from macos_platform import app_data_root
+        return app_data_root() / 'runtime'
     base=Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'.local/share')))
     target=base/'CodexUsagePixelMeter'
     if target.exists():return target.resolve()
@@ -74,7 +77,12 @@ class KillJob:
     """Close/terminate this job to reclaim the widget and its collector subprocesses."""
     def __init__(self,process):
         self.handle=None
-        if os.name!='nt':return
+        self._posix=None
+        if os.name!='nt':
+            from macos_platform import PosixProcessGroup
+            self._posix=PosixProcessGroup(process)
+            self.handle=self._posix.handle
+            return
         k=self.k=windows_dll('kernel32')
         class Basic(ctypes.Structure):
             _fields_=[('a',ctypes.c_int64),('b',ctypes.c_int64),('flags',wintypes.DWORD),('min',ctypes.c_size_t),('max',ctypes.c_size_t),('count',wintypes.DWORD),('affinity',ctypes.c_size_t),('priority',wintypes.DWORD),('scheduling',wintypes.DWORD)]
@@ -88,6 +96,10 @@ class KillJob:
             self.handle=handle
         elif handle:k.CloseHandle(handle)
     def close(self):
+        if self._posix is not None:
+            self._posix.close()
+            self.handle=None
+            return
         if self.handle:self.k.CloseHandle(self.handle);self.handle=None
 
 def request_close(pid):

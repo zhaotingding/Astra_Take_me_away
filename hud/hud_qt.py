@@ -38,6 +38,7 @@ from hud_model import (
     DETAIL_WIDTH, METRICS_HEIGHT, VIEW_MODES, DISPLAY_GROUPS, context_rows, cost_buttons, cost_detail_layout,
     detail_layout, hud_dimensions,
 )
+from macos_platform import configure_macos_overlay
 from native_window import apply_acrylic, configure_hwnd, show_hwnd_noactivate
 from placement import OverlayPlacement
 from sizing import compute_drag_resize, effective_scale
@@ -125,7 +126,9 @@ class GuardPoller:
         proc.setStandardErrorFile(QProcess.nullDevice())
         env = QProcessEnvironment()
         for key in ('SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP',
-                    'PATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'):
+                    'HOME', 'TMPDIR', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+                    'PATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY',
+                    'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy'):
             if key in os.environ:
                 env.insert(key, os.environ[key])
         env.insert('CODEX_HOME', str(home))
@@ -225,7 +228,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if not self.closed:
             self.pump_queue()
 
-    def __init__(self, thread=None, home=None, data=None, start_services=True, demo=False):
+    def __init__(self, thread=None, home=None, data=None, start_services=True, demo=False, standalone=False):
         QWidget.__init__(self)
         self._init_runtime_state(thread=thread, home=home, data=data)
         self.ui = Language(self.language)
@@ -237,6 +240,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         )
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        if sys.platform == 'darwin':
+            self.setAttribute(Qt.WA_MacAlwaysShowToolWindow, True)
         self.setMouseTracking(True)
         self._ui_set_title('Codex 用量浮窗' + (' · 体验预览' if demo else (' · ' + thread[:8] if thread else '')))
 
@@ -332,6 +337,10 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._tick_timer.start()
             self._poll_timer.start()
             self._catalog_timer.start()
+            if standalone:
+                self.open_standalone_panel()
+        elif standalone:
+            self.open_standalone_panel()
 
     def nativeEvent(self, eventType, message):
         if os.name == 'nt' and eventType == b'windows_generic_MSG':
@@ -341,6 +350,9 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         return super().nativeEvent(eventType, message)
 
     def _ensure_native_style(self):
+        if sys.platform == 'darwin':
+            self.native_handle = configure_macos_overlay(int(self.winId()))
+            return
         if os.name != 'nt':
             return
         try:
@@ -817,7 +829,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 self.update_composer_dots(self._paint_snapshot['composer'][2])
             allowed = self._sampling_windows()
             inside = self._pointer_inside()
-            fg_ok = self._demo_mode or (not self.host) or (self.desktop_colors.foreground() in allowed)
+            fg_ok = (self._demo_mode or (not self.host) or (not self.desktop_colors.available)
+                     or (self.desktop_colors.foreground() in allowed))
             self._set_hover(inside and fg_ok)
             # Token 数与色段边界会在指针静止时发生变化。
             if (inside and fg_ok and self._press_pos is None and not self._menu_open
@@ -1328,6 +1341,21 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._watch_dialog = None
         super().reset_account()
 
+    def open_standalone_panel(self):
+        """打开独立浮窗（不伪造宿主窗口，无辅助功能时亦可手动选本地会话）。"""
+        self.standalone_panel = True
+        self.app_active = True
+        if self.view_mode in ('auto', 'floating') and not self.panel_open:
+            self.composer_clicked = True
+            self.panel_open = True
+        if not self.host:
+            if self.follow and not self.confirmed_thread:
+                self.route_status = ('未发现本地会话日志 · 右键可手动固定'
+                                     if self.catalog_ready and not self.sessions
+                                     else '手动模式待选对话 · 右键可手动固定')
+            self.position(self._placement_frame())
+        self.show_overlay()
+
     def show_centered_panel(self):
         self.show_model_watch(centered=True)
 
@@ -1494,9 +1522,9 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             app.quit()
 
 
-def run_qt_hud(thread=None, home=None, data=None, demo=False):
+def run_qt_hud(thread=None, home=None, data=None, demo=False, standalone=False):
     app = QApplication.instance() or QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    window = QtHUDWindow(thread=thread, home=home, data=data, demo=demo)
+    window = QtHUDWindow(thread=thread, home=home, data=data, demo=demo, standalone=standalone)
     app.exec()
     return getattr(window, 'exit_code', 0)

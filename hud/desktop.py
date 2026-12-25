@@ -1,4 +1,4 @@
-"""Per-user Windows standalone entry. Keep the overlay in the same process as settings."""
+"""Per-user standalone desktop entry. Keep the overlay in the same process as settings."""
 import ctypes
 import json
 import os
@@ -10,11 +10,12 @@ import traceback
 
 import release
 from local_io import write_json_atomic
+from macos_platform import NO_WINDOW_FLAGS, app_data_root, show_startup_error
 from native_window import create_mutex
 from lifecycle import runtime_dir, stop_watcher
-from widget_control import WidgetRequests, SHOW_PANEL
+from widget_control import OPEN_HUD, SHOW_PANEL, WidgetRequests
 
-ROOT = Path(os.environ['LOCALAPPDATA']) / release.APP_ID
+ROOT = app_data_root()
 OPEN = release.APP_ID + '-settings'
 STOP = release.APP_ID + '-shutdown'
 LAUNCHER = release.APP_ID + '-launcher'
@@ -35,6 +36,8 @@ def profile():
 
 
 def legacy_handoff(data, restore=False):
+    if os.name != 'nt':
+        return
     old = runtime_dir()
     if release.TEST or data != (old/'data').resolve():
         return
@@ -43,7 +46,7 @@ def legacy_handoff(data, restore=False):
         if stop.exists() and stop.read_text() == release.APP_ID:
             stop.unlink()
             subprocess.run(['schtasks.exe', '/Run', '/TN', 'CodexUsagePixelMeter'],
-                           creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+                           creationflags=NO_WINDOW_FLAGS, check=True)
     elif not stop.exists():
         status = old/'data'/'widget-status.json'
         if status.is_file():
@@ -71,7 +74,7 @@ def launch_resident():
     failures = 0
     while True:
         start = time.monotonic()
-        code = subprocess.call([*command, '--background'], creationflags=subprocess.CREATE_NO_WINDOW)
+        code = subprocess.call([*command, '--background'], creationflags=NO_WINDOW_FLAGS)
         if code in (0, 10):
             return 0
         if time.monotonic() - start >= 60:
@@ -106,18 +109,25 @@ def main():
     legacy_handoff(data)
     background = '--background' in sys.argv
     panel = '--panel' in sys.argv
+    standalone = '--standalone' in sys.argv
     if ipc.running():
         if not background:
-            ipc.send(SHOW_PANEL if panel else OPEN, lambda: None)
+            target = SHOW_PANEL if panel else (OPEN_HUD if (standalone or sys.platform == 'darwin') else OPEN)
+            ipc.send(target, lambda: None)
         return 0
 
-    from PySide6.QtCore import QSettings, QTimer
+    from PySide6.QtCore import QEvent, QObject, QSettings, QTimer
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(release.APP_ID)
+    if os.name == 'nt':
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(release.APP_ID)
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    app.setWindowIcon(QIcon(str(Path(__file__).with_name('astra.ico'))))
+    for icon_name in ('astra.icns', 'astra.png', 'astra.ico'):
+        icon_path = Path(__file__).with_name(icon_name)
+        if icon_path.is_file():
+            app.setWindowIcon(QIcon(str(icon_path)))
+            break
     from hud_qt import QtHUDWindow
     from update_panel import Settings, busy
     hud = QtHUDWindow(home=home, data=data)
@@ -125,8 +135,13 @@ def main():
         return 0
     hud.resident = True
     if getattr(sys, 'frozen', False):
-        key = rf'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\{release.APP_ID}'
-        hud.arm_install_probe(QSettings(key, QSettings.Registry32Format))
+        if os.name == 'nt':
+            key = rf'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\{release.APP_ID}'
+            hud.arm_install_probe(QSettings(key, QSettings.Registry32Format))
+        elif sys.platform == 'darwin':
+            hud.arm_install_probe(QSettings(str(ROOT / 'install-state.ini'), QSettings.IniFormat))
+    elif sys.platform == 'darwin' and (ROOT / 'install-state.ini').is_file():
+        hud.arm_install_probe(QSettings(str(ROOT / 'install-state.ini'), QSettings.IniFormat))
     hud.settings_dialog = Settings(hud)
 
     def shutdown():
@@ -136,19 +151,41 @@ def main():
             return
         QTimer.singleShot(0, hud, hud.close)
 
-    hud.open_requests.actions.update({OPEN: hud.show_settings, STOP: shutdown})
+    def reopen_hud():
+        hud.open_standalone_panel()
+        if sys.platform == 'darwin':
+            hud.show_settings()
+
+    hud.open_requests.actions.update({OPEN: hud.show_settings, OPEN_HUD: reopen_hud, STOP: shutdown})
+    if sys.platform == 'darwin':
+        class _ReopenFilter(QObject):
+            def eventFilter(self, watched, event):
+                if (event.type() == QEvent.ApplicationActivate and not hud.closed
+                        and not hud.visible
+                        and not (hud.settings_dialog and hud.settings_dialog.isVisible())
+                        and not (hud._watch_dialog and hud._watch_dialog.isVisible())):
+                    hud.open_standalone_panel()
+                return False
+        reopen_filter = _ReopenFilter(app)
+        app.installEventFilter(reopen_filter)
+
     if panel:
         hud.show_centered_panel()
+    elif standalone:
+        hud.open_standalone_panel()
     elif not background:
+        if sys.platform == 'darwin':
+            hud.open_standalone_panel()
         hud.show_settings()
     receipt = dict(version=release.VERSION, pid=os.getpid(), theme=hud.skin, data=str(data),
                    exe=sys.executable, mode=hud.auto_probe.mode)
     write_json_atomic(ROOT/'instance.json', receipt)
-    for file in (ROOT/'updates').glob(f'{release.APP_ID}-*-windows-x64.exe'):
-        try:
-            file.unlink()
-        except OSError:
-            pass  # The installer may still be exiting.
+    for pattern in (f'{release.APP_ID}-*-windows-x64.exe', f'{release.APP_ID}-*-macos-*.dmg'):
+        for file in (ROOT/'updates').glob(pattern):
+            try:
+                file.unlink()
+            except OSError:
+                pass  # The installer may still be exiting.
     if release.TEST:
         from test_driver import observe
         observe(hud, ROOT)
@@ -159,7 +196,11 @@ if __name__ == '__main__':
     try:
         sys.exit(main())
     except Exception as exc:
-        (ROOT/'startup-error.log').write_text(traceback.format_exc(), encoding='utf-8')
+        try:
+            ROOT.mkdir(parents=True, exist_ok=True)
+            (ROOT/'startup-error.log').write_text(traceback.format_exc(), encoding='utf-8')
+        except OSError:
+            pass
         if not {'--shutdown', '--restore', '--startup', '--background'} & set(sys.argv):
-            ctypes.windll.user32.MessageBoxW(None, str(exc), 'Astra Take Me Away', 16)
+            show_startup_error(str(exc), 'Astra Take Me Away')
         sys.exit(1)

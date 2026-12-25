@@ -26,6 +26,7 @@ from hud_model import QUOTA_ROW_HEIGHT, compact_tokens, format_duration_ms, quot
 from hud_model import short_duration, speed_label
 from hud_model import CONTEXT_ROW, GREEN, GREEN_LIGHT, TOP_COLORS, context_rows, context_segments, context_tooltip, trend_color
 from hud_model import HUD_NAME, cost_buttons
+from macos_platform import ui_font_family
 from pixel import GLYPHS, digit_cells
 from skins import SKINS
 import release
@@ -40,8 +41,8 @@ def _qcolor(hex_str, alpha=255):
 
 
 def _inline_speed_font():
-    # 桌面端模型选择器为 Segoe UI Regular，字号随输入栏的实际行高缩放。
-    font = QFont('Segoe UI')
+    # 桌面端模型选择器为常规无衬线体，字号随输入栏的实际行高缩放。
+    font = QFont(ui_font_family('latin'))
     font.setWeight(QFont.Normal)
     font.setPixelSize(15)
     font.setHintingPreference(QFont.PreferNoHinting)
@@ -66,7 +67,7 @@ class HUDPainting:
     @staticmethod
     @lru_cache(maxsize=64)
     def _font(size, bold=False, mono=False, medium=False):
-        family = 'Consolas' if mono else 'Microsoft YaHei UI'
+        family = ui_font_family('mono' if mono else 'ui')
         f = QFont(family)
         f.setPixelSize(max(7, int(round(size))))
         if bold:

@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 from accounts import GUARD_ACTIONS, GUARD_PERIODS, POLL_SECONDS
 from hud_model import (DISPLAY_GROUPS, GREEN, PACE_LABELS, PHRASE_LIMIT, VIEW_MODES,
                        display_options, quota_color, trend_color)
+from macos_platform import LATIN_FONT_CSS, UI_FONT_CSS, ui_font_family
 from native_window import configure_hwnd
 from skins import SKINS
 from ui_language import LANGUAGES
@@ -64,7 +65,7 @@ class _TooltipBubble(QWidget):
         self._bg = '#0f172a'
         self._fg = '#f8fafc'
         self._border = '#334155'
-        font = QFont('Microsoft YaHei UI')
+        font = QFont(ui_font_family('ui'))
         font.setPixelSize(12)
         self.setFont(font)
         self._flags = Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap | Qt.TextWrapAnywhere
@@ -161,7 +162,7 @@ class _ChatPickerDialog(QWidget):
 
         top = QHBoxLayout()
         title = QLabel('选择绑定对话')
-        title.setStyleSheet(f"color:{fg}; font-family:'Microsoft YaHei UI'; font-size:13px; font-weight:600; background:transparent;")
+        title.setStyleSheet(f"color:{fg}; font-family:{UI_FONT_CSS}; font-size:13px; font-weight:600; background:transparent;")
         top.addWidget(title)
         top.addStretch(1)
         close_btn = QPushButton('×')
@@ -179,7 +180,7 @@ class _ChatPickerDialog(QWidget):
         self._follow_btn.setCursor(Qt.PointingHandCursor)
         self._follow_btn.setStyleSheet(
             f"QPushButton{{color:{accent if follow else fg};background:{tile};border:1px solid {accent if follow else border_rgba};"
-            f"border-radius:8px;padding:7px 10px;text-align:left;font-family:'Microsoft YaHei UI';font-size:12px;font-weight:600;}}"
+            f"border-radius:8px;padding:7px 10px;text-align:left;font-family:{UI_FONT_CSS};font-size:12px;font-weight:600;}}"
             f"QPushButton:hover{{border:1px solid {accent};}}"
         )
         self._follow_btn.clicked.connect(self._pick_follow)
@@ -189,7 +190,7 @@ class _ChatPickerDialog(QWidget):
         self._search.setPlaceholderText('搜索对话标题或 ID…')
         self._search.setStyleSheet(
             f"QLineEdit{{color:{fg};background:{tile};border:1px solid {border_rgba};border-radius:8px;"
-            f"padding:6px 10px;font-family:'Microsoft YaHei UI';font-size:12px;}}"
+            f"padding:6px 10px;font-family:{UI_FONT_CSS};font-size:12px;}}"
             f"QLineEdit:focus{{border:1px solid {accent};}}"
         )
         self._search.textChanged.connect(self._populate)
@@ -198,7 +199,7 @@ class _ChatPickerDialog(QWidget):
         self._list = QListWidget()
         self._list.setCursor(Qt.PointingHandCursor)
         self._list.setStyleSheet(
-            f"QListWidget{{background:transparent;border:none;outline:none;color:{fg};font-family:'Microsoft YaHei UI';font-size:12px;}}"
+            f"QListWidget{{background:transparent;border:none;outline:none;color:{fg};font-family:{UI_FONT_CSS};font-size:12px;}}"
             f"QListWidget::item{{padding:7px 9px;border-radius:7px;margin-bottom:2px;}}"
             f"QListWidget::item:hover{{background:{tile};}}"
             f"QListWidget::item:selected{{background:{tile};color:{accent};}}"
@@ -207,7 +208,7 @@ class _ChatPickerDialog(QWidget):
         root.addWidget(self._list, 1)
 
         hint = QLabel('单击任意对话即固定；按 Esc 关闭')
-        hint.setStyleSheet(f"color:{muted}; font-family:'Microsoft YaHei UI'; font-size:10.5px; background:transparent;")
+        hint.setStyleSheet(f"color:{muted}; font-family:{UI_FONT_CSS}; font-size:10.5px; background:transparent;")
         root.addWidget(hint)
         self.ui.apply(self)
         self._populate('')
@@ -465,7 +466,7 @@ class QuotaGuardDialog(_ScrollableSettings):
         tint = f'rgba({accent.red()},{accent.green()},{accent.blue()},0.14)'
         self.setStyleSheet(self.scroll_style(t) + f"""
             QDialog {{background:{t['surface']}}}
-            QLabel, QPushButton {{font:12px 'Microsoft YaHei UI';color:{t['muted']}}}
+            QLabel, QPushButton {{font:12px {UI_FONT_CSS};color:{t['muted']}}}
             QLabel#title {{font-size:16px;font-weight:bold;color:{t['fg']}}}
             QLabel#name {{font-size:13px;font-weight:bold;color:{t['fg']}}}
             QLabel#info {{background:{t['tile']};border-radius:7px;padding:10px;color:{t['fg']}}}
@@ -609,7 +610,7 @@ class DisplayDialog(_ScrollableSettings):
         tint = f'rgba({accent.red()},{accent.green()},{accent.blue()},0.13)'
         self.setStyleSheet(self.scroll_style(t) + f"""
             QDialog {{background:{t['surface']}}}
-            QLabel, QPushButton, QLineEdit {{font:12px 'Microsoft YaHei UI';color:{t['muted']}}}
+            QLabel, QPushButton, QLineEdit {{font:12px {UI_FONT_CSS};color:{t['muted']}}}
             QLabel#heading {{color:{t['fg']};font-size:14px;font-weight:bold}}
             QPushButton, QLineEdit {{border:1px solid {t['dim']};border-radius:6px;
                 background:{t['tile']};padding:5px 4px;min-height:17px}}
@@ -711,6 +712,7 @@ class DialogActions:
         if self.selector:
             self.selector.raise_()
             return
+        self.start_catalog_refresh()
         self._tooltip.hide()
         picker = _ChatPickerDialog(
             parent=self,
@@ -752,7 +754,7 @@ class DialogActions:
         menu.setAttribute(Qt.WA_DeleteOnClose)
         menu.setStyleSheet(
             f"QMenu{{background:{theme['surface']};border:1px solid {theme['dim']};padding:5px;}}"
-            f"QMenu::item{{color:{theme['accent']};font:12px 'Segoe UI';padding:7px 10px;}}"
+            f"QMenu::item{{color:{theme['accent']};font:12px {LATIN_FONT_CSS};padding:7px 10px;}}"
             f"QMenu::item:selected{{background:{theme['tile']};}}")
         intro = QLabel(
             f"<b>AntTrail · 蚁径</b>　<span style='color:{theme['accent']}'>一蚁探路，群蚁成径。</span>"
@@ -763,7 +765,7 @@ class DialogActions:
         intro.setText(self.ui(intro.text()))
         intro.setFixedWidth(300)
         intro.setWordWrap(True)
-        intro.setStyleSheet(f"color:{theme['fg']};font:12px 'Microsoft YaHei UI';padding:8px 10px;")
+        intro.setStyleSheet(f"color:{theme['fg']};font:12px {UI_FONT_CSS};padding:8px 10px;")
         description = QWidgetAction(menu)
         description.setDefaultWidget(intro)
         menu.addAction(description)
@@ -813,7 +815,7 @@ class DialogActions:
         menu = QMenu(self)
         menu.setStyleSheet(
             f"QMenu{{background-color:{theme['surface']};color:{theme['fg']};border:1px solid {b_rgba};"
-            f"border-radius:10px;padding:5px;font-family:'Microsoft YaHei UI';font-size:12px;}}"
+            f"border-radius:10px;padding:5px;font-family:{UI_FONT_CSS};font-size:12px;}}"
             f"QMenu::item{{padding:6px 18px 6px 12px;border-radius:6px;}}"
             f"QMenu::item:selected{{background-color:{theme['tile']};color:{theme['accent']};}}"
             f"QMenu::item:disabled{{color:{theme['faint']};}}"

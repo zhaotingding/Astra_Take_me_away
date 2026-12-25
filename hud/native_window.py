@@ -15,7 +15,8 @@ def windows_dll(name):
 
 def create_mutex(name):
     if os.name != 'nt':
-        return True
+        from macos_platform import acquire_posix_lock
+        return acquire_posix_lock(name)
     kernel = windows_dll('kernel32')
     kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
     kernel.CreateMutexW.restype = wintypes.HANDLE
@@ -28,6 +29,31 @@ def create_mutex(name):
         kernel.CloseHandle(handle)
         return None
     return handle
+
+
+def close_mutex(handle):
+    if not handle:
+        return
+    if os.name == 'nt':
+        kernel = windows_dll('kernel32')
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.CloseHandle(handle)
+    elif hasattr(handle, 'close'):
+        handle.close()
+
+
+def mutex_exists(name):
+    if os.name != 'nt':
+        from macos_platform import is_posix_lock_held
+        return is_posix_lock_held(name)
+    kernel = windows_dll('kernel32')
+    kernel.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel.OpenMutexW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenMutexW(0x00100000, False, 'Local\\' + name)
+    if handle:
+        kernel.CloseHandle(handle)
+    return bool(handle)
 
 
 WS_EX_APPWINDOW = 0x00040000

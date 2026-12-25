@@ -3,6 +3,8 @@ import json
 import math
 import os
 from pathlib import Path
+import subprocess
+import sys
 
 from local_io import write_json_atomic
 from hud_model import display_options
@@ -169,7 +171,7 @@ HUD_THEMES = {
 
 
 def system_dark_mode():
-    """Tk 和无法识别配色的 Qt 使用 Windows 应用主题。"""
+    """Tk 和无法识别配色的 Qt 使用系统应用主题。"""
     if os.name == 'nt':
         import winreg
         try:
@@ -177,6 +179,13 @@ def system_dark_mode():
                                 r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') as key:
                 return winreg.QueryValueEx(key, 'AppsUseLightTheme')[0] == 0
         except OSError:
+            pass
+    elif sys.platform == 'darwin':
+        try:
+            info = subprocess.run(['defaults', 'read', '-g', 'AppleInterfaceStyle'],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=1.5)
+            return info.returncode == 0 and b'dark' in info.stdout.lower()
+        except (OSError, subprocess.TimeoutExpired):
             pass
     return True
 
