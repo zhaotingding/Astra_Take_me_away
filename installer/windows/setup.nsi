@@ -29,6 +29,8 @@ Var Old
 Var Params
 Var Updating
 Var Replacing
+Var Result
+Var Failure
 
 !define MUI_ABORTWARNING
 !define MUI_DIRECTORYPAGE_VERIFYONLEAVE
@@ -69,6 +71,35 @@ LangString InstallFail ${LANG_ENGLISH} "Setup could not finish. Check for active
 LangString InstallFail ${LANG_SIMPCHINESE} "安装未完成。请检查抽测状态、目录和磁盘空间，再运行安装包。"
 LangString RemoveFail ${LANG_ENGLISH} "Could not remove Astra safely. Finish any probes and close apps using its files, then retry."
 LangString RemoveFail ${LANG_SIMPCHINESE} "无法安全移除程序。请先结束抽测并关闭占用文件的程序，再重试。"
+LangString Recovering ${LANG_ENGLISH} "An unfinished installation was detected. Setup will check it and recover the previous installation if necessary."
+LangString Recovering ${LANG_SIMPCHINESE} "检测到上次安装未完成，安装器将检查进度，必要时恢复原版本。"
+LangString RecoveryFailed ${LANG_ENGLISH} "Setup cannot safely recover the installation. Existing files and recovery data were kept. Close applications using these files, check permissions and run setup again."
+LangString RecoveryFailed ${LANG_SIMPCHINESE} "暂时无法安全恢复安装。已保留现有文件和恢复记录。请解除占用、检查权限后重新运行安装器。"
+LangString ReservedPath ${LANG_ENGLISH} "Setup cannot verify the staging or backup location. Check folder contents and permissions. No existing installation was removed."
+LangString ReservedPath ${LANG_SIMPCHINESE} "无法确认暂存或备份位置，请检查目录内容和权限。未移除已有安装。"
+LangString StopFailed ${LANG_ENGLISH} "Could not stop the previous version. Update cancelled. Close Astra and try again."
+LangString StopFailed ${LANG_SIMPCHINESE} "无法停止旧版本，升级已取消。请关闭程序后重试。"
+LangString BackupFailed ${LANG_ENGLISH} "Could not back up the previous version. The original installation is intact. Close applications using it and try again."
+LangString BackupFailed ${LANG_SIMPCHINESE} "无法备份旧版本，原安装已保留。请解除文件占用后重试。"
+LangString Restored ${LANG_ENGLISH} "Update failed. The previous version has been restored. Check file access and permissions, then try again."
+LangString Restored ${LANG_SIMPCHINESE} "升级失败，已恢复原版本。请检查文件占用及权限后重试。"
+LangString InUse ${LANG_ENGLISH} "Application files could not be switched. The previous installation was preserved. Close applications using these files and run setup again."
+LangString InUse ${LANG_SIMPCHINESE} "程序文件被占用或无法切换，已保留原安装。请解除占用并重新运行安装器。"
+LangString MigrationFailed ${LANG_ENGLISH} "Migration failed. The previous installation and personal data have been preserved. Check folder access and try again."
+LangString MigrationFailed ${LANG_SIMPCHINESE} "迁移失败，已保留原安装位置和个人资料。请检查目录占用与权限后重试。"
+LangString Retained ${LANG_ENGLISH} "Installation succeeded. Earlier files without a matching inventory were kept under .astra-preserved-* at the old location."
+LangString Retained ${LANG_SIMPCHINESE} "安装已成功。未能用清单确认的旧文件保留在原位置的 .astra-preserved-* 目录中。"
+LangString CleanupPending ${LANG_ENGLISH} "Installation succeeded. Cleanup is pending. Close applications using the previous files and run setup again to finish cleanup."
+LangString CleanupPending ${LANG_SIMPCHINESE} "安装已成功，旧版备份暂时无法清理。请解除占用后重新运行安装器完成清理。"
+LangString NotRemoved ${LANG_ENGLISH} "Files outside the installation inventory have been kept in the application folder."
+LangString NotRemoved ${LANG_SIMPCHINESE} "已在程序目录内保留安装清单之外的文件。"
+
+!macro Worker command
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\AstraSetup.exe" ${command}' $Result
+  IfErrors 0 +2
+    StrCpy $Result 4
+!macroend
 
 Function .onInit
   System::Call 'kernel32::CreateMutexW(p 0,i 0,w "Local\${ID}-Setup") p.r0 ?e'
@@ -77,7 +108,6 @@ Function .onInit
     SetErrorLevel 2
     Abort
   ${EndIf}
-  ReadRegStr $Old HKCU "${REG}" "InstallLocation"
   ${GetParameters} $Params
   !ifdef TEST
     ; 在同一台机器上验收两种向导语言，不更改 Windows 的显示语言。
@@ -87,6 +117,31 @@ Function .onInit
       StrCpy $LANGUAGE $0
     ${EndIf}
   !endif
+  ; 在读取旧安装记录之前恢复，包括 app 暂时不存在的中断窗口。
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File "${WORK}\AstraSetup.exe"
+  IfFileExists "$LOCALAPPDATA\${ID}.setup-state" 0 +2
+    MessageBox MB_ICONINFORMATION "$(Recovering)" /SD IDOK
+  !insertmacro Worker "recover"
+  ${If} $Result == 2
+    MessageBox MB_ICONEXCLAMATION "$(Retained)" /SD IDOK
+  ${ElseIf} $Result == 5
+    MessageBox MB_ICONEXCLAMATION "$(CleanupPending)" /SD IDOK
+    SetErrorLevel 8
+    Abort
+  ${ElseIf} $Result != 0
+  ${AndIf} $Result != 1
+    MessageBox MB_ICONSTOP "$(RecoveryFailed)" /SD IDOK
+    SetErrorLevel 8
+    Abort
+  ${EndIf}
+  ReadRegStr $Old HKCU "${REG}" "InstallLocation"
+  ${If} $Result != 0
+  ${AndIf} $Old != ""
+  ${AndIfNot} ${Silent}
+    StrCpy $INSTDIR $Old
+  ${EndIf}
   ${GetOptions} $Params "/UPDATE" $0
   ${IfNot} ${Errors}
     StrCpy $Updating 1
@@ -289,95 +344,96 @@ FunctionEnd
 Section
   IfSilent 0 +2
     Call Validate
-  IfFileExists "$INSTDIR\.incoming\*.*" failed
+
+  ; 准备卸载程序和登记文件，尚不修改现有安装。
+  SetOutPath "$PLUGINSDIR"
+  ClearErrors
+  WriteUninstaller "$PLUGINSDIR\Uninstall.exe"
+  WriteINIStr "$PLUGINSDIR\astra.ini" "install" "id" "${ID}"
+  IfErrors failed
+  !insertmacro Worker 'begin "$Old" "$INSTDIR" "$Updating"'
+  ${If} $Result != 0
+    Goto rollback
+  ${EndIf}
   ClearErrors
   SetOutPath "$INSTDIR\.incoming"
-  SetOverwrite on
+  IfErrors rollback
+  SetOverwrite off
   File /r "${WORK}\dist\AstraHUD\*.*"
-  IfErrors clearstage
-  SetOutPath "$INSTDIR"
-  ${If} $Old != ""
-    ClearErrors
-    ExecWait '"$Old\Uninstall.exe" /S /REPLACE _?=$Old' $1
-    ${If} ${Errors}
-    ${OrIf} $1 != 0
-      Goto clearstage
-    ${EndIf}
-    ${If} $Old != $INSTDIR
-      Delete "$Old\Uninstall.exe"
-      IfErrors clearstage
-      Delete "$Old\astra.ini"
-      !ifdef TEST
-        ; 测试包的启动快捷方式位于程序目录内，迁移后不能让它占用旧目录。
-        Delete "$Old\Startup.lnk"
-      !endif
-      RMDir "$Old"
-    ${EndIf}
-  ${EndIf}
-  ; 刚解压的文件可能暂时被占用。最多等待 5 秒，不替换已存在的 app。
-  StrCpy $2 20
-  ${Do}
-    System::Call 'kernel32::MoveFileW(w "$INSTDIR\.incoming", w "$INSTDIR\app") i.r0 ?e'
-    Pop $1
-    ${If} $0 != 0
-      ${ExitDo}
-    ${EndIf}
-    ${If} $1 != ${ERROR_ACCESS_DENIED}
-    ${AndIf} $1 != ${ERROR_SHARING_VIOLATION}
-      Goto clearstage
-    ${EndIf}
-    StrCmp $2 0 clearstage
-    Sleep 250
-    IntOp $2 $2 - 1
-  ${Loop}
-  ClearErrors
-  WriteINIStr "$INSTDIR\astra.ini" "install" "id" "${ID}"
-  WriteUninstaller "$INSTDIR\Uninstall.exe"
-  WriteRegStr HKCU "${REG}" "DisplayName" "${ID}"
-  WriteRegStr HKCU "${REG}" "Publisher" "zhaotingding"
-  WriteRegStr HKCU "${REG}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${REG}" "DisplayIcon" "$INSTDIR\app\AstraHUD.exe"
-  WriteRegStr HKCU "${REG}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${REG}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
-  WriteRegDWORD HKCU "${REG}" "NoModify" 1
-  WriteRegDWORD HKCU "${REG}" "NoRepair" 1
-  ; 单一登录入口，避免 MSIX 宿主下的 Run 注册表重定向。测试包只在隔离目录验证。
+  SetOverwrite on
+  IfErrors rollback
+  SetOutPath "$PLUGINSDIR"
+  !insertmacro Worker "activate"
+  StrCmp $Result 0 +2
+    Goto rollback
   !ifdef TEST
-    CreateShortcut "$INSTDIR\Startup.lnk" "$INSTDIR\app\AstraHUD.exe" "--startup"
-  !else
-    CreateDirectory "$SMSTARTUP"
-    CreateShortcut "$SMSTARTUP\${ID}.lnk" "$INSTDIR\app\AstraHUD.exe" "--startup"
-    IfErrors failed
-    DeleteRegValue HKCU "${RUN}" "${ID}"
-    ClearErrors
+    ; 中断测试停在已切换目录、尚未写入登记的窗口，不进入正式包。
+    ReadEnvStr $0 ASTRA_SETUP_FAULT
+    StrCmp $0 "interrupt" 0 +2
+      Sleep 30000
   !endif
-  CreateShortcut "$SMPROGRAMS\${ID}.lnk" "$INSTDIR\app\AstraHUD.exe"
-  CreateShortcut "$DESKTOP\${ID}.lnk" "$INSTDIR\app\AstraHUD.exe"
-  IfErrors failed
-  ; One pending batch per completed installation, including a same-version reinstall.
-  ${If} $Old == ""
-    WriteRegStr HKCU "${REG}" "PendingProbe" "install"
-  ${Else}
-    WriteRegStr HKCU "${REG}" "PendingProbe" "update"
-  ${EndIf}
-  ${If} $Updating == 1
-    Exec '"$INSTDIR\app\AstraHUD.exe" --startup'
-    IfErrors failed
+
+  ; 用 NSIS 生成快捷方式，辅助程序将这些文件与注册表作为同一次登记发布。
+  ClearErrors
+  SetOutPath "$INSTDIR"
+  CreateShortcut "$PLUGINSDIR\Startup.lnk" "$INSTDIR\app\AstraHUD.exe" "--startup"
+  CreateShortcut "$PLUGINSDIR\Menu.lnk" "$INSTDIR\app\AstraHUD.exe"
+  CreateShortcut "$PLUGINSDIR\Desktop.lnk" "$INSTDIR\app\AstraHUD.exe"
+  IfErrors rollback
+  !insertmacro Worker "commit"
+  ${If} $Result == 2
+    MessageBox MB_ICONEXCLAMATION "$(Retained)" /SD IDOK
+  ${ElseIf} $Result == 3
+    MessageBox MB_ICONEXCLAMATION "$(CleanupPending)" /SD IDOK
+  ${ElseIf} $Result != 0
+    Goto rollback
   ${EndIf}
   SetErrorLevel 0
   Goto done
-  clearstage:
-    StrCpy $0 "$INSTDIR\.incoming"
-    !include "${WORK}\files.nsh"
-    RMDir "$0"
+
+  rollback:
+    StrCpy $Failure $Result
+    SetOutPath "$PLUGINSDIR"
+    !insertmacro Worker "recover"
+    ${If} $Result != 0
+    ${AndIf} $Result != 1
+    ${AndIf} $Result != 3
+      MessageBox MB_ICONSTOP "$(RecoveryFailed)" /SD IDOK
+    ${ElseIf} $Failure == 25
+      MessageBox MB_ICONSTOP "$(DiskSpace)" /SD IDOK
+    ${ElseIf} $Failure == 26
+      MessageBox MB_ICONSTOP "$(ReservedPath)" /SD IDOK
+    ${ElseIf} $Failure == 20
+      MessageBox MB_ICONSTOP "$(StopFailed)" /SD IDOK
+    ${ElseIf} $Failure == 21
+      MessageBox MB_ICONSTOP "$(BackupFailed)" /SD IDOK
+    ${ElseIf} $Old == ""
+      Goto failed
+    ${ElseIf} $Old != $INSTDIR
+      MessageBox MB_ICONSTOP "$(MigrationFailed)" /SD IDOK
+    ${ElseIf} $Failure == 22
+      MessageBox MB_ICONSTOP "$(InUse)" /SD IDOK
+    ${Else}
+      MessageBox MB_ICONSTOP "$(Restored)" /SD IDOK
+    ${EndIf}
+    Goto stop
   failed:
     MessageBox MB_ICONSTOP "$(InstallFail)" /SD IDOK
+  stop:
     SetErrorLevel 8
     Abort
   done:
 SectionEnd
 
 Section "Uninstall"
+  System::Call 'kernel32::CreateMutexW(p 0,i 0,w "Local\${ID}-Setup") p.r0 ?e'
+  Pop $1
+  StrCmp $1 0 0 blocked
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File "${WORK}\AstraSetup.exe"
+  !insertmacro Worker "recover"
+  IntCmp $Result 3 blocked 0 blocked
   ReadRegStr $1 HKCU "${REG}" "InstallLocation"
   ReadINIStr $2 "$INSTDIR\astra.ini" "install" "id"
   ${If} $1 != $INSTDIR
@@ -400,13 +456,12 @@ Section "Uninstall"
     StrCmp $1 0 +2
       Goto blocked
   ${EndIf}
-  StrCpy $0 "$INSTDIR\app"
-  ClearErrors
-  Delete "$0\AstraHUD.exe"
-  IfErrors blocked
-  !include "${WORK}\files.nsh"
-  RMDir "$0"
-  IfFileExists "$0\*.*" blocked
+  !insertmacro Worker 'uninstall "$INSTDIR"'
+  ${If} $Result == 2
+    MessageBox MB_ICONINFORMATION "$(NotRemoved)" /SD IDOK
+  ${ElseIf} $Result != 0
+    Goto blocked
+  ${EndIf}
   ${If} $Replacing != 1
     DeleteRegKey HKCU "${REG}"
     DeleteRegValue HKCU "${RUN}" "${ID}"
