@@ -121,6 +121,34 @@ def freeze(work, version, test, pub):
     return app
 
 
+def build_transaction(work, app, test, version):
+    # One version-specific inventory for staging, rollback, retirement and uninstall.
+    # Keep it inside the helper so extraction cannot silently replace the reference.
+    required = ['AstraHUD.exe', '_internal/AstraCapture.exe', '_internal/base_library.zip',
+                f'_internal/python{sys.version_info.major}{sys.version_info.minor}.dll',
+                '_internal/PySide6/Qt6Core.dll', '_internal/PySide6/Qt6Widgets.dll',
+                '_internal/PySide6/plugins/platforms/qwindows.dll', 'dubias/node.exe',
+                'dubias/modelbank.cjs', 'context-runtime/encoding/'+VOCAB]
+    for name in required:
+        if not (app/name).is_file() or not (app/name).stat().st_size:
+            raise RuntimeError(f'Missing required application file: {name}')
+    inventory = work/'files.tsv'
+    with inventory.open('w', encoding='utf-8', newline='\n') as out:
+        out.write(f'{release.APP_ID}\n{version}\n')
+        for file in sorted(app.rglob('*')):
+            if file.is_file():
+                with file.open('rb') as stream:
+                    digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+                out.write(f'{digest}\t{file.stat().st_size}\t{file.relative_to(app)}\n')
+    framework = Path(os.environ['SystemRoot'])/'Microsoft.NET'/'Framework64'/'v4.0.30319'
+    subprocess.run([str(framework/'csc.exe'), '/nologo', '/noconfig', '/optimize+', '/target:winexe',
+                    '/platform:x64', '/codepage:65001', '/out:'+str(work/'AstraSetup.exe'),
+                    '/resource:'+str(inventory)+',files.tsv',
+                    *['/reference:'+str(framework/(name+'.dll')) for name in
+                      ('System', 'System.Core', 'System.Security', 'System.Web.Extensions')],
+                    *(['/define:TEST'] if test else []), str(HERE/'windows'/'InstallTransaction.cs')], check=True)
+
+
 def compile_setup(work, app, output, test, version):
     nsis = os.environ.get('MAKENSIS') or shutil.which('makensis')
     if not nsis:
@@ -128,13 +156,7 @@ def compile_setup(work, app, output, test, version):
         nsis = next(cache.glob('nsis-*/nsis-*/makensis.exe'), None)
     if not nsis:
         raise RuntimeError('Set MAKENSIS to the full path of Unicode NSIS 3 makensis.exe')
-    # Only uninstall files actually shipped with this version.
-    lines = []
-    for file in sorted(app.rglob('*'), reverse=True):
-        relative = str(file.relative_to(app)).replace('$','$$')
-        command = 'RMDir' if file.is_dir() else 'Delete'
-        lines.append(f'{command} "$0\\{relative}"')
-    (work/'files.nsh').write_text('\n'.join(lines), encoding='utf-8-sig')
+    build_transaction(work, app, test, version)
     subprocess.run([str(nsis), '/V2', '/INPUTCHARSET', 'UTF8', '/DVERSION='+version,
                     '/DID='+release.APP_ID, '/DWORK='+str(work), '/DOUTPUT='+str(output),
                     *(['/DTEST'] if test else []), str(HERE/'windows'/'setup.nsi')], check=True)
@@ -168,7 +190,8 @@ def main():
                  '537308465103a306d0e3eecf42632b4ff1b48aaaec044e9fc10a78c81fd00b34')
     if not local_encoder():
         raise RuntimeError('Prepare the vocabulary, Dubias and Node license before building')
-    target = HERE/'dist'/('test' if test else 'stable')/version
+    root = Path(os.environ.get('ASTRA_TEST_DIST', HERE/'dist'/'test')) if test else HERE/'dist'/'stable'
+    target = root.resolve()/version
     work = target/'work'
     output = target/release.filename(version)
     app = freeze(work, version, test, public)
