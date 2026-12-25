@@ -432,6 +432,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
     def _on_tick(self):
         g = self.geometry()
         self.tick_update(f'{g.width()}x{g.height()}+{g.x()}+{g.y()}')
+        if self.settings_dialog and self.settings_dialog.isVisible():
+            self.settings_dialog.refresh_capture()
         # A resident process still accepts open requests while no desktop host exists.
         idle = not self.visible and self.no_hosts_since is not None
         for timer, regular in ((self._poll_timer, 1000), (self._catalog_timer, 2000)):

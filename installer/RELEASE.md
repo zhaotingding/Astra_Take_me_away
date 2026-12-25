@@ -20,6 +20,12 @@ v1.1.0 的 [源码入口](../hud/widget.py) 按需加载 [Tk](../hud/tk_hud.py)�
 
 更新[离线基准](../hud/rate_card.py)时，分别核对[企业美元费率](https://help.openai.com/en/articles/20001415-chatgpt-rate-card-for-enterprise-usd-pricing)和[速度倍率](https://learn.chatgpt.com/docs/pricing.md)，同步日期与使用说明。检查初次离线、已有缓存与未知型号，缺价时应提示待定价。
 
+### 窗口采集回归
+
+Windows 安装版用构建机的 .NET Framework 4.8 工具链将 [AstraCapture.cs](../hud/AstraCapture.cs) 编译为 `app/_internal/AstraCapture.exe`。确认打包产物中存在该文件且不带 `capture-visible.ps1`。源码开发通过同目录的 PowerShell 入口加载相同 C# 源文件，受限时应提示 `script_blocked`。安装版运行时不启动 PowerShell 采集，也不在本机编译。勿更改用户、机器或组织的执行策略。
+
+隔离测试资料，关闭自动抽检和额度守护。只给测试进程设置 `PSExecutionPolicyPreference=Restricted`，先确认子进程 Windows PowerShell 的有效策略。验证新装、桌面快捷方式、登录入口和完整退出重开。核对 `widget-status.json` 的 `capture_diagnostic`、`visible_match` 和 `hud.visible`，以及前台切换、最小化和还原。组件不可用时应隐藏旧数据、显示固定诊断码并能重试。不得将会话内容、原始输出或凭据写入诊断。测试后核对策略及已关闭的开关。
+
 ### 线路预检
 
 v1.2.2 起，只有对话与配置匹配、使用 Responses 和原生认证且无密钥引用或全局地址覆盖时，才允许自定义线路省略 `base_url`。保留原服务商名，让 CLI 自行解析地址。显式空值和非法地址均停止。检查手动及自动历史中的 `attempts = 0`，与启动抽测后返回的 `model_not_found` 分开验证。

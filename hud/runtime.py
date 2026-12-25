@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import queue
 import subprocess
+import sys
 import threading
 import time
 
@@ -53,6 +54,26 @@ def snapshot_caption(at, now):
     recorded = time.localtime(at)
     pattern = '%H:%M:%S' if recorded[:3] == time.localtime(now)[:3] else '%m-%d %H:%M:%S'
     return '本地快照 · ' + time.strftime(pattern, recorded)
+
+
+# 状态文件和界面只能输出固定原因和数字状态码，不保存 stderr 或窗口内容。
+CAPTURE_FAILURES = {
+    'script_blocked': ('PowerShell 禁止运行采集脚本', '请使用内置采集组件的新版安装包。受管电脑请联系管理员。'),
+    'blocked': ('Windows 拒绝启动采集组件', '请联系管理员检查应用运行限制和安全软件记录。'),
+    'missing': ('找不到窗口采集组件', '请从项目发布页重新下载安装包进行修复。'),
+    'launch': ('采集组件启动失败', '请检查安装是否完整，必要时重新安装。'),
+    'exited': ('采集组件意外退出', '请重试。若反复出现，请提供下方诊断码。'),
+    'stalled': ('采集组件未响应', '请切回 Codex 桌面版并重试。'),
+    'uia': ('无法读取 Codex 窗口', '请将 Codex 恢复到前台，并确认两款应用以相同的普通用户权限运行。'),
+}
+
+
+def capture_command():
+    if getattr(sys, 'frozen', False):
+        # 安装版只使用同包的可执行文件，损坏或被限制时不改用脚本。
+        return 'bundled', [str(ROOT / 'AstraCapture.exe'), str(os.getpid())]
+    return 'powershell', ['powershell.exe', '-NoProfile', '-NonInteractive', '-File',
+                          str(ROOT / 'capture-visible.ps1'), '-OwnerPid', str(os.getpid()), '-Adaptive']
 
 
 class RuntimeEngine:
@@ -124,8 +145,10 @@ class RuntimeEngine:
         self.need_headers = False
         self.capture_info = []
         self.misses = 0
-        self.capture_diagnostic = {}
+        self.capture_diagnostic = {'state': 'starting', 'backend': capture_command()[0]}
         self.capture_stop = threading.Event()
+        self.capture_wake = threading.Event()
+        self.stalled_capture = None
         self.sessions = []
         self.mutex = None
         self.selector = None
@@ -385,17 +408,18 @@ class RuntimeEngine:
                                if self.host and self.host.get('composer_slot') and self.view_mode == 'auto' else None)
 
     def capture_loop(self):
+        backend, command = capture_command()
         delay = 1
         while not self.closed and not self.capture_stop.is_set():
             process = None
+            state, winerror, denied, security = 'exited', None, False, False
             try:
                 process = subprocess.Popen(
-                    ['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(ROOT / 'capture-visible.ps1'),
-                     '-OwnerPid', str(os.getpid()), '-Adaptive'],
+                    command,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    encoding='utf-8',
+                    stderr=subprocess.STDOUT,
+                    encoding='utf-8', errors='replace',
                     text=True,
                     creationflags=subprocess.CREATE_NO_WINDOW,
                 )
@@ -407,19 +431,37 @@ class RuntimeEngine:
                     try:
                         value = json.loads(line)
                     except ValueError:
-                        value = None
+                        if backend == 'powershell':
+                            # 各语言版本的错误正文不同，使用稳定标识，分行也可识别。
+                            security |= 'SecurityError' in line or 'PSSecurityException' in line
+                            denied |= 'UnauthorizedAccess' in line
+                        continue
+                    if not isinstance(value, dict) or not isinstance(value.get('frames'), list):
+                        continue
                     # 采集器只需要模式标记，不传回对话标题、正文或 ID。
                     mode = 'deep' if getattr(self, 'need_headers', False) else 'basic'
                     if getattr(self, 'view_mode', 'auto') == 'auto' and not self.composer_clicked:
                         mode += ' composer'
                     process.stdin.write(mode + '\n')
                     process.stdin.flush()
-                    if isinstance(value, dict) and isinstance(value.get('frames'), list):
-                        self.capture_heartbeat = time.monotonic()
-                        self._post_route_event('frames', value)
-                        delay = 1
-            except (OSError, UnicodeError):
-                pass
+                    self.capture_heartbeat = time.monotonic()
+                    self._post_route_event('frames', value)
+                    delay = 1
+                if not self.closed and process.poll() is None:
+                    # 标准输出可能略早于进程退出。先取真实退出码，再处理卡住的子进程。
+                    try:
+                        process.wait(timeout=.5)
+                    except subprocess.TimeoutExpired:
+                        pass
+            except (OSError, UnicodeError) as exc:
+                if process is None:
+                    winerror = getattr(exc, 'winerror', None)
+                    if isinstance(exc, PermissionError) or winerror in (5, 577, 1260):
+                        state = 'blocked'
+                    elif isinstance(exc, FileNotFoundError):
+                        state = 'missing'
+                    else:
+                        state = 'launch'
             finally:
                 if process:
                     if process.stdin:
@@ -448,10 +490,34 @@ class RuntimeEngine:
                     self.capture = None
             if self.closed or self.capture_stop.is_set():
                 break
-            self._post_route_event('capture_lost', '窗口采集连接中断 · 正在自动重连')
-            if self.capture_stop.wait(delay):
-                break
-            delay = min(10, delay * 2)
+            code = process.returncode if process is not None else None
+            if denied and security:
+                state = 'script_blocked'
+            elif process is not None and process is self.stalled_capture:
+                self.stalled_capture = None
+                state = 'stalled'
+            elif backend == 'bundled' and code == 5:
+                state = 'blocked'
+            self._post_route_event('capture_lost', dict(backend=backend, state=state, exit_code=code,
+                                                       winerror=winerror, at=int(time.time())))
+            if self.capture_wake.wait(delay):
+                self.capture_wake.clear()
+                delay = 1
+            else:
+                delay = min(10, delay * 2)
+
+    def retry_capture(self):
+        # 唤醒原有重连循环，禁止并行启动第二个采集器。
+        if self.closed or self.capture_diagnostic.get('state') not in CAPTURE_FAILURES:
+            return
+        process = self.capture
+        self.capture_wake.set()
+        if process is not None and process.poll() is None:
+            try:
+                process.terminate()
+            except OSError:
+                if process.poll() is None:
+                    self.notice = '无法重启采集组件，请退出浮窗后重新打开。'
 
     def recover_stalled_capture(self):
         # UIA 可能在宿主退出时卡在跨进程调用。只结束自己启动且不再输出的采集器。
@@ -459,6 +525,7 @@ class RuntimeEngine:
         if (process is not None and not self.closed and time.monotonic() - self.capture_heartbeat >= 15
                 and process.poll() is None):
             try:
+                self.stalled_capture = process
                 process.terminate()
             except OSError:
                 if process.poll() is None:
@@ -477,8 +544,11 @@ class RuntimeEngine:
         self.no_hosts_since = None
         if getattr(self, 'resident', False):
             self._detach_desktop()
-        self.status = str(message)
-        self.route_status = str(message)
+        failure = message if isinstance(message, dict) else {'state': 'exited'}
+        self.capture_info = []
+        last = {k: failure[k] for k in ('state', 'backend', 'at', 'winerror', 'exit_code') if k in failure}
+        self.capture_diagnostic = dict(failure, last_failure=last)
+        self.status = self.route_status = CAPTURE_FAILURES[failure['state']][0] + ' · 正在自动重连'
         self._ui_hide()
 
     def _small_overlay_covered(self, host):
@@ -500,12 +570,21 @@ class RuntimeEngine:
             self.loading = True
 
     def accept_frames(self, data):
-        self.capture_diagnostic = {
-            k: data.get(k) for k in ('targets', 'minimized', 'failures', 'error')
-        }
+        targets, minimized = data.get('targets'), data.get('minimized', 0)
+        failures = ['access_denied' if name == 'access_denied' else 'uia' for name in data.get('failures', [])]
+        state = 'connected'
+        if not data.get('frames') and (data.get('error') or failures):
+            state = 'uia'
+        elif targets == 0:
+            state = 'no_window'
+        elif targets and targets == minimized:
+            state = 'minimized'
+        last = getattr(self, 'capture_diagnostic', {}).get('last_failure')
+        self.capture_diagnostic = dict(state=state, backend=capture_command()[0], targets=targets,
+                                       minimized=minimized, failures=failures,
+                                       error='uia' if data.get('error') else None, last_failure=last)
         self.capture_info = [
             {
-                'title': f.get('title'),
                 'text_length': len(f.get('text', '')),
                 'header_count': len(f.get('headers', [])),
                 'is_codex': f.get('is_codex'),
@@ -514,6 +593,10 @@ class RuntimeEngine:
             for f in data.get('frames', [])
         ]
         frames = [f for f in data.get('frames', []) if f.get('is_codex')]
+        if state == 'uia':
+            # 进程仍存活但没有可用窗口帧时，同样不能把上一条会话留在屏幕上。
+            self.on_capture_lost(dict(self.capture_diagnostic, at=int(time.time())))
+            return
         if data.get('targets') == 0 and not data.get('error') and not data.get('failures'):
             if getattr(self, 'no_hosts_since', None) is None:
                 self.no_hosts_since = time.monotonic()
@@ -1339,6 +1422,7 @@ class RuntimeEngine:
         self.closed = True
         self.log_pool.shutdown(wait=False, cancel_futures=True)
         self.capture_stop.set()
+        self.capture_wake.set()
         if getattr(self, 'monitor', None):
             self.monitor.close()
         process = self.capture

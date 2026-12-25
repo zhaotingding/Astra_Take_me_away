@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QLabel,
                                QProgressBar, QPushButton, QVBoxLayout)
 import release
+from runtime import CAPTURE_FAILURES
 from skins import SKINS
 import updates
 
@@ -49,6 +50,21 @@ class Settings(QDialog):
         self.theme.activated.connect(lambda index: hud.set_skin(self.theme.itemData(index)))
         row.addWidget(self.theme)
         body.addLayout(row)
+        capture_row = QHBoxLayout()
+        self.capture_title = QLabel()
+        self.capture_title.setObjectName('capture')
+        self.capture_title.setTextFormat(Qt.PlainText)
+        self.retry = QPushButton('重试采集')
+        self.retry.clicked.connect(self.retry_capture)
+        capture_row.addWidget(self.capture_title)
+        capture_row.addStretch()
+        capture_row.addWidget(self.retry)
+        body.addLayout(capture_row)
+        self.capture_help = QLabel()
+        self.capture_help.setWordWrap(True)
+        self.capture_help.setTextFormat(Qt.PlainText)
+        self.capture_help.setMaximumWidth(372)
+        body.addWidget(self.capture_help)
         channel = QLabel('隔离测试频道' if release.TEST else f'GitHub  ·  {release.REPOSITORY}')
         channel.setObjectName('hint')
         body.addWidget(channel)
@@ -74,6 +90,7 @@ class Settings(QDialog):
         actions.addWidget(self.install)
         body.addLayout(actions)
         self.apply_theme()
+        self.refresh_capture()
         self.result.connect(self.finish)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.check_if_due)
@@ -91,6 +108,7 @@ class Settings(QDialog):
             QLabel, QPushButton, QComboBox, QAbstractItemView {{color:{t['fg']};font:13px 'Microsoft YaHei UI'}}
             QLabel#name {{font:bold 17px 'Segoe UI'; color:{t['accent']}}}
             QLabel#hint {{color:{t['muted']};font-size:12px}}
+            QLabel#capture {{font-weight:bold}}
             QPushButton, QComboBox, QAbstractItemView {{background:{t['tile']};border:1px solid {t['dim']};
                 border-radius:6px;padding:7px 12px}}
             QPushButton:hover, QComboBox:hover {{border-color:{t['accent']}}}
@@ -100,8 +118,49 @@ class Settings(QDialog):
             QProgressBar::chunk {{background:{t['accent']};border-radius:3px}}
         """)
 
+    def refresh_capture(self):
+        diag = self.hud.capture_diagnostic
+        state = diag.get('state')
+        failed = state in CAPTURE_FAILURES
+        if failed:
+            title, hint = CAPTURE_FAILURES[state]
+            code = diag.get('winerror')
+            label = 'Windows 错误 ' + str(code) if code is not None else ''
+            if diag.get('exit_code') is not None:
+                label = '退出码 ' + str(diag['exit_code'])
+            detail = '实时浮窗暂时隐藏，正在自动重连。' + hint
+            detail += '\n诊断码  ' + state + (' · ' + label if label else '')
+        elif state == 'no_window':
+            title, detail = '等待 Codex 桌面版', '请打开 Codex 桌面版并进入一条对话，浮窗会自动显示。'
+        elif state == 'minimized':
+            title, detail = 'Codex 已最小化', '还原 Codex 窗口即可恢复浮窗。'
+        elif state == 'connected':
+            title, detail = '已连接 Codex', '切回 Codex 对话即可查看浮窗。点击输入栏的速率条可展开面板。'
+        else:
+            title, detail = '正在检测 Codex 窗口…', '检测完成后将自动连接。'
+        if (title, detail) == (self.capture_title.text(), self.capture_help.text()):
+            return
+        self.capture_title.setText(title)
+        self.capture_title.setStyleSheet("color:" + self.hud._active_theme()['warn'] if failed else '')
+        self.capture_help.setText(detail)
+        self.retry.setVisible(failed)
+        if self.isVisible():
+            self.adjustSize()
+
+    def retry_capture(self):
+        self.hud.retry_capture()
+        self.retry.setEnabled(False)
+        self.retry.setText('重试中…')
+        QTimer.singleShot(1200, self, self.retry_ready)
+
+    def retry_ready(self):
+        self.retry.setText('重试采集')
+        self.retry.setEnabled(True)
+        self.refresh_capture()
+
     def present(self):
         self.apply_theme()
+        self.refresh_capture()
         # 重新打开时恢复最小化的窗口，并跟随浮窗所在屏幕。
         self.showNormal()
         self.adjustSize()

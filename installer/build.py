@@ -47,6 +47,19 @@ def icon(file):
     im.save(file, sizes=[(n,n) for n in (16,24,32,48,64,128,256)])
 
 
+def build_capture(work):
+    # 只在构建机编译，用户端不运行脚本或编译器。使用 Windows 自带的 UI Automation。
+    framework = Path(os.environ['SystemRoot'])/'Microsoft.NET'/'Framework64'/'v4.0.30319'
+    output = work/'AstraCapture.exe'
+    assemblies = ['System', 'System.Core', 'System.Drawing', 'System.Windows.Forms', 'System.Web.Extensions',
+                  'WPF/WindowsBase', 'WPF/UIAutomationTypes', 'WPF/UIAutomationClient']
+    subprocess.run([str(framework/'csc.exe'), '/nologo', '/noconfig', '/optimize+', '/target:exe',
+                    '/platform:x64', '/codepage:65001', '/out:'+str(output),
+                    *['/reference:'+str(framework/(name+'.dll')) for name in assemblies],
+                    str(HUD/'AstraCapture.cs')], check=True)
+    return output
+
+
 def freeze(work, version, test, pub):
     src = work/'src'
     src.mkdir(parents=True, exist_ok=True)
@@ -61,6 +74,7 @@ def freeze(work, version, test, pub):
                 raise ValueError(f'Missing or duplicate release assignment: {name}')
         channel += "\nBASE = 'http://127.0.0.1:49261/releases'\n"
     (src/'release.py').write_text(channel, encoding='utf-8')
+    capture = build_capture(work)
     icon(work/'astra.ico')
     nums = tuple(map(int, version.split('.'))) + (0,)
     info = dict(FileDescription='Astra Take Me Away', ProductName='Astra Take Me Away',
@@ -73,12 +87,13 @@ def freeze(work, version, test, pub):
     subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--windowed', '--onedir',
                     '--name', 'AstraHUD', '--icon', 'astra.ico', '--version-file', 'version.txt',
                     '--hidden-import', 'tiktoken_ext.openai_public', '--add-data', 'astra.ico:.',
-                    '--add-data', str(HUD/'capture-visible.ps1')+':.', '--log-level', 'WARN',
+                    '--log-level', 'WARN',
                     '--exclude-module', 'tkinter', '--exclude-module', 'tk_hud',
                     '--exclude-module', 'PySide6.QtWebEngineCore', str(src/'desktop.py')], cwd=work, check=True)
     app = work/'dist'/'AstraHUD'
     if any((app/'_internal'/name).exists() for name in ('_tkinter.pyd', '_tk_data', '_tcl_data')):
         raise RuntimeError('Unexpected Tcl/Tk dependencies in the Qt distribution')
+    shutil.copy2(capture, app/'_internal'/capture.name)
     dubias = ROOT/'dubias'
     shutil.copytree(dubias/'node_modules', app/'dubias'/'node_modules')
     for name in ('node.exe', 'modelbank.cjs', 'NODE-LICENSE.txt', 'LICENSE.lmfpd', 'package.json', 'package-lock.json'):

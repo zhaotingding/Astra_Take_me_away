@@ -24,7 +24,7 @@ description: 在本仓库维护 Token 测速与模型指纹浮窗、处理个人
 
 ## 开发与验证
 
-按[开发手册](../../../installer/RELEASE.md#开发环境与验证)恢复依赖、测试并操作 Qt。安装入口 [desktop.py](../../../hud/desktop.py)，后台同步见 [runtime.py](../../../hud/runtime.py)。[widget.py](../../../hud/widget.py) 是源码入口，Tk 按需导入。Qt 窗口、绘制、对话框、布局见 hud_qt.py、qt_painters.py、qt_dialogs.py、hud_model.py。
+按[开发手册](../../../installer/RELEASE.md#开发环境与验证)恢复依赖并实测 Qt。安装入口 desktop.py，源码 widget.py（Tk 按需导入），后台 runtime.py。界面见 hud_qt.py、qt_painters.py、qt_dialogs.py、hud_model.py。只见设置页查 [窗口采集回归](../../../installer/RELEASE.md#窗口采集回归)。
 
 - v1.1.0 起浮窗启动只建会话索引，报表按需建库。压缩前仍保留用量和计时。核对 [telemetry.py](../../../hud/telemetry.py) 的压缩边界、轮次、上下文与费用。分项超快照仅折算显示，保留原估值和前三项分色。状态与心跳原子更新全局文件，旧快照仅供回看。
 - [rate_card.py](../../../hud/rate_card.py) 保存 2026-12-21 核对的离线美元基准。优先使用有效在线数据或缓存，更新基准时核对单价、速度倍率与日期。缺少对应费率时保留「待定价」。

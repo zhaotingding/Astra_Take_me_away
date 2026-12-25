@@ -695,6 +695,44 @@ class PanelTests(unittest.TestCase):
             win._check_install_probe(dict(turn='t', probe_effort='high'), False)
             self.assertFalse(win.auto_probe.queue)
 
+    def test_capture_failure_retry_and_recovery_do_not_replace_update_status(self):
+        from update_panel import Settings
+        w = self.win
+        dialog = w.settings_dialog = Settings(w)
+        w.on_capture_lost(dict(state='script_blocked', backend='powershell', exit_code=1, at=123))
+        dialog.present()
+        dialog.finish(None, '')
+        self.assertIn('已是最新', dialog.status.text())
+        self.assertIn('PowerShell', dialog.capture_title.text())
+        self.assertIn('退出码 1', dialog.capture_help.text())
+        self.assertIn('浮窗', dialog.capture_help.text())
+        self.assertTrue(dialog.retry.isVisible())
+        QTest.mouseClick(dialog.retry, Qt.LeftButton)
+        self.assertTrue(w.capture_wake.is_set())
+        self.assertFalse(w.visible)
+        for count, minimized, note in [(0,0,'等待 Codex'), (1,1,'最小化')]:
+            w.accept_frames(dict(frames=[], targets=count, minimized=minimized))
+            dialog.refresh_capture()
+            self.assertIn(note, dialog.capture_title.text())
+            self.assertFalse(dialog.retry.isVisible())
+        w.follow = False
+        frame = dict(is_codex=True, hwnd=123, pid=123, x=0, y=0, width=1280, height=960,
+                     title='private', text='private', document_title='private')
+        w.accept_frames(dict(frames=[frame], targets=1, foreground_hwnd=123))
+        dialog.refresh_capture()
+        self.assertTrue(w.visible)
+        self.assertIn('已连接', dialog.capture_title.text())
+        self.assertNotIn('private', str((w.capture_info, w.capture_diagnostic)))
+        self.assertEqual(w.capture_diagnostic['last_failure']['state'], 'script_blocked')
+        w.accept_frames(dict(frames=[], targets=1, failures=['private error text']))
+        dialog.refresh_capture()
+        self.assertFalse(w.visible)
+        self.assertEqual(w.capture_diagnostic['state'], 'uia')
+        self.assertNotIn('private', str(w.capture_diagnostic))
+        self.assertTrue(dialog.retry.isVisible())
+        self.assertFalse(w.auto_probe.running)
+        self.assertFalse(w.auto_probe.guard.enabled)
+
     def test_resident_update_checks_survive_sleep_and_offline_without_popups(self):
         from update_panel import Settings, CHECK_SECONDS, RETRY_SECONDS
         win = self.win
