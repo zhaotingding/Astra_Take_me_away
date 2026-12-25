@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QLocale, QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -25,7 +25,9 @@ class PanelTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
-        self.win = QtHUDWindow(thread='local', home=root/'home', data=root/'data', start_services=False)
+        # Existing label and menu assertions exercise the Chinese UI on every host.
+        with patch('ui_language.QLocale.system', return_value=QLocale('zh_CN')):
+            self.win = QtHUDWindow(thread='local', home=root/'home', data=root/'data', start_services=False)
         self.addCleanup(self.win.meter.db.close)
         self.addCleanup(self.dispose)
         self.win.app_active = True

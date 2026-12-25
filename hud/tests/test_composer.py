@@ -238,6 +238,8 @@ class ComposerWindowTests(unittest.TestCase):
                         with patch.object(w,'update') as repaint:
                             w.draw()
                             self.assertTrue(repaint.called)
+                        if w.ui.en:
+                            label = {'模型一致': 'Match', '模型不一致': 'Mismatch', '模型存疑': 'Uncertain'}[label]
                         self.assertEqual(w._small_probe_badge()[:2], (label, tint))
                         texts.clear()
                         sample = QImage(*strip.size, QImage.Format_RGB32)
@@ -315,7 +317,7 @@ class ComposerWindowTests(unittest.TestCase):
                     self.assertTrue(all(body(img) == body(before) for img in images))
                     frame['frames'][0]['headers'] = ['乙']
                     w.accept_frames(frame)
-                    self.assertEqual(w._paint_snapshot['composer'], ('读取中', '', True))
+                    self.assertEqual(w._paint_snapshot['composer'], ('Loading' if w.ui.en else '读取中', '', True))
                     self.assertEqual(w.composer_dots, '...')
                     self.assertNotEqual(body(pixels()), body(before))
                     self.assertEqual(w.geometry(), box)

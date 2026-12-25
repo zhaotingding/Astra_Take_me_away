@@ -13,7 +13,7 @@ from placement import OverlayPlacement
 from skins import read_preferences
 
 if importlib.util.find_spec('PySide6'):
-    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
+    from PySide6.QtCore import QLocale, QEvent, QPoint, QPointF, Qt, QTimer
     from PySide6.QtGui import QMouseEvent, QImage, QPainter
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
@@ -28,7 +28,9 @@ class HUDInteractionTests(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         root = Path(self.folder.name)
-        self.w = QtHUDWindow(home=root/'home', data=root/'data', start_services=False)
+        # Existing label and menu assertions exercise the Chinese UI on every host.
+        with patch('ui_language.QLocale.system', return_value=QLocale('zh_CN')):
+            self.w = QtHUDWindow(home=root/'home', data=root/'data', start_services=False)
         self.addCleanup(self.w.meter.db.close)
         self.addCleanup(self.dispose_window)
         w = self.w
@@ -1299,7 +1301,6 @@ class HUDInteractionTests(unittest.TestCase):
     def test_language_system_defaults_and_english_costs_preserve_user_text(self):
         from ui_language import Language
         from round_history import round_layout, RoundBrowser
-        from PySide6.QtCore import QLocale
         for name, english in [('zh_CN',False), ('zh_TW',False), ('en_US',True), ('de_DE',True)]:
             with patch('ui_language.QLocale.system', return_value=QLocale(name)):
                 self.assertEqual(Language('system').en, english)
