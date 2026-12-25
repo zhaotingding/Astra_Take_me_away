@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QColorDialog,
     QDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMenu,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
     QWidgetAction,
@@ -61,6 +63,10 @@ class _TooltipBubble(QWidget):
         self._bg = '#0f172a'
         self._fg = '#f8fafc'
         self._border = '#334155'
+        font = QFont('Microsoft YaHei UI')
+        font.setPixelSize(12)
+        self.setFont(font)
+        self._flags = Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap | Qt.TextWrapAnywhere
 
     def show_tip(self, text, anchor_global: QPoint, theme: dict):
         if not text:
@@ -70,19 +76,35 @@ class _TooltipBubble(QWidget):
         self._bg = theme.get('tooltip_bg', '#0f172a')
         self._fg = '#f8fafc'
         self._border = theme.get('border', '#ffffff')
-        font = QFont('Microsoft YaHei UI', 9)
-        fm = QFontMetricsF(font)
-        w = int(math.ceil(fm.horizontalAdvance(text))) + 18
-        h = int(math.ceil(fm.height())) + 10
+        screen = QApplication.screenAt(anchor_global) or QApplication.primaryScreen()
+        avail = screen.availableGeometry().adjusted(6, 6, -6, -6)
+        fm = QFontMetricsF(self.font())
+        # 用与绘制相同的宽度、换行规则测量，兼顾多行说明和没有空格的长 ID。
+        width = min(340, max(1, avail.width()-20),
+                    max(math.ceil(fm.horizontalAdvance(line)) for line in text.split('\n'))+1)
+        box = QRectF(0, 0, width, 100000)
+
+        def height(value):
+            return math.ceil(fm.boundingRect(box, self._flags, value).height())
+
+        limit = min(240, max(1, avail.height()-14))
+        if height(text) > limit:
+            lo, hi = 0, len(text)
+            while lo < hi:
+                mid = (lo+hi+1)//2
+                if height(text[:mid]+'…') <= limit:
+                    lo = mid
+                else:
+                    hi = mid-1
+            self._text = text[:lo].rstrip()+'…'
+        w, h = width+20, min(limit, height(self._text))+14
         self.resize(w, h)
         x = anchor_global.x() - w // 2
         y = anchor_global.y() - h - 8
-        screen = QApplication.screenAt(anchor_global) or QApplication.primaryScreen()
-        if screen:
-            avail = screen.availableGeometry()
-            x = max(avail.left() + 6, min(x, avail.right() - w - 6))
-            if y < avail.top() + 6:
-                y = anchor_global.y() + 26
+        if y < avail.top():
+            y = anchor_global.y() + 26
+        x = max(avail.left(), min(x, avail.right()-w+1))
+        y = max(avail.top(), min(y, avail.bottom()-h+1))
         self.move(x, y)
         self.update()
         if not self.isVisible():
@@ -103,9 +125,9 @@ class _TooltipBubble(QWidget):
         p.fillPath(path, _qcolor(self._bg, 236))
         p.setPen(QPen(_qcolor(self._border, 46), 1.0))
         p.drawPath(path)
-        p.setFont(QFont('Microsoft YaHei UI', 9))
+        p.setFont(self.font())
         p.setPen(QColor(self._fg))
-        p.drawText(rect, Qt.AlignCenter, self._text)
+        p.drawText(QRectF(10, 7, self.width()-20, self.height()-14), self._flags, self._text)
 
 
 class _ChatPickerDialog(QWidget):
@@ -256,16 +278,86 @@ class _ChatPickerDialog(QWidget):
         p.drawPath(path)
 
 
-class QuotaGuardDialog(QDialog):
-    def __init__(self, hud):
+class _ScrollableSettings(QDialog):
+    """正文按工作区滚动，操作按钮固定在可见区域。"""
+
+    def __init__(self, hud, width, margin, spacing):
         super().__init__(hud, Qt.Tool | Qt.WindowStaysOnTopHint)
         self.hud = hud
+        self.preferred_width = width
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(spacing)
+        self.scroll = QScrollArea()
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setWidgetResizable(True)
+        content = QWidget()
+        self.body = QVBoxLayout(content)
+        self.body.setContentsMargins(margin, 16, margin, 0)
+        self.body.setSpacing(spacing)
+        self.scroll.setWidget(content)
+        outer.addWidget(self.scroll, 1)
+        self.footer = QHBoxLayout()
+        self.footer.setContentsMargins(margin, 0, margin, 16)
+        outer.addLayout(self.footer)
+        self.winId()
+        self.windowHandle().screenChanged.connect(self._screen_changed)
+
+    def scroll_style(self, t):
+        return f"""
+            QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget {{background:{t['surface']}}}
+            QScrollBar:vertical {{width:10px;background:{t['tile']};border:none}}
+            QScrollBar::handle:vertical {{background:{t['muted']};min-height:24px;border-radius:5px}}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{height:0}}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{background:transparent}}
+        """
+
+    def _screen_changed(self, screen):
+        if self.isVisible() and screen:
+            # 等系统应用新 DPI 后，按目标屏幕的工作区重新约束窗口。
+            QTimer.singleShot(0, self, self._fit_screen)
+
+    def _fit_screen(self, anchor=None, bottom=False):
+        if not self.isVisible():
+            return
+        screen = self.hud.screen() if anchor is not None else self.screen()
+        area = screen.availableGeometry().adjusted(8, 8, -8, -8)
+        frame = self.frameGeometry()
+        if frame.height() > area.height() or frame.width() > area.width():
+            self.resize(self.width()-max(0, frame.width()-area.width()),
+                        self.height()-max(0, frame.height()-area.height()))
+            frame = self.frameGeometry()
+        x, y = frame.left(), frame.top()
+        if anchor is not None:
+            x = anchor.left() - frame.width() - 12
+            if x < area.left():
+                x = anchor.right() + 12
+            y = anchor.bottom()-frame.height()+1 if bottom else anchor.top()
+        self.move(max(area.left(), min(x, area.right()-frame.width()+1)),
+                  max(area.top(), min(y, area.bottom()-frame.height()+1)))
+
+    def show_beside_hud(self, *, bottom):
+        self.ensurePolished()
+        width = self.preferred_width
+        content_h = self.body.heightForWidth(width)
+        if content_h < 0:
+            content_h = self.body.sizeHint().height()
+        natural = content_h + self.layout().spacing() + self.footer.sizeHint().height()
+        self.resize(width, natural)
+        self.showNormal()
+        # Windows 初次显示前返回的标题栏高度可能为零，必须使用显示后的外框尺寸。
+        self._fit_screen(self.hud.frameGeometry(), bottom)
+        self.scroll.verticalScrollBar().setValue(0)
+        self.raise_()
+        self.activateWindow()
+
+
+class QuotaGuardDialog(_ScrollableSettings):
+    def __init__(self, hud):
+        super().__init__(hud, 398, 18, 9)
         self.setWindowTitle('Astra  ·  额度守护')
-        self.setFixedWidth(398)
         self.buttons, self.times = {}, {}
-        body = QVBoxLayout(self)
-        body.setContentsMargins(18, 16, 18, 16)
-        body.setSpacing(9)
+        body = self.body
         title = QLabel('额度重置后自动发送')
         title.setObjectName('title')
         body.addWidget(title)
@@ -313,7 +405,9 @@ class QuotaGuardDialog(QDialog):
             self.intervals.addButton(button, seconds)
             row.addWidget(button, 1)
         body.addLayout(row)
-        body.addWidget(QLabel('开启任一周期后查询订阅额度，检测到提前重置即执行。'))
+        polling_hint = QLabel('开启任一周期后查询订阅额度，检测到提前重置即执行。')
+        polling_hint.setWordWrap(True)
+        body.addWidget(polling_hint)
         body.addSpacing(5)
         info = QLabel('HELLO 单独发送一条消息。独立抽检并发请求 3 次，含补测最多 6 次。两者均消耗额度，不发送当前聊天正文。'
                       '\n\n同时到点只执行一次，优先抽检。超过重置时间 10 分钟不再补发。')
@@ -324,7 +418,7 @@ class QuotaGuardDialog(QDialog):
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
         body.addWidget(self.status)
-        footer = QHBoxLayout()
+        footer = self.footer
         cancel = QPushButton('取消')
         cancel.clicked.connect(self.reject)
         self.save_button = QPushButton('保存设置')
@@ -333,7 +427,6 @@ class QuotaGuardDialog(QDialog):
         footer.addStretch()
         footer.addWidget(cancel)
         footer.addWidget(self.save_button)
-        body.addLayout(footer)
 
     def refresh(self):
         auto = self.hud.auto_probe
@@ -365,7 +458,7 @@ class QuotaGuardDialog(QDialog):
         t = self.hud._active_theme()
         accent = QColor(t['accent'])
         tint = f'rgba({accent.red()},{accent.green()},{accent.blue()},0.14)'
-        self.setStyleSheet(f"""
+        self.setStyleSheet(self.scroll_style(t) + f"""
             QDialog {{background:{t['surface']}}}
             QLabel, QPushButton {{font:12px 'Microsoft YaHei UI';color:{t['muted']}}}
             QLabel#title {{font-size:16px;font-weight:bold;color:{t['fg']}}}
@@ -392,33 +485,19 @@ class QuotaGuardDialog(QDialog):
             self.buttons[p, mode].setChecked(True)
         self.refresh()
         self.apply_theme()
-        self.adjustSize()
-        anchor = self.hud.frameGeometry()
-        area = self.hud.screen().availableGeometry()
-        x = anchor.left() - self.width() - 12
-        if x < area.left():
-            x = anchor.right() + 12
-        self.move(max(area.left(), min(x, area.right()-self.width())),
-                  max(area.top()+34, min(anchor.bottom()-self.height(), area.bottom()-self.height()-8)))
-        self.showNormal()
-        self.raise_()
-        self.activateWindow()
+        self.show_beside_hud(bottom=True)
 
 
-class DisplayDialog(QDialog):
+class DisplayDialog(_ScrollableSettings):
     """视图开关只控制呈现，采集、抽检和更新策略不受影响。"""
 
     def __init__(self, hud):
-        super().__init__(hud, Qt.Tool | Qt.WindowStaysOnTopHint)
-        self.hud = hud
+        super().__init__(hud, 424, 19, 7)
         self.setWindowTitle('Astra  ·  面板设置')
-        self.setFixedWidth(424)
         self.buttons = {}
         self.fields = {}
         self.dots = []
-        body = QVBoxLayout(self)
-        body.setContentsMargins(19, 15, 19, 16)
-        body.setSpacing(7)
+        body = self.body
 
         def heading(title, hint=''):
             row = QHBoxLayout()
@@ -505,8 +584,7 @@ class DisplayDialog(QDialog):
             self.fields[key] = field
             row.addWidget(field)
             body.addLayout(row)
-        body.addSpacing(6)
-        footer = QHBoxLayout()
+        footer = self.footer
         reset = QPushButton('恢复显示默认值')
         reset.setAutoDefault(False)
         reset.clicked.connect(self.reset)
@@ -517,7 +595,6 @@ class DisplayDialog(QDialog):
         done.setObjectName('done')
         done.clicked.connect(self.accept)
         footer.addWidget(done)
-        body.addLayout(footer)
         self.sync()
         self.apply_theme()
 
@@ -525,7 +602,7 @@ class DisplayDialog(QDialog):
         t = self.hud._active_theme()
         accent = QColor(t['accent'])
         tint = f'rgba({accent.red()},{accent.green()},{accent.blue()},0.13)'
-        self.setStyleSheet(f"""
+        self.setStyleSheet(self.scroll_style(t) + f"""
             QDialog {{background:{t['surface']}}}
             QLabel, QPushButton, QLineEdit {{font:12px 'Microsoft YaHei UI';color:{t['muted']}}}
             QLabel#heading {{color:{t['fg']};font-size:14px;font-weight:bold}}
@@ -619,17 +696,7 @@ class DisplayDialog(QDialog):
     def present(self):
         self.sync()
         self.apply_theme()
-        self.adjustSize()
-        anchor = self.hud.frameGeometry()
-        area = self.hud.screen().availableGeometry()
-        x = anchor.left() - self.width() - 12
-        if x < area.left():
-            x = anchor.right() + 12
-        self.move(max(area.left(), min(x, area.right()-self.width())),
-                  max(area.top()+34, min(anchor.top(), area.bottom()-self.height()-8)))
-        self.showNormal()
-        self.raise_()
-        self.activateWindow()
+        self.show_beside_hud(bottom=False)
 
 
 class DialogActions:

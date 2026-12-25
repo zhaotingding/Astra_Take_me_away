@@ -265,6 +265,82 @@ class HUDInteractionTests(unittest.TestCase):
                 self.mouse(QEvent.MouseMove, self.hit(f'quota-{index}'))
                 self.assertIn(threshold, w._tooltip._text)
 
+    def test_multiline_probe_tooltip_is_readable_at_screen_edges(self):
+        from PySide6.QtCore import QRect, QRectF
+        from PySide6.QtGui import QFontMetricsF
+        from auto_probe import Probe, Turn, TARGET
+        w = self.w
+        w._init_demo_data()
+        probe = Probe(Turn(w.thread, 'turn', 1, False, 'high'), '手动三次',
+                      attempts=1, finished_at=time.time(), manual=True)
+        probe.ranked(dict(used=3, ranked=[(TARGET, .9785), ('other', .0195), ('third', .002)]))
+        w.auto_probe.history.append(probe)
+        self.expand()
+        text = next(tip for _, key, tip in w._hit_regions if key=='model-probe' and '95.9' in tip)
+        self.assertIn('第一名比第二名高 95.9 个百分点', text)
+        self.assertEqual(text.splitlines()[0].count(TARGET), 1)
+        bubble = w._tooltip
+        screen = SimpleNamespace(availableGeometry=lambda: QRect(-4900, -2400, 480, 320))
+        area = screen.availableGeometry()
+        with patch('qt_dialogs.QApplication.screenAt', return_value=screen):
+            for pos in (area.topLeft(), area.bottomRight()):
+                bubble.show_tip(text, pos, w._active_theme())
+                self.app.processEvents()
+                self.assertEqual(bubble._text, text)
+                self.assertTrue(area.contains(bubble.geometry()), bubble.geometry())
+                self.assertLessEqual(bubble.width(), 360)
+                metrics = QFontMetricsF(bubble.font())
+                self.assertGreaterEqual(bubble.height(), metrics.height()*4)
+                rendered = metrics.boundingRect(QRectF(0, 0, bubble.width()-20, 10000), bubble._flags, text)
+                self.assertLessEqual(rendered.height(), bubble.height()-14)
+            bubble.show_tip('long-model-id'*300, area.center(), w._active_theme())
+            self.assertTrue(bubble._text.endswith('…'))
+            self.assertTrue(area.contains(bubble.geometry()))
+            bubble.show_tip('检查更新', area.center(), w._active_theme())
+            self.assertLess(bubble.width(), 120)
+            self.assertLess(bubble.height(), 40)
+
+    def test_small_screen_dialogs_scroll_with_persistent_buttons(self):
+        from PySide6.QtCore import QRect
+        from PySide6.QtWidgets import QPushButton
+        w = self.w
+        w.auto_probe.demo = w.auto_probe.guard.demo = True
+        screen = SimpleNamespace(availableGeometry=lambda: QRect(-4900, -2400, 680, 392))
+        with patch.object(w, 'screen', return_value=screen):
+            for open_dialog, name in [(w.show_quota_guard,'guard_dialog'), (w.show_display_options,'display_dialog')]:
+                open_dialog()
+                dialog = getattr(w, name)
+                self.app.processEvents()
+                self.assertTrue(screen.availableGeometry().contains(dialog.frameGeometry()), dialog.frameGeometry())
+                scroll = dialog.scroll
+                bar = scroll.verticalScrollBar()
+                self.assertTrue(bar.isVisible())
+                self.assertEqual(bar.value(), 0)
+                self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+                button = dialog.save_button if name=='guard_dialog' else dialog.findChild(QPushButton,'done')
+                fixed = button.mapToGlobal(QPoint())
+                self.assertTrue(dialog.rect().contains(button.geometry()))
+                self.assertGreaterEqual(button.geometry().top(), scroll.geometry().bottom())
+                viewport = scroll.viewport()
+                point = viewport.mapTo(dialog, viewport.rect().center())
+                QTest.wheelEvent(dialog.windowHandle(), point, QPoint(0,-120))
+                self.app.processEvents()
+                self.assertGreater(bar.value(), 0)
+                for _ in range(10):
+                    QTest.wheelEvent(dialog.windowHandle(), point, QPoint(0,-120))
+                self.app.processEvents()
+                self.assertEqual(bar.value(), bar.maximum())
+                self.assertEqual(button.mapToGlobal(QPoint()), fixed)
+                last = dialog.status if name=='guard_dialog' else dialog.fields['severe']
+                self.assertTrue(viewport.rect().contains(last.mapTo(viewport, last.rect().bottomRight())))
+                QTest.mouseClick(button, Qt.LeftButton)
+                self.assertFalse(dialog.isVisible())
+                open_dialog()
+                self.app.processEvents()
+                self.assertEqual(bar.value(), 0)
+                dialog.reject()
+        self.assertIsNone(w.auto_probe.task)
+
     def test_guard_shield_choices_persist_without_starting_a_request(self):
         w = self.w
         w.meter.home.mkdir(exist_ok=True, parents=True)

@@ -234,7 +234,7 @@ class Probe:
         elif self.runner_up is None:
             note = '未取得第二候选的概率'
         else:
-            note = f'首选领先 {(self.confidence-self.runner_up)*100:.1f} 个百分点'
+            note = f'第一名比第二名高 {(self.confidence-self.runner_up)*100:.1f} 个百分点'
             if self.signal == 'uncertain':
                 note += '，未达到判定门槛'
         return f'有效 {self.samples_text} · 库内置信度 {self.confidence_text} · {self.verdict}\n{note}\n{self.detail}'

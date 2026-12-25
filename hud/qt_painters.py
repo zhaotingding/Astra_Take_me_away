@@ -922,7 +922,8 @@ class HUDPainting:
         if testing:
             signal_tip = f'{running.reason}中 · 并发 {PROBE_COUNT} 组，可在指纹配置中停止本次。'
         elif latest:
-            signal_tip = f'{latest.reason} · 目标 {latest.target} · {latest.status}\n{latest.explanation}'
+            outcome = '' if latest.winner else ' · ' + latest.status
+            signal_tip = f'{latest.reason} · 目标 {latest.target}{outcome}\n{latest.explanation}'
         self._hit_regions.append((QRectF(lamp_x-15, bar.y()+2, bar.right()-lamp_x+13, 21),
                                   'model-probe', signal_tip))
         p.setFont(self._font(13, bold=True))
