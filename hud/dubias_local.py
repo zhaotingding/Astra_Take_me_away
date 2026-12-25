@@ -384,7 +384,7 @@ class Detection:
             raise ValueError('当前轮次没有可用的推理档位，未发起请求。')
         self.start = time.monotonic()
         if not self.manual:
-            home = Path(home or Path.home()/'.codex').resolve()
+            home = Path(os.path.abspath(home or Path.home()/'.codex'))
             if not (home/'auth.json').is_file():
                 raise ProbeError('登录异常', '未检测到当前 Codex 登录，未发起抽检。')
         # 独立批次的临时目录位于用户自己的 Codex 目录内，完成或取消时一并清理。

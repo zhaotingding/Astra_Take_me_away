@@ -91,10 +91,14 @@ def local_rollout(home, value, *, roots=None):
     if not value:
         return None
     try:
+        home_path = Path(home)
+        home_resolved = home_path.resolve()
         if roots is None:
-            roots = [(home / folder).resolve() for folder in ('sessions', 'archived_sessions')]
+            roots = [(home_resolved / folder).resolve() for folder in ('sessions', 'archived_sessions')]
         p = Path(_strip_win_verbatim(value)).resolve()
         if p.suffix == '.jsonl' and any(p.is_relative_to(root) for root in roots):
+            if p.is_relative_to(home_resolved):
+                return str(home_path / p.relative_to(home_resolved))
             return str(p)
     except (OSError, ValueError):
         pass

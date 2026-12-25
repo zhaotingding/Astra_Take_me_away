@@ -158,12 +158,13 @@ class ComposerWindowTests(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
     def test_wide_strip_shows_model_first_then_astra_font_speed_and_quota(self):
+        from PySide6.QtCore import QLocale
         from PySide6.QtGui import QImage, QPainter, QFontMetricsF
         from PySide6.QtWidgets import QApplication
         from hud_model import build_hud_snapshot
         from hud_qt import QtHUDWindow
         app = QApplication.instance() or QApplication([])
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, patch('ui_language.QLocale.system', return_value=QLocale('zh_CN')):
             w = QtHUDWindow(home=Path(folder)/'home', data=Path(folder)/'data', start_services=False)
             try:
                 w.set_view_mode('auto')
@@ -205,12 +206,12 @@ class ComposerWindowTests(unittest.TestCase):
     def test_small_fingerprint_labels_fit_and_repaint_when_only_grade_changes(self):
         from auto_probe import Probe, Turn
         from astra_watch import TARGET
-        from PySide6.QtCore import QRectF
+        from PySide6.QtCore import QLocale, QRectF
         from PySide6.QtGui import QImage, QPainter, QFontMetricsF
         from PySide6.QtWidgets import QApplication
         from hud_qt import QtHUDWindow
         app = QApplication.instance() or QApplication([])
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, patch('ui_language.QLocale.system', return_value=QLocale('zh_CN')):
             root = Path(folder)
             w = QtHUDWindow(thread='a', home=root/'home', data=root/'data', start_services=False)
             try:

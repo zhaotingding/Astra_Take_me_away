@@ -52,7 +52,7 @@ class CaptureRecoveryTests(unittest.TestCase):
 
     def test_frozen_launch_uses_only_packaged_collector(self):
         from runtime import capture_command
-        with patch.object(sys, 'frozen', True, create=True):
+        with patch.object(sys, 'platform', 'win32'), patch.object(sys, 'frozen', True, create=True):
             backend, command = capture_command()
         self.assertEqual(backend, 'bundled')
         self.assertTrue(Path(command[0]).is_absolute())
@@ -66,7 +66,7 @@ class CaptureRecoveryTests(unittest.TestCase):
             w=self.widget()
             child=Mock(stdout=io.StringIO(text), returncode=1)
             child.poll.return_value=1
-            with patch('widget.subprocess.Popen',return_value=child) as launch:
+            with patch.object(sys, 'platform', 'win32'), patch('widget.subprocess.Popen',return_value=child) as launch:
                 w.capture_loop()
             self.assertNotIn('-ExecutionPolicy', launch.call_args.args[0])
             kind, failure = w.q.get_nowait()
@@ -81,7 +81,8 @@ class CaptureRecoveryTests(unittest.TestCase):
         for error, state in [(PermissionError('private path'), 'blocked'),
                              (FileNotFoundError('private path'), 'missing')]:
             w = self.widget()
-            with patch.object(sys, 'frozen', True, create=True), patch('widget.subprocess.Popen',side_effect=error) as launch:
+            with patch.object(sys, 'platform', 'win32'), patch.object(sys, 'frozen', True, create=True), \
+                    patch('widget.subprocess.Popen',side_effect=error) as launch:
                 w.capture_loop()
             launch.assert_called_once()
             _, failure = w.q.get_nowait()

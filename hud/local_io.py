@@ -259,7 +259,7 @@ def _macos_desktop_codex(*, for_probe=False, bundles=None, support_roots=None, m
 
 def desktop_codex(*, for_probe=False):
     """Only native executables in desktop installation directories, never PATH."""
-    if sys.platform == 'darwin':
+    if sys.platform == 'darwin' and 'LOCALAPPDATA' not in os.environ:
         return _macos_desktop_codex(for_probe=for_probe)
     local = os.environ.get('LOCALAPPDATA')
     if not local:

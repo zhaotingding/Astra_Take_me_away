@@ -41,8 +41,9 @@ def _qcolor(hex_str, alpha=255):
 
 
 def _inline_speed_font():
-    # 桌面端模型选择器为常规无衬线体，字号随输入栏的实际行高缩放。
-    font = QFont(ui_font_family('latin'))
+    # 桌面端模型选择器为 Segoe UI Regular（macOS 回退系统无衬线体），字号随输入栏实际行高缩放。
+    font = QFont('Segoe UI')
+    font.setFamilies(['Segoe UI', '.AppleSystemUIFont', 'PingFang SC'])
     font.setWeight(QFont.Normal)
     font.setPixelSize(15)
     font.setHintingPreference(QFont.PreferNoHinting)
@@ -67,8 +68,10 @@ class HUDPainting:
     @staticmethod
     @lru_cache(maxsize=64)
     def _font(size, bold=False, mono=False, medium=False):
-        family = ui_font_family('mono' if mono else 'ui')
-        f = QFont(family)
+        families = (['Consolas', 'Menlo', 'PingFang SC'] if mono
+                    else ['Microsoft YaHei UI', 'PingFang SC', '.AppleSystemUIFont'])
+        f = QFont(families[0])
+        f.setFamilies(families)
         f.setPixelSize(max(7, int(round(size))))
         if bold:
             f.setWeight(QFont.Bold)

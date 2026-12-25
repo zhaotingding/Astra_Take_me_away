@@ -155,7 +155,7 @@ class PosixProcessGroup:
 
 def configure_macos_overlay(view_ptr: int) -> int | None:
     """Keep Qt.Tool NSPanel visible across Spaces/fullscreen without stealing focus."""
-    if sys.platform != 'darwin' or not view_ptr:
+    if sys.platform != 'darwin' or not view_ptr or int(view_ptr) < 0x10000:
         return None
     try:
         objc = ctypes.CDLL('/usr/lib/libobjc.A.dylib')
