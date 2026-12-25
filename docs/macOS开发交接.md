@@ -4,7 +4,7 @@
 
 [仓库](https://github.com/zhaotingding/Astra_Take_me_away) · [交接基线 d52350e](https://github.com/zhaotingding/Astra_Take_me_away/tree/d52350ea0aac198f1dd675b48d8479a2f078cb72) · [使用说明](../使用说明.md) · [现有四种视图](images/astra-views-v1.2.4.webp)
 
-基线已含中文、英文和跟随系统。源码版本仍为 `1.2.5`，本地的 `1.2.6a1` 是 Windows 预览包。**尚未在 macOS 上运行验证。** 下文的 Mac 实现和阶段划分是建议，最低系统版本、架构支持和发布日期待实测后确定。
+基线已快进对齐至 Windows `v1.2.6`（`73467f7`），已含中文、英文和跟随系统。**两端功能对齐，版本号独立演进：Windows 当前为 `1.2.6`，macOS 自 `0.1.0` 起算。** 2026-12-25 已在独立工作树（`macos` 分支）完成跨平台解耦、原生 Swift 采集器、可信 CLI 定位、打包更新链路及 Windows 侧离线/跨平台单测回归；**尚未在 macOS 真机上运行验证**，最低系统版本（构建目标预置 macOS 13.0+）、架构支持和发布日期以实测为准。
 
 ## 先做这三件事
 
@@ -25,8 +25,12 @@ sw_vers
 # 已安装 Conda 时，首次创建独立开发环境
 conda env create -n astra-mac -f environment.yml
 conda activate astra-mac
+bash tools/prepare-dubias.sh
+python tools/prepare-context.py
 python -c "import sys, platform, PySide6; print(sys.executable, platform.machine(), PySide6.__version__)"
 python hud/widget.py --backend qt --demo --home .data/mac-demo-home --data .data/mac-demo-ui
+# 无需先开辅助功能的真实目录独立面板启动
+python hud/widget.py --backend qt --standalone
 ```
 
 演示使用隔离目录。真实日志入口由 [meter.py](../hud/meter.py) 的 `default_home()` 读取 `CODEX_HOME`，未指定时为 `~/.codex`。从 Finder 启动也要核对实际路径。正式应用把可写配置、索引和缓存放在用户目录，建议使用 `~/Library/Application Support/Astra_Take_me_away/`，不要写入应用包。保留现有 `ui-settings.json` 字段和用户自定义文案。
@@ -91,9 +95,9 @@ python hud/widget.py --backend qt --demo --home .data/mac-demo-home --data .data
 ## 抽检、打包与更新
 
 - **抽检和守护**　沿用 [auto_probe.py](../hud/auto_probe.py) 和 [accounts.py](../hud/accounts.py)。验证用隔离配置、假 CLI 和模拟服务，关闭自动抽检和额度守护。正式功能保持服务商与档位校验、三路并发、仅被拒组换语言补一次、同轮去重和账号切换保护。守护仅用本机订阅。不能因为 Mac 适配失败而切换到另一条付费线路。
-- **离线资源**　对照 [Dubias 准备脚本](../tools/prepare-dubias.ps1) 和 [本地补丁](../dubias/lmfpd-codex.patch)，只跑 `npm ci` 会漏掉补丁。核对 Mac Node 可执行文件、[ModelBank 浏览器调用](../dubias/modelbank.cjs)、[编码词表](../tools/prepare-context.py)及[第三方声明](../installer/THIRD-PARTY.md)。安装后用户无需自行配置 Python 或 Node。
-- **构建**　沿用 [Windows 构建脚本](../installer/build.py) 的资源清单，Mac 构建代码归入 `installer/`。使用 [PyInstaller](https://pyinstaller.org/en/stable/index.html) 时在 macOS 上构建。可先用 [GitHub macOS runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) 验证构建，真机再验权限和窗口。对外分发前核对 [Apple 签名与公证](https://developer.apple.com/macos/distribution/)，不把证书或私钥放入仓库。
-- **更新**　[release.py](../hud/release.py) 目前只定义 `astra-windows-x64.json` 和 EXE。[updates.py](../hud/updates.py) 使用 `LOCALAPPDATA`，设置页执行 Windows 静默安装命令。Mac 另选按架构区分的清单与包名，保持 Windows 旧地址和校验兼容。正式交付前验证签名、文件名、大小、SHA-256、拒绝跨平台包、更新失败后仍能启动、升级保留配置。开发预览不要覆盖稳定版清单。
+- **离线资源**　Windows 用 [prepare-dubias.ps1](../tools/prepare-dubias.ps1)，macOS 用 [prepare-dubias.sh](../tools/prepare-dubias.sh) 应用 [本地补丁](../dubias/lmfpd-codex.patch) 并放入 `dubias/node`，只跑 `npm ci` 会漏掉补丁。核对 Mac Node 可执行文件、[ModelBank 浏览器调用](../dubias/modelbank.cjs)、[编码词表](../tools/prepare-context.py)及[第三方声明](../installer/THIRD-PARTY.md)。安装后用户无需自行配置 Python 或 Node。
+- **构建**　沿用 [Windows 构建脚本](../installer/build.py) 的资源清单，Mac 构建由 [build_macos.py](../installer/build_macos.py) 编译 [macos_capture.swift](../hud/macos_capture.swift) 为 `AstraCaptureMac`、封装 `.app` 与 `.dmg` 并签署清单。可先手动触发 [macOS 构建校验工作流](../.github/workflows/macos-build-check.yml) 在 GitHub `macos-14` runner 验证构建与单测，真机再验权限和窗口。对外分发前核对 [Apple 签名与公证](https://developer.apple.com/macos/distribution/)，不把证书或私钥放入仓库。
+- **更新**　[release.py](../hud/release.py) 按平台分离版本（Windows `1.2.6`、macOS `0.1.0`）：Windows 保持 `releases/latest/download/astra-windows-x64.json` 和 EXE 不变；macOS 使用独立滚动标签 `releases/download/macos-latest/astra-macos-{arm64,x64}.json` 与版本标签 `macos-v{版本}` 下的 DMG，避免抢占 GitHub 全仓唯一的 `Latest` 标记。[macos_updater.py](../hud/macos_updater.py) 先只读挂载并暂存新 `.app`，校验通过后才通知旧实例退出并支持失败自动回滚。正式交付前在真机验证签名、文件名、大小、SHA-256、拒绝跨平台包、更新失败恢复及升级保留配置。开发预览不要覆盖稳定版清单。
 
 ## 每阶段交付给维护者的证据
 

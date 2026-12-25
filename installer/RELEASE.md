@@ -47,7 +47,11 @@ Copy-Item -LiteralPath ./tools/hooks/pre-push -Destination $hook -ErrorAction St
 
 ## 更新频道
 
-稳定频道固定为 `zhaotingding/Astra_Take_me_away` 的 Windows x64 公开 GitHub Releases，跟随 GitHub 的 Latest 标记。检查地址为 `https://github.com/zhaotingding/Astra_Take_me_away/releases/latest/download/astra-windows-x64.json`。只接受同仓库、内置公钥签署的更高三段数字版本。安装包路径由本机按版本与文件名拼接。没有公开发布时检查会提示未发布或不可用。
+稳定频道归属 `zhaotingding/Astra_Take_me_away` 的公开 GitHub Releases，两端版本号独立演进：
+- **Windows x64**：跟随 GitHub 的 `Latest` 标记，检查地址为 `https://github.com/zhaotingding/Astra_Take_me_away/releases/latest/download/astra-windows-x64.json`，安装包位于 `v{版本}` 标签下。
+- **macOS（自 `0.1.0` 起）**：使用独立滚动标签 `macos-latest`，检查地址为 `https://github.com/zhaotingding/Astra_Take_me_away/releases/download/macos-latest/astra-macos-{arm64,x64}.json`，DMG 安装包位于 `macos-v{版本}` 标签下，不改变 Windows 的 `Latest` 指向。
+
+两端共用内置 Ed25519 公钥，只接受同仓库、同平台同架构、内置公钥签署的更高三段数字版本。没有公开发布时检查会提示未发布或不可用。
 
 ## 构建
 
