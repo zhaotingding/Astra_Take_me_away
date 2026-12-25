@@ -144,6 +144,7 @@ class Settings(QDialog):
         for i, title in enumerate(SKINS.values()):
             self.theme.setItemText(i, self.ui(title))
         self.sync_login_item()
+        self.refresh_capture()
         self.adjustSize()
 
     def sync_login_item(self):

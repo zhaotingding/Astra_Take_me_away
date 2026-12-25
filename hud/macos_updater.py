@@ -68,18 +68,25 @@ if [[ ! -x "$STAGE/Contents/MacOS/AstraHUD" ]]; then
   exit 13
 fi
 
+owner_alive() {
+  kill -0 "$OWNER_PID" >/dev/null 2>&1 || return 1
+  local st
+  st="$(/bin/ps -p "$OWNER_PID" -o state= 2>/dev/null | tr -d '[:space:]')" || return 1
+  [[ -n "$st" && "${st:0:1}" != "Z" ]]
+}
+
 # 2. Staging succeeded. Hand off $STAGE to detached swap subshell and ask active HUD to shut down.
 HANDED_OFF=1
 (
   trap '' HUP
   "$TARGET_APP/Contents/MacOS/AstraHUD" --shutdown >/dev/null 2>&1 || kill -TERM "$OWNER_PID" >/dev/null 2>&1 || true
   for _ in $(seq 1 120); do
-    if ! kill -0 "$OWNER_PID" >/dev/null 2>&1; then
+    if ! owner_alive; then
       break
     fi
     sleep 0.1
   done
-  if kill -0 "$OWNER_PID" >/dev/null 2>&1; then
+  if owner_alive; then
     rm -rf "$STAGE" >/dev/null 2>&1 || true
     exit 14
   fi
@@ -109,7 +116,7 @@ HANDED_OFF=1
 
 # Hold only while the old HUD process is still exiting so monitor_install sees a live installer.
 for _ in $(seq 1 140); do
-  if ! kill -0 "$OWNER_PID" >/dev/null 2>&1; then
+  if ! owner_alive; then
     break
   fi
   sleep 0.1

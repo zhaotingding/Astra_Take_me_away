@@ -233,6 +233,7 @@ def verify_cocoa_hud_and_screenshots(screenshots_dir: Path) -> dict:
             hud.accept_frames({'targets': 1, 'minimized': 0, 'failures': ['accessibility_denied'], 'frames': []})
             assert hud.visible, 'Standalone HUD must remain visible when Accessibility is not yet granted'
             dlg = Settings(hud)
+            hud.settings_dialog = dlg
             dlg.present()
             app.processEvents()
             dlg.repaint()
@@ -246,6 +247,7 @@ def verify_cocoa_hud_and_screenshots(screenshots_dir: Path) -> dict:
             assert 'Accessibility' in dlg.capture_title.text()
             assert dlg.grab().save(str(screenshots_dir / '08-settings-macos-en.png'))
             dlg.close()
+            hud.settings_dialog = None
 
             return {
                 'qpa_platform': app.platformName(),
@@ -339,6 +341,8 @@ def verify_two_package_dmg_upgrade(dist_root: Path, arch: str) -> dict:
                 end = time.monotonic() + timeout
                 last = None
                 while time.monotonic() < end:
+                    if proc is not None:
+                        proc.poll()
                     try:
                         last = json.loads((app_support / name).read_text(encoding='utf-8'))
                         if predicate(last):
@@ -346,7 +350,9 @@ def verify_two_package_dmg_upgrade(dist_root: Path, arch: str) -> dict:
                     except (OSError, ValueError):
                         pass
                     time.sleep(0.2)
-                raise RuntimeError(f'Timeout waiting for {name}; last={last}')
+                err_log = app_support / 'startup-error.log'
+                extra = f'\nstartup-error.log:\n{err_log.read_text(encoding="utf-8")}' if err_log.is_file() else ''
+                raise RuntimeError(f'Timeout waiting for {name}; last={last}{extra}')
 
             def click(action: str):
                 tmp_click = app_support / 'click.tmp'
