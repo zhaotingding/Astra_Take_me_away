@@ -20,9 +20,14 @@ IS_MACOS = sys.platform == 'darwin'
 IS_WINDOWS = os.name == 'nt'
 NO_WINDOW_FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
-UI_FONT_CSS = '"Microsoft YaHei UI", "PingFang SC", ".AppleSystemUIFont", sans-serif'
-LATIN_FONT_CSS = '"Segoe UI", ".AppleSystemUIFont", "PingFang SC", sans-serif'
-MONO_FONT_CSS = '"Consolas", "Menlo", "PingFang SC", monospace'
+if sys.platform == 'darwin':
+    UI_FONT_CSS = '"PingFang SC", ".AppleSystemUIFont", sans-serif'
+    LATIN_FONT_CSS = '".AppleSystemUIFont", "PingFang SC", sans-serif'
+    MONO_FONT_CSS = '"Menlo", "PingFang SC", monospace'
+else:
+    UI_FONT_CSS = '"Microsoft YaHei UI", "PingFang SC", ".AppleSystemUIFont", sans-serif'
+    LATIN_FONT_CSS = '"Segoe UI", ".AppleSystemUIFont", "PingFang SC", sans-serif'
+    MONO_FONT_CSS = '"Consolas", "Menlo", "PingFang SC", monospace'
 
 ACCESSIBILITY_URL = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
 

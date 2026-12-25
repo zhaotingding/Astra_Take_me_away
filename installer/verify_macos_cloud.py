@@ -159,6 +159,7 @@ def verify_cocoa_hud_and_screenshots(screenshots_dir: Path) -> dict:
 
         hud = QtHUDWindow(home=home, data=data, start_services=False, standalone=True)
         try:
+            hud.set_language('zh')
             hud.initialize(hud.catalog_cache)
             hud.pump_queue()
             hud.request_quota_refresh(manual=False)
@@ -355,7 +356,12 @@ def verify_two_package_dmg_upgrade(dist_root: Path, arch: str) -> dict:
             # 2. Launch 0.0.9 with bad signature on channel
             proc = subprocess.Popen([str(exe)], env=env)
             inst_old = wait_json('instance.json', lambda d: d.get('version') == OLD)
-            st0 = wait_json('state.json', lambda d: not d.get('working') and '签名' in d.get('status', ''))
+            st0 = wait_json(
+                'state.json',
+                lambda d: not d.get('working') and (
+                    '签名' in d.get('status', '') or 'Invalid signature' in d.get('status', '')
+                ),
+            )
             assert st0['encoder'] and st0['dubias'] and st0['qt_only'] and st0['offline_rates']
             assert LoopbackChannel.downloads == 0
 
@@ -377,7 +383,12 @@ def verify_two_package_dmg_upgrade(dist_root: Path, arch: str) -> dict:
             wait_json('state.json', lambda d: not d.get('working') and d.get('installer') is True
                       and (d.get('available') or {}).get('version') == NEW)
             click('install')
-            wait_json('state.json', lambda d: not d.get('working') and '下载失败' in d.get('status', ''))
+            wait_json(
+                'state.json',
+                lambda d: not d.get('working') and (
+                    '下载失败' in d.get('status', '') or 'Download failed' in d.get('status', '')
+                ),
+            )
 
             LoopbackChannel.mode = 'bad_hash'
             click('install')
@@ -388,8 +399,13 @@ def verify_two_package_dmg_upgrade(dist_root: Path, arch: str) -> dict:
             LoopbackChannel.mode = 'ok'
             click('install')
             inst_new = wait_json('instance.json', lambda d: d.get('version') == NEW and d.get('pid') != inst_old['pid'], timeout=60.0)
-            st_new = wait_json('state.json', lambda d: d.get('theme') == chosen_theme and not d.get('working')
-                               and '最新' in d.get('status', ''), timeout=45.0)
+            st_new = wait_json(
+                'state.json',
+                lambda d: d.get('theme') == chosen_theme and not d.get('working') and (
+                    '最新' in d.get('status', '') or 'Up to date' in d.get('status', '')
+                ),
+                timeout=45.0,
+            )
             assert st_new['encoder'] and st_new['dubias'] and st_new['qt_only']
             ini_path = app_support / 'install-state.ini'
             ini_text = ini_path.read_text(encoding='utf-8') if ini_path.is_file() else ''

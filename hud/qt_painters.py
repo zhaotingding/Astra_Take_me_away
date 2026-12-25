@@ -71,8 +71,11 @@ class HUDPainting:
     @staticmethod
     @lru_cache(maxsize=64)
     def _font(size, bold=False, mono=False, medium=False):
-        families = (['Consolas', 'Menlo', 'PingFang SC'] if mono
-                    else ['Microsoft YaHei UI', 'PingFang SC', '.AppleSystemUIFont'])
+        if sys.platform == 'darwin':
+            families = ['Menlo', 'PingFang SC'] if mono else ['PingFang SC', '.AppleSystemUIFont']
+        else:
+            families = (['Consolas', 'Menlo', 'PingFang SC'] if mono
+                        else ['Microsoft YaHei UI', 'PingFang SC', '.AppleSystemUIFont'])
         f = QFont(families[0])
         f.setFamilies(families)
         f.setPixelSize(max(7, int(round(size))))
