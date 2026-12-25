@@ -15,12 +15,14 @@ import time
 from local_io import write_json_atomic
 from accounts import QuotaGuard, auth_signature, recent_limit_events, timestamp
 from catalog import local_rollout
-from astra_watch import TARGET, probe_effort, provider_id
+from astra_watch import TARGET, model_id, probe_effort, provider_id, turn_model
 from costs import price_identity
-from dubias_local import BATCH_TIMEOUT, PROBE_COUNT, Detection, ProbeError, guard_subscription, valid_bank_reply, valid_bank_score
+from dubias_local import BANK_ERRORS, BATCH_TIMEOUT, PROBE_COUNT, Detection, ModelBankRun, ProbeError, guard_subscription, valid_bank_reply, valid_bank_score
 from routing import UUID
 
 DEFAULT_PERCENT = 20
+REVIEW = 'ModelBank 复核'
+BANK_REASONS = ('ModelBank 原题', REVIEW)
 HIGH_CONFIDENCE = .95
 MIN_LEAD = .50
 GRADE_RULE = (f'需 {PROBE_COUNT} 组有效。领先 ≥ {MIN_LEAD*100:g} 个百分点为较为可信，'
@@ -42,6 +44,7 @@ class Turn:
     first: bool
     effort: str = ''
     provider: str = ''
+    model: str = ''
 
 
 class DesktopTurns:
@@ -139,6 +142,7 @@ class DesktopTurns:
                     ident = p.get('turn_id')
                     turn = self.pending.pop((thread, ident), None) if isinstance(ident, str) else None
                     if turn:
+                        turn.model = turn_model(p)
                         turn.effort = probe_effort(price_identity(p)[2])
                         turn.provider = provider_id(p) or provider
                         turns.append(turn)
@@ -176,6 +180,17 @@ class Probe:
     samples: list[dict] | None = None
     bank_reply: dict | None = None
     bank_score: dict | None = None
+    covered: bool = True
+    review_of: float = 0
+    initial_signal: str = ''
+
+    @property
+    def reviewed(self):
+        return self.reason == REVIEW and bool(self.winner and self.bank_score and 'model' in self.bank_score)
+
+    @property
+    def decision_model(self):
+        return self.bank_score['model'] if self.reviewed else self.winner
 
     @property
     def preflight_failed(self):
@@ -184,7 +199,20 @@ class Probe:
     @property
     def confidence_grade(self):
         # 两个门槛独立判断，优先使用较高等级。不能使用已舍入的显示值。
-        if self.legacy or not self.winner or self.used != PROBE_COUNT or self.confidence is None:
+        if self.legacy or not self.winner or self.used != PROBE_COUNT:
+            return ''
+        if self.reason == REVIEW:
+            if self.initial_signal not in ('uncertain', 'mismatch'):
+                return ''
+            # 两次独立取样，不能把两个库的概率相加。两库结论相反时不亮绿灯。
+            if not self.reviewed or self.bank_score['uncertain'] or self.bank_score['percent'] <= HIGH_CONFIDENCE * 100:
+                return ''
+            if self.initial_signal == 'mismatch' and self.decision_model.casefold() == self.target.casefold():
+                return ''
+            if self.decision_model.casefold() != self.target.casefold() and not self.covered:
+                return ''
+            return '相当可信'
+        if not self.covered or self.confidence is None:
             return ''
         if self.confidence > HIGH_CONFIDENCE:
             return '相当可信'
@@ -200,7 +228,7 @@ class Probe:
             return 'retry' if self.status in RETRYABLE else 'idle'
         if not self.confidence_grade:
             return 'uncertain'
-        return 'match' if self.winner == self.target else 'mismatch'
+        return 'match' if self.decision_model.casefold() == self.target.casefold() else 'mismatch'
 
     @property
     def verdict(self):
@@ -223,7 +251,14 @@ class Probe:
     def explanation(self):
         if not self.winner:
             return self.detail
-        if self.legacy and self.used == 1:
+        if self.reason == REVIEW:
+            score = self.bank_score or {}
+            result = f"{score['model']} · {score['percent']:.1f}%" if self.reviewed else '未出分'
+            return (f'原抽检 {probe_time(self.review_of)} · ModelBank {result} · {self.verdict}\n'
+                    f'Dubias · {self.confidence_text}\n{self.detail}')
+        if not self.covered:
+            note = '目标未收录，仅显示最相似候选'
+        elif self.legacy and self.used == 1:
             note = '旧版自动抽检按单组排名，未执行新版的三组联合检测'
         elif self.used is None:
             note = '旧记录缺少有效组数或置信度，无法复核'
@@ -241,6 +276,7 @@ class Probe:
 
     def ranked(self, result):
         ranked = result['ranked']
+        self.covered = result.get('covered', True)
         self.samples = result.get('samples')
         self.used = result['used']
         self.winner = self.status = ranked[0][0]
@@ -291,6 +327,8 @@ class AutoProbe:
         self.last_daily = ''
         self.install_turn = None
         self.percent = DEFAULT_PERCENT
+        self.override = ''
+        self.review_enabled = True
         self.error = ''
         self.queue = deque()
         self.history = deque(maxlen=30)
@@ -317,6 +355,8 @@ class AutoProbe:
                     day = saved.get('last_daily')
                     if isinstance(day, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
                         self.last_daily = day
+                    self.override = model_id(saved.get('model'))
+                    self.review_enabled = saved.get('review', True) is True
                     rate = saved.get('percent')
                     if type(rate) is int and 1 <= rate <= 100:
                         self.percent = rate
@@ -333,8 +373,14 @@ class AutoProbe:
             saved = json.loads(self.history_path.read_text(encoding='utf-8'))
             if saved['login'] != list(self.login):
                 return
-            self.paused_providers = {p for p in saved.get('paused_providers', [])
+            # 旧版只会暂停 Astra，将旧暂停记录限定到当时的固定型号。
+            self.paused_providers = {(p, TARGET) for p in saved.get('paused_providers', [])
                                      if isinstance(p, str) and provider_id({'model_provider': p}) == p}
+            for pair in saved.get('paused_models', []):
+                if (isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str)
+                        and provider_id({'model_provider': pair[0]}) == pair[0] and model_id(pair[1])):
+                    self.paused_providers.add(tuple(pair))
+            metadata = saved.get('probe_meta', {})
             bank_replies = saved.get('modelbank', {})
             bank_scores = saved.get('modelbank_scores', {})
             for row in saved['records'][:self.history.maxlen]:
@@ -363,18 +409,26 @@ class AutoProbe:
                 # 损坏的数字记录不影响同一批的摘要，也不影响其他记录。
                 if probe.samples is not None and not valid_samples(probe.samples):
                     probe.samples = None
+                meta = metadata.get(str(probe.finished_at), {}) if isinstance(metadata, dict) else {}
+                if isinstance(meta, dict):
+                    probe.covered = meta.get('covered', True) is True
+                    if probe.reason == REVIEW and meta.get('initial_signal') in ('uncertain', 'mismatch'):
+                        at = meta.get('review_of')
+                        if type(at) in (int, float) and 0 < at <= probe.finished_at:
+                            probe.review_of = at
+                            probe.initial_signal = meta['initial_signal']
                 if isinstance(bank_replies, dict):
                     reply = bank_replies.get(str(probe.finished_at))
-                    probe.bank_reply = reply if valid_bank_reply(reply) and probe.reason == 'ModelBank 原题' else None
+                    probe.bank_reply = reply if valid_bank_reply(reply) and probe.reason in BANK_REASONS else None
                 if isinstance(bank_scores, dict):
                     score = bank_scores.get(str(probe.finished_at))
-                    probe.bank_score = score if valid_bank_score(score) and probe.reason == 'ModelBank 原题' else None
+                    probe.bank_score = score if valid_bank_score(score) and probe.reason in BANK_REASONS else None
                 self.history.append(probe)
         except (OSError, KeyError, TypeError, ValueError):
             self.history.clear()
             self.history_error = '本地抽检记录读取失败。'
 
-    def record(self, probe, *, used_compat=False, cli_version='', native_url=False):
+    def record(self, probe, *, used_compat=False, cli_version='', native_url=False, review=False):
         if self.login != auth_signature(self.home):
             return
         if probe.preflight_failed:
@@ -387,19 +441,29 @@ class AutoProbe:
         if used_compat:
             probe.detail = '系统限制符号链接，本批沿用原登录目录，可能包含全局 AGENTS.md 指令。\n' + probe.detail
         probe.finished_at = probe.finished_at or time.time()
-        provider = probe.source.provider or 'openai'
+        provider = (probe.source.provider or 'openai', probe.target)
         if probe.status == '模型不可用':
             self.paused_providers.add(provider)
         elif probe.winner:
             self.paused_providers.discard(provider)
         self.history.appendleft(probe)
+        # 只从刚完成的 Dubias 批次派生一次，恢复历史、读取状态和本地复算都不会发请求。
+        if (review and self.review_enabled and self.login and not self.demo
+                and probe.reason not in BANK_REASONS and probe.used == PROBE_COUNT
+                and probe.signal in ('uncertain', 'mismatch') and probe.attempts and not probe.legacy):
+            self.queue.appendleft(Probe(probe.source, REVIEW, target=probe.target, manual=probe.manual,
+                                        initial_signal=probe.signal, review_of=probe.finished_at))
         if not self.login:
             return
         # 数字样本随批次一起保留和淘汰，不保存题目、对话正文或登录内容。
         # 题组回填数据单独按批次索引，让旧版本仍能读原有的 records。
-        entries, bank_replies, bank_scores = [], {}, {}
+        entries, bank_replies, bank_scores, metadata = [], {}, {}, {}
         for entry in self.history:
             row = asdict(entry)
+            row['source'].pop('model')
+            extra = {k: row.pop(k) for k in ('covered', 'review_of', 'initial_signal')}
+            if not entry.covered or entry.review_of:
+                metadata[str(entry.finished_at)] = extra
             reply = row.pop('bank_reply')
             score = row.pop('bank_score')
             if valid_bank_score(score):
@@ -407,7 +471,9 @@ class AutoProbe:
             if valid_bank_reply(reply):
                 bank_replies[str(entry.finished_at)] = reply
             entries.append(row)
-        saved = dict(login=self.login, records=entries, paused_providers=sorted(self.paused_providers))
+        saved = dict(login=self.login, records=entries, paused_models=sorted(self.paused_providers))
+        if metadata:
+            saved['probe_meta'] = metadata
         if bank_replies:
             saved['modelbank'] = bank_replies
         if bank_scores:
@@ -418,10 +484,13 @@ class AutoProbe:
         except OSError:
             self.history_error = '记录暂存于内存，无法写入本地。'
 
-    def latest(self, thread):
+    def latest(self, thread, target=None, provider=None):
         """仅新版批次参与当前对话的灯色、完成时间与首行置顶。"""
         if thread:
             return max((p for p in self.history if not p.legacy and p.source.thread == thread
+                        and (target is None or p.target == target)
+                        and (provider is None or (p.source.provider or 'openai') == (provider or 'openai'))
+                        and (p.reason != REVIEW or p.reviewed)
                         and (p.attempts or p.reason in INSTALL_REASONS.values() or p.preflight_failed)
                         and p.finished_at and p.status != '已停止'), key=lambda p: p.finished_at, default=None)
 
@@ -442,7 +511,33 @@ class AutoProbe:
 
     def _save_settings(self, new, random, percent, daily, day):
         write_json_atomic(self.path, dict(new=new, random=random, login=self.login, percent=percent,
-                                          daily=daily, last_daily=day))
+                                          daily=daily, last_daily=day, model=self.override,
+                                          review=self.review_enabled))
+
+    def target(self, watch):
+        return self.override or model_id(watch.get('probe_model'))
+
+    def set_options(self, override, review):
+        if self.demo or not self.login or self.login != auth_signature(self.home):
+            self.error = '登录状态不可确认，请先检查 Codex 登录。'
+            return False
+        if override and not model_id(override):
+            self.error = '请输入有效的模型 ID'
+            return False
+        previous = self.override, self.review_enabled
+        self.override, self.review_enabled = override, review
+        try:
+            self._save_settings(self.new, self.random, self.percent, self.daily, self.last_daily)
+        except OSError:
+            self.override, self.review_enabled = previous
+            self.error = '保存失败，设置未更改'
+            return False
+        self.error = ''
+        if not review:
+            self.queue = deque(p for p in self.queue if p.reason != REVIEW)
+            if self.running and self.running.reason == REVIEW:
+                self.cancel()
+        return True
 
     def configure(self, new, random, percent=None, *, daily=False):
         if self.demo:
@@ -469,6 +564,8 @@ class AutoProbe:
             self.future = None
 
         def enabled(item):
+            if item.reason == REVIEW:
+                return self.review_enabled and (item.manual or self.enabled)
             if item.reason in INSTALL_REASONS.values():
                 return self.enabled
             if item.reason == '每日首轮':
@@ -479,12 +576,15 @@ class AutoProbe:
         if self.running and not self.guard_batch and not enabled(self.running):
             self.cancel()
 
-    def queue_install(self, reason, thread, turn, effort, provider=''):
+    def queue_install(self, reason, thread, turn, effort, provider='', model=''):
+        target = self.override or model_id(model)
+        if not target:
+            return
         # 与同一轮命中的自动抽检共用一批，不复用启动前的旧结果。
         key = (thread, turn)
         if key in self.seen:
             for item in (self.running, *self.queue):
-                if item and (item.source.thread, item.source.turn) == key:
+                if item and item.reason != REVIEW and (item.source.thread, item.source.turn) == key:
                     item.reason = reason
                     return
             if any((p.source.thread, p.source.turn) == key and p.finished_at >= self.source.since
@@ -492,7 +592,7 @@ class AutoProbe:
                 return
         # 安装时读到的可能是昨天的对话。等桌面确实上报新消息，再计入每日首轮。
         self.install_turn = key
-        self.queue.appendleft(Probe(Turn(thread, turn, time.time(), False, effort, provider), reason))
+        self.queue.appendleft(Probe(Turn(thread, turn, time.time(), False, effort, provider, model), reason, target=target))
 
     def consider(self, turns):
         for t in turns:
@@ -502,9 +602,10 @@ class AutoProbe:
             # 未命中也要记住；重读同一轮不会增加中奖概率。
             self.seen.add(key)
             day = datetime.fromtimestamp(t.at).date().isoformat()
+            target = self.override or model_id(t.model)
             if self.daily and day > self.last_daily:
                 reason = '每日首轮'
-                if t.effort:
+                if t.effort and target:
                     # 用发送时的本地日期。排队前落盘，不依赖仅保留 30 批的历史。
                     try:
                         self._save_settings(self.new, self.random, self.percent, True, day)
@@ -521,9 +622,12 @@ class AutoProbe:
             if key == self.install_turn:
                 continue
             if not t.effort:
-                self.record(Probe(t, reason, '已跳过', '未读到本轮支持的推理档位，未发起请求。'))
+                self.record(Probe(t, reason, '已跳过', '未读到本轮支持的推理档位，未发起请求。', target=target))
                 continue
-            self.queue.append(Probe(t, reason))
+            if not target:
+                self.record(Probe(t, reason, '已跳过', '模型 ID 不可用，未发起请求。', target=''))
+                continue
+            self.queue.append(Probe(t, reason, target=target))
 
     def configure_guard(self, modes, rows, *, interval=None):
         if not self.demo and (not self.login or self.login != auth_signature(self.home)):
@@ -558,13 +662,16 @@ class AutoProbe:
         provider = watch.get('provider') or ''
         source = Turn(thread if watch.get('turn') and thread else '额度守护', f'guard-{now}', now,
                       False, effort, provider)
-        self.running = Probe(source, '额度守护 · ' + label)
+        target = TARGET if mode == 'hello' else self.target(watch)
+        self.running = Probe(source, '额度守护 · ' + label, target=target)
         try:
             if not check.result() or auth_signature(self.home) != self.login:
                 raise ProbeError('登录异常', '无法确认 ChatGPT 订阅，未发请求。')
-            if (provider or 'openai') in self.paused_providers:
+            if not target:
+                raise ProbeError('已跳过', '模型 ID 不可用，未发起请求。')
+            if (provider or 'openai', target) in self.paused_providers:
                 raise ProbeError('已跳过', '该线路的模型不可用，未发请求。')
-            self.task = Detection(effort=effort, home=self.home, provider=provider, guard_action=mode)
+            self.task = Detection(effort=effort, home=self.home, provider=provider, guard_action=mode, target=target)
             self.running.attempts = 1
             self.running.status = '发送 HELLO' if self.sending_hello else '抽测中'
         except ProbeError as exc:
@@ -574,14 +681,15 @@ class AutoProbe:
         return True
 
     def tick(self, manual_busy=False, *, rows=(), thread=None, watch=None):
-        if self.demo or not (self.enabled or self.guard.enabled or self.task):
+        if self.demo or not (self.enabled or self.guard.enabled or self.task or self.queue):
             return
         if auth_signature(self.home) != self.login:
             self.reset_login()
             return
         if self.future and self.future.done():
             try:
-                self.error = ''
+                if self.error == '暂时无法读取桌面轮次，等待读取恢复。':
+                    self.error = ''
                 self.consider(self.future.result())
             except (OSError, ValueError, sqlite3.Error):
                 self.error = '暂时无法读取桌面轮次，等待读取恢复。'
@@ -599,11 +707,17 @@ class AutoProbe:
             self.running = self.queue.popleft()
             try:
                 source = self.running.source
-                if (source.provider or 'openai') in self.paused_providers:
+                if (source.provider or 'openai', self.running.target) in self.paused_providers:
                     # 不重复发请求，也不让跳过记录冲掉原始错误与数字样本。
                     self.running = None
                     return
-                self.task = Detection(effort=source.effort, home=self.home, provider=source.provider)
+                if self.running.reason == REVIEW:
+                    self.task = ModelBankRun(effort=source.effort, home=self.home, provider=source.provider,
+                                             target=self.running.target)
+                    self.running.status = self.task.phase
+                    return
+                self.task = Detection(effort=source.effort, home=self.home, provider=source.provider,
+                                      target=self.running.target)
                 self.running.attempts = 1
                 self.running.status = '抽测中'
             except ProbeError as exc:
@@ -612,11 +726,19 @@ class AutoProbe:
                 self._finish('启动失败', '请检查 Codex CLI 与 Dubias 安装。')
 
     def _poll_result(self):
-        if self.task.proc.poll() is None:
-            if time.monotonic() - self.task.start > BATCH_TIMEOUT:
-                self._finish('超时', '已停止本批请求。')
-            return
         try:
+            if self.running.reason == REVIEW:
+                done = self.task.step()
+                self.running.attempts = int(self.task.started)
+                self.running.status = self.task.phase
+                if not done:
+                    return
+                self.running.bank_reply = self.task.bank_reply
+                self.running.bank_score = self.task.bank_score
+            elif self.task.proc.poll() is None:
+                if time.monotonic() - self.task.start > BATCH_TIMEOUT:
+                    self._finish('超时', '已停止本批请求。')
+                return
             result = self.task.read()
         except ProbeError as exc:
             self.running.samples = exc.samples
@@ -628,6 +750,9 @@ class AutoProbe:
                 self._finish('HELLO 已完成', '')
                 return
             self.running.ranked(result)
+            if self.running.reason == REVIEW and not self.running.reviewed:
+                self._finish('复核失败', self.running.detail)
+                return
             self._finish(self.running.status, self.running.detail)
 
     def _finish(self, status, detail):
@@ -641,12 +766,18 @@ class AutoProbe:
             if detail and not self.running.attempts:
                 self.guard.message += ' · ' + detail
             self.guard.save()
+        if self.running.reason == REVIEW and status != '已停止' and not self.running.reviewed:
+            score = getattr(self.task, 'bank_score', None)
+            if valid_bank_score(score) and 'error' in score:
+                self.running.bank_score = score
+                detail = BANK_ERRORS[score['error']] + '\n' + detail
+            self.running.winner = ''
         if self.task:
             self.task.close()
         self.running.status = status
         self.running.detail = detail
         if not self.sending_hello:
-            self.record(self.running, used_compat=bool(self.task and self.task.used_compat),
+            self.record(self.running, review=not self.guard_batch, used_compat=bool(self.task and self.task.used_compat),
                         cli_version=getattr(self.task, 'cli_version', ''), native_url=getattr(self.task, 'native_url', False))
         self.task = self.running = self.guard_batch = None
 
@@ -677,8 +808,10 @@ class AutoProbe:
         # 浮窗先于 Codex 启动时，首次登录与已登录的新装使用同一默认值。换号仍停用。
         first_login = previous is None and self.login is not None and not self.path.exists()
         self.last_daily = ''
+        self.override, self.review_enabled = '', first_login
         self.install_turn = None
         self.configure(first_login, first_login, DEFAULT_PERCENT, daily=first_login)
+        self.queue.clear()
         self.seen.clear()
 
     def close(self):

@@ -33,7 +33,7 @@ from accounts import auth_signature, windows as quota_windows
 from astra_watch import visible_watch
 from composer import pace_ink
 from dubias_local import PROBE_COUNT, TurnRanking, guard_subscription, native_codex
-from auto_probe import AutoProbe, INSTALL_REASONS
+from auto_probe import AutoProbe, INSTALL_REASONS, REVIEW
 from hud_model import (
     DETAIL_WIDTH, METRICS_HEIGHT, VIEW_MODES, DISPLAY_GROUPS, context_rows, cost_buttons, cost_detail_layout,
     detail_layout, hud_dimensions,
@@ -453,7 +453,10 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             recent = self.guard_poller.poll(auto)
             if recent and auto.login == self.account_boundary.signature:
                 self.refresh_official([recent], subscription=True)
+            previous = auto.running
             auto.tick(manual_busy=busy, rows=self.windows, thread=self.thread, watch=watch)
+            if auto.running is not previous and auto.running and auto.running.reason == REVIEW:
+                self._show_toast('ModelBank 复核 · 额外 3 次请求，消耗额度或 API 费用', seconds=5)
             if auto.guard_events is not None:
                 events, auto.guard_events = auto.guard_events, None
                 if auto.login == self.account_boundary.signature:
@@ -487,7 +490,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             return
         enabled = auto.enabled
         effort = watch.get('probe_effort')
-        if enabled and (busy or not self.thread or not watch.get('turn') or not effort):
+        if enabled and (busy or not self.thread or not watch.get('turn') or not effort or not auto.target(watch)):
             return
         # 先持久化消费标记，再排队。关闭、失败或重启都不会重复发出付费请求。
         reason = self.install_reason
@@ -498,7 +501,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if settings.status() != settings.Status.NoError:
             self._show_toast('安装标记清除失败，未发起抽检。', seconds=5)
         elif enabled:
-            auto.queue_install(reason, self.thread, watch['turn'], effort, watch.get('provider', ''))
+            auto.queue_install(reason, self.thread, watch['turn'], effort, watch.get('provider', ''), watch.get('probe_model', ''))
 
     def _quota_notice(self, message):
         self._show_toast(message, seconds=3)
@@ -1374,6 +1377,13 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 return None
             if self.follow and self.thread != self.confirmed_thread:
                 return None
+        watch = visible_watch(self)
+        # 自定义目标与本轮模型不同，只在明细展示，不能给当前对话亮错灯。
+        if watch.get('turn'):
+            model = watch.get('probe_model')
+            if not model or watch.get('state') == 'conflict':
+                return None
+            return self.auto_probe.latest(self.thread, model, watch.get('provider', ''))
         return self.auto_probe.latest(self.thread)
 
     def _probe_signal(self):

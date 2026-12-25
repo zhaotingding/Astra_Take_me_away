@@ -14,7 +14,7 @@ import time
 from copy import deepcopy
 from heapq import nlargest
 from catalog import foreign_rollout_name
-from astra_watch import QUESTION_PATTERN, capture_answer, provider_id
+from astra_watch import QUESTION_PATTERN, capture_answer, provider_id, turn_model
 from costs import price_identity
 from turn_stats import TurnClock, context_snapshot
 from context_mix import ContextMix, count_item
@@ -121,6 +121,7 @@ class TurnRecord:
     completion_conflict: bool = False
     clock: TurnClock = field(default_factory=TurnClock)
     provider: str = ''
+    probe_model: str = ''
     elapsed_anchor: tuple | None = None
     fallback: dict = field(default_factory=zero)
     canonical: dict = field(default_factory=zero)
@@ -573,6 +574,11 @@ class SessionTelemetry:
             provider = provider_id(p)
             if provider and provider != row.provider:
                 row.provider = provider
+                self.price_revision += 1
+            # 按本轮显式选择抽检，不使用计价别名、改路目标或其他轮的设置。
+            model = turn_model(p)
+            if model and model != row.probe_model:
+                row.probe_model = model
                 self.price_revision += 1
             contexts = row.watch_contexts
             context = (at or 0, *price_identity(p))

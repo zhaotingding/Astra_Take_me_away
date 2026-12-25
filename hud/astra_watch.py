@@ -18,6 +18,21 @@ def provider_id(meta):
     return value if isinstance(value, str) and re.fullmatch('[a-zA-Z0-9_-]{1,64}', value) else '?'
 
 
+def model_id(value):
+    """保留服务商模型 ID 的原始大小写，拒绝命令选项、地址和空白。"""
+    if isinstance(value, str) and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.+:/-]{0,127}', value):
+        if '//' not in value and not value.endswith('/'):
+            return value
+    return ''
+
+
+def turn_model(payload):
+    mode = payload.get('collaboration_mode')
+    settings = mode.get('settings') if isinstance(mode, dict) else None
+    return model_id(payload.get('model') or payload.get('model_id') or
+                    (settings.get('model') if isinstance(settings, dict) else None))
+
+
 def probe_effort(value):
     if value == 'extra_high':
         return 'xhigh'
@@ -60,8 +75,8 @@ def _model_text(model):
     return name + (' ' + suffix.replace('-', ' ').title() if suffix else '')
 
 
-TARGET_LABEL = _model_text(TARGET)
-TARGET_SHORT_LABEL = ' '.join(reversed(TARGET_LABEL.removeprefix('GPT-').split(' ', 1)))
+def model_label(model):
+    return _model_text(model) if model else '等待读取模型'
 
 
 def _short_effort(value):
@@ -152,7 +167,7 @@ def watch_turn(tail, ident):
             expected.append(planned)
         if effort:
             settings_efforts.append(effort)
-        # 逐条对照当时的设置，独立抽测的固定目标不参与对话判定。
+        # 逐条对照当时的设置，独立抽测的目标不参与对话判定。
         wrong_model = bool(model and planned and model != planned)
         wrong_effort = bool(direct and effort and direct != effort)
         mismatch |= wrong_model
@@ -184,7 +199,7 @@ def watch_turn(tail, ident):
                       or tail.read_warning or row.failed)
     model_label, effort_label = _join(models), _join(map(effort_text, efforts + settings_efforts))
     summary = dict(turn=ident, start=row.start, settings=_join(expected), probe_effort=probe_effort(last_effort),
-                   provider=row.provider,
+                   provider=row.provider, probe_model=row.probe_model,
                    current_model=last, current_effort=last_effort,
                    number_sample=row.number_sample, setting_effort=_join(map(effort_text, settings_efforts)),
                    effort=effort_label, models=model_label, routes=routes, fingerprints=fps,

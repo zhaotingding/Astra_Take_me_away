@@ -10,7 +10,7 @@ import time
 import tomllib
 from urllib.parse import urlsplit
 
-from astra_watch import TARGET, probe_effort
+from astra_watch import model_id, probe_effort
 from accounts import auth_signature
 from local_io import cli_version, desktop_codex as native_codex, write_json_atomic
 from lifecycle import KillJob
@@ -25,7 +25,7 @@ REQUEST_TIMEOUT = 180
 BATCH_TIMEOUT = 2 * REQUEST_TIMEOUT + 30
 
 
-MODEL_BANK_URL = 'https://modelbank.ai/zh/verify?mode=manual&model=' + TARGET
+MODEL_BANK_URL = 'https://modelbank.ai/zh/verify?mode=manual'
 SET_ID = re.compile(r'[0-9a-fA-F]{1,8}(?:-[0-9a-fA-F]{1,8}){2}')
 
 
@@ -159,7 +159,7 @@ def _number_slots(one):
     return slots
 
 
-def read_result(raw, code):
+def read_result(raw, code, target=''):
     slots = None
     try:
         report = json.loads(raw)
@@ -172,7 +172,7 @@ def read_result(raw, code):
                   if _model_unavailable(sample)]
         if failed or _model_unavailable(one):
             groups = '第 ' + '、'.join(failed) + ' 组' if failed else '本批'
-            raise ProbeError('模型不可用', f'{groups} model_not_found · 当前登录线路不支持 {TARGET} 或无访问权限。'
+            raise ProbeError('模型不可用', f'{groups} model_not_found · 当前登录线路不支持 {target or "请求的模型"} 或无访问权限。'
                              '请核对模型和服务商设置，不会自动换题或切换模型。')
         if result.get('decision') == 'not_model':
             raise RejectedSample(note)
@@ -211,7 +211,9 @@ def read_result(raw, code):
         # 展示数字，不输出原始提示、会话标识或命令行错误。
         samples = [s['count'] if s.get('state') in ('complete', 'truncated') else None
                    for s in one.get('samples', [])]
-        return dict(used=used, ranked=ranked, bank=report['bank']['models'], counts=samples,
+        return dict(used=used, ranked=ranked,
+                    covered=not target or any(row['model'].casefold() == target.casefold() for row in rows),
+                    bank=report['bank']['models'], counts=samples,
                     replacement_note=note, samples=slots)
     except ProbeError as exc:
         exc.samples = slots
@@ -335,9 +337,9 @@ def guard_subscription(home):
     return result.returncode == 0 and b'logged in using chatgpt' in (result.stdout + result.stderr).lower()
 
 
-def _hello_command(executable, effort, provider_env):
+def _hello_command(executable, effort, provider_env, target):
     cmd = [str(executable), 'exec', '--json', '--strict-config', '--ignore-user-config',
-           '--skip-git-repo-check', '--sandbox', 'read-only', '--model', TARGET,
+           '--skip-git-repo-check', '--sandbox', 'read-only', '--model', target,
            '-c', 'project_doc_max_bytes=0', '-c', 'web_search="disabled"',
            '-c', f'model_reasoning_effort="{effort}"']
     if provider_env.get('ASTRA_PROVIDER'):
@@ -349,8 +351,11 @@ def _hello_command(executable, effort, provider_env):
 
 
 class Detection:
-    def __init__(self, samples=None, *, effort='', home=None, provider='', guard_action='', bank_task=None):
+    def __init__(self, samples=None, *, effort='', home=None, provider='', guard_action='', bank_task=None, target=''):
         self.manual = samples is not None
+        self.target = model_id(target)
+        if not self.manual and not self.target:
+            raise ProbeError('已跳过', '模型 ID 不可用，未发起请求。')
         self.bank_set = self.bank_reply = None
         if bank_task is not None:
             if self.manual or guard_action:
@@ -395,9 +400,9 @@ class Detection:
                 executable = native_codex(for_probe=True)
                 self.cli_version = cli_version(executable)
                 if self.hello:
-                    command = _hello_command(executable, self.effort, provider_env)
+                    command = _hello_command(executable, self.effort, provider_env, self.target)
                 else:
-                    command.extend(['--codex-cli-path', str(executable), '--model', TARGET,
+                    command.extend(['--codex-cli-path', str(executable), '--model', self.target,
                                     '--effort', self.effort, '--count', str(PROBE_COUNT), '--repeat', '1',
                                     '--parallel', str(PROBE_COUNT), '--retries', '0',
                                     '--timeout', str(REQUEST_TIMEOUT)])
@@ -452,7 +457,7 @@ class Detection:
                     self.bank_reply = reply
             except (ValueError, IndexError, KeyError, TypeError):
                 self.bank_reply = None
-        return read_result(raw, self.proc.returncode)
+        return read_result(raw, self.proc.returncode, self.target)
 
     def close(self):
         if self.job:
@@ -511,7 +516,10 @@ class ModelBankRun:
     """网页与 Codex 分进程，浏览器只收到题组编号与经过校验的数字回复。"""
     manual = False
 
-    def __init__(self, *, home, provider, effort):
+    def __init__(self, *, home, provider, effort, target):
+        self.target = model_id(target)
+        if not self.target:
+            raise ProbeError('已跳过', '模型 ID 不可用，未发起请求。')
         self.home, self.provider, self.effort = home, provider, effort
         self.login = auth_signature(home)
         if not self.login:
@@ -567,7 +575,7 @@ class ModelBankRun:
             _, questions = modelbank_task(text)
             if len({q['expected_count'] for q in questions}) != PROBE_COUNT:
                 raise ProbeError('题组异常', BANK_ERRORS['task'])
-            self.task = Detection(effort=self.effort, home=self.home, provider=self.provider, bank_task=text)
+            self.task = Detection(effort=self.effort, home=self.home, provider=self.provider, bank_task=text, target=self.target)
             self.started = True
             self.since = time.monotonic()
             self.phase = '正在并发抽测 3 组'

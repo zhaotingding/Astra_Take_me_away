@@ -8,16 +8,16 @@ from PySide6.QtCore import Qt, QTimer, QRect, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
-    QLabel, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget,
+    QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget,
     QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from astra_watch import TARGET_LABEL, TARGET_SHORT_LABEL, clock_text, effort_text, new_question, visible_watch, watch_turn
+from astra_watch import model_label, clock_text, effort_text, new_question, visible_watch, watch_turn
 from accounts import auth_signature
 from dubias_local import (BATCH_TIMEOUT, PROBE_COUNT, MODEL_BANK_URL, BANK_ERRORS, ModelBankRun, Detection, ProbeError,
                           modelbank_task, pasted_samples, valid_bank_reply)
 from round_history import speed_name
-from auto_probe import DEFAULT_PERCENT, GRADE_RULE, Probe, Turn, probe_time
+from auto_probe import BANK_REASONS, REVIEW, DEFAULT_PERCENT, GRADE_RULE, Probe, Turn, probe_time
 
 
 DUBIAS_URL = 'https://lm.ikale.io/'
@@ -457,6 +457,8 @@ class ModelPanel(QDialog):
         self.empty_bars()
         self.ui.set(self.result_title, '原批次结果' if probe else '手动结果')
         self.ui.set(self.result_msg, probe.explanation if probe else '可粘贴数字或选择一条历史记录。')
+        if probe and probe.reviewed:
+            self.ui.set(self.result_title, REVIEW + ' · ' + probe.verdict)
 
     def select_record(self, item, column):
         if self.task:
@@ -464,7 +466,7 @@ class ModelPanel(QDialog):
         stamp = item.data(0, Qt.UserRole)
         probe = next((p for p in self.host.auto_probe.history if stamp and p.finished_at == stamp), None)
         if probe:
-            bank = probe.reason == 'ModelBank 原题'
+            bank = probe.reason in BANK_REASONS
             self.choose_library(bank)
             if bank:
                 self.refresh_bank_history(select=probe)
@@ -486,7 +488,15 @@ class ModelPanel(QDialog):
 
     def refresh_effort(self):
         watch = visible_watch(self.host)
-        current = watch.get('probe_effort')
+        target = self.pending_probe.target if self.pending_probe else self.host.auto_probe.target(watch)
+        current = watch.get('probe_effort') if target else ''
+        name = model_label(target)
+        short = name if len(name) <= 33 else name[:17] + '…' + name[-14:]
+        for heading in (self.probe_heading, self.bank_heading):
+            self.ui.set(heading, '独立抽测  ·  ' + short)
+            heading.setToolTip(target)
+        info = ('自定义模型' if self.host.auto_probe.override else '跟随对话')
+        self.probe_guide.setText(self.ui(info) + ' · ' + self.ui(self.probe_notice() + ' 不发送聊天正文。'))
         effort = self.task.effort if self.task and not self.task.manual else current
         self.bank_controls(effort)
         if self.task:
@@ -495,6 +505,8 @@ class ModelPanel(QDialog):
             caption = '等待自动抽检完成'
         elif self.host._demo_mode:
             caption = '预览模式 · 不发送请求'
+        elif not target:
+            caption = '等待读取模型'
         elif not effort:
             caption = '等待读取本轮推理档位'
         else:
@@ -504,7 +516,9 @@ class ModelPanel(QDialog):
             if self.bank_choice.isChecked():
                 self.refresh_bank_history()
             provider = self.pending_probe.source.provider if self.pending_probe else watch.get('provider')
-            self.ui.set(self.identity, f"独立抽测  ·  {TARGET_SHORT_LABEL} / {effort_text(effort)} · {provider or '默认'}")
+            identity = self.ui(f"独立抽测  ·  {short} / {effort_text(effort)} · {provider or '默认'}")
+            self.identity.setText(self.identity.fontMetrics().elidedText(identity, Qt.ElideMiddle, max(200, self.width()-165)))
+            self.identity.setToolTip(target + ' · ' + (provider or 'openai'))
         latest = self.host._latest_probe()
         blocked = (latest and latest.preflight_failed and latest.source.provider == watch.get('provider', '')
                    and not self.task and not self.host.auto_probe.running)
@@ -512,6 +526,10 @@ class ModelPanel(QDialog):
         if not effort and not self.task and not hint:
             if str(self.host.error).endswith('FileNotFoundError') or self.host.route_status == '等待当前对话的本地记录':
                 hint = '未找到这条对话的本地日志。日志仅保存在远端时，无法读取档位或发起独立抽检。'
+        if not hint and self.host.auto_probe.running and self.host.auto_probe.running.reason == REVIEW:
+            hint = 'ModelBank 复核 · 额外 3 次请求，消耗额度或 API 费用'
+        if not hint and self.host.auto_probe.override and target != watch.get('probe_model'):
+            hint = '固定目标与对话模型不同，结果仅在记录中显示。'
         self.ui.set(self.route_hint, hint)
         self.route_hint.setVisible(bool(hint))
         if self.host.auto_probe.running:
@@ -519,6 +537,9 @@ class ModelPanel(QDialog):
             self.ui.set(self.run_btn, '额度守护发送中' if self.host.auto_probe.sending_hello else '自动抽检中 · 本批结束后可手动抽测')
             return
         self.run_btn.setEnabled(bool(effort) and not self.task and not self.host._demo_mode)
+        if not target:
+            self.ui.set(self.run_btn, '等待读取模型')
+            return
         self.ui.set(self.run_btn, f'并发抽测 {PROBE_COUNT} 组 · {effort_text(effort)} · 使用额度' if effort else '等待本轮推理档位 · 暂不抽测')
 
     def run_probe(self, manual, *, bank=False):
@@ -552,19 +573,23 @@ class ModelPanel(QDialog):
                 if auto.login != auth_signature(auto.home):
                     raise ValueError('登录状态已变化，请重新打开面板。')
                 provider = watch.get('provider', '')
-                source = Turn(self.host.thread, watch['turn'], time.time(), False, effort, provider)
-                self.pending_probe = Probe(source, '手动抽测', '抽测中', manual=True)
+                target = auto.target(watch)
+                if not target:
+                    raise ValueError('模型 ID 不可用，未发起请求。')
+                source = Turn(self.host.thread, watch['turn'], time.time(), False, effort, provider,
+                              watch.get('probe_model', ''))
+                self.pending_probe = Probe(source, '手动抽测', '抽测中', target=target, manual=True)
                 if bank:
                     self.pending_probe.reason = 'ModelBank 原题'
                     if self.bank_text:
-                        self.task = Detection(effort=effort, home=auto.home, provider=provider, bank_task=self.bank_text)
+                        self.task = Detection(effort=effort, home=auto.home, provider=provider, bank_task=self.bank_text, target=target)
                         self.bank_confirm.setChecked(False)
                     else:
                         self.bank_one_click = True
-                        self.task = ModelBankRun(effort=effort, home=auto.home, provider=provider)
+                        self.task = ModelBankRun(effort=effort, home=auto.home, provider=provider, target=target)
                         self.bank_summary.clear()
                 else:
-                    self.task = Detection(effort=effort, home=auto.home, provider=provider)
+                    self.task = Detection(effort=effort, home=auto.home, provider=provider, target=target)
                     self.pending_probe.reason = '手动三次'
                 self.pending_probe.attempts = 0 if self.bank_one_click else 1
         except ValueError as exc:
@@ -652,6 +677,8 @@ class ModelPanel(QDialog):
             self.ui.set(self.result_title, f"{kind}  ·  {stamp}  ·  有效 {result['used']}/{PROBE_COUNT}{verdict}")
             counts = ' / '.join(str(n) if n is not None else '失败' for n in result['counts'])
             summary = f"各组数字数  {counts}    ·    库内前 3 名，共 {result['bank']} 个候选。"
+            if self.pending_probe and not self.pending_probe.covered:
+                summary += '\n目标未收录，仅显示最相似候选'
             self.ui.set(self.result_msg, summary + ('\n' + result['replacement_note'] if result.get('replacement_note') else ''))
             for i, ((model, prob), (name, bar, value)) in enumerate(zip(result['ranked'], self.bars), 1):
                 self.ui.set(name, f'{i}    {model}')
@@ -681,13 +708,15 @@ class ModelPanel(QDialog):
                 self.pending_probe.status, self.pending_probe.detail = status, detail
             if self.bank_one_click and bank and not self.pending_probe.bank_score:
                 self.pending_probe.bank_score = {'error':'task'}
-            self.host.auto_probe.record(self.pending_probe, used_compat=used_compat,
+            self.host.auto_probe.record(self.pending_probe, review=not bank, used_compat=used_compat,
                                         cli_version=cli_version, native_url=native_url)
             if bank:
                 p = self.pending_probe
                 self.refresh_bank_history(select=p)
             latest = self.host._latest_probe()
-            if latest is self.pending_probe or self.host.thread != self.sample_thread:
+            if not bank and self.pending_probe.source.thread == self.host.thread and latest is not self.pending_probe:
+                self.show_samples(self.pending_probe, follow=False)
+            elif latest is self.pending_probe or self.host.thread != self.sample_thread:
                 self.show_samples(latest, follow=True)
             if self.pending_probe.source.thread != self.host.thread:
                 self.ui.set(self.result_title, '其他对话的手动抽测 · ' + probe_time(self.pending_probe.finished_at))
@@ -713,13 +742,56 @@ class ModelPanel(QDialog):
         self.hide()
         self.deleteLater()
 
+    def probe_notice(self):
+        if self.host.auto_probe.review_enabled:
+            return '并发请求 3 次，仅被拒的组换语言补测一次，最多 6 次。存疑或不一致时用 ModelBank 原题再测 3 次，额外消耗额度或 API 费用。'
+        return '并发请求 3 次，仅被拒的组换语言补测一次，最多 6 次。消耗额度或 API 费用。'
+
+    def save_target(self, *, follow=False):
+        auto = self.host.auto_probe
+        value = '' if follow else self.model_input.text().strip()
+        if auto.set_options(value, auto.review_enabled):
+            self.model_input.setText(auto.override)
+            self.host.draw()
+        self.refresh()
+
+    def disable_all(self):
+        auto = self.host.auto_probe
+        if auto.review_enabled:
+            auto.set_options(auto.override, False)
+        self.set_auto(False, False, False)
+
+    def toggle_review(self, checked):
+        auto = self.host.auto_probe
+        auto.set_options(auto.override, checked)
+        self.refresh()
+
     def config_page(self):
         box, line = page()
         line.setSpacing(8)
         self.auto_mode = label('', 'note')
         self.jump_live = button('逐轮核对 ↓', self.jump_to_live, 'copySlot')
-        self.all_off = button('全部关闭', lambda: self.set_auto(False, False, False))
+        self.all_off = button('全部关闭', self.disable_all)
         line.addLayout(horizontal(label('自动抽检', 'section'), self.auto_mode, None, self.jump_live, self.all_off))
+        auto = self.host.auto_probe
+        self.model_login = auto.login
+        self.model_input = QLineEdit(auto.override)
+        self.model_input.setPlaceholderText('跟随对话 · 输入模型 ID 可固定')
+        self.model_input.setAccessibleName('抽检模型')
+        self.model_input.returnPressed.connect(self.save_target)
+        self.model_apply = button('应用', self.save_target)
+        self.model_follow = button('跟随对话', lambda: self.save_target(follow=True))
+        line.addLayout(horizontal(label('抽检模型', 'section'), self.model_input, self.model_apply, self.model_follow))
+        self.review_toggle = button('', self.toggle_review, 'toggle')
+        self.review_toggle.setCheckable(True)
+        self.review_toggle.setFixedSize(86, 32)
+        self.review_toggle.setAccessibleName('ModelBank 复核')
+        self.model_status = label('', 'field')
+        model_row = horizontal(self.model_status, label('ModelBank 复核', 'section'), self.review_toggle)
+        model_row.setStretch(0, 1)
+        line.addLayout(model_row)
+        for item in (self.model_input, self.model_apply, self.model_follow, self.review_toggle):
+            item.setDisabled(self.host._demo_mode)
         self.request_hint = label('', 'note', True)
         line.addWidget(self.request_hint)
         card = QFrame()
@@ -736,7 +808,7 @@ class ModelPanel(QDialog):
             toggle = button('已关闭', self.save_auto, 'toggle')
             toggle.setCheckable(True)
             toggle.setAccessibleName(title)
-            toggle.setToolTip(f'按触发轮次档位请求 {TARGET_SHORT_LABEL}，并发 3 组，含补测最多 6 次。')
+            toggle.setToolTip('按触发轮次的模型和档位抽检，自定义模型优先。')
             toggle.setFixedSize(86, 32)
             self.toggles.append(toggle)
             grid.addWidget(label(title, 'section'), i*2, 0)
@@ -820,10 +892,20 @@ class ModelPanel(QDialog):
             self.rate.setValue(auto.percent)
             self.rate.blockSignals(False)
         self.rate.setDisabled(self.host._demo_mode)
-        self.ui.set(self.request_hint, f'每次命中会向 {TARGET_SHORT_LABEL} 并发请求 {PROBE_COUNT} 次。仅被拒的组换语言补测一次，'
-                                  '每批最多 6 次，消耗额度或 API 费用。不发送聊天正文，档位未知时跳过。')
+        watch = visible_watch(self.host)
+        target = auto.target(watch)
+        if auto.login != self.model_login:
+            self.model_login = auto.login
+            self.model_input.setText(auto.override)
+        self.review_toggle.setChecked(auto.review_enabled)
+        self.ui.set(self.review_toggle, '✓ 已开启' if auto.review_enabled else '点击开启')
+        self.model_follow.setEnabled(not self.host._demo_mode and bool(auto.override or self.model_input.text()))
+        status = self.ui('自定义模型' if auto.override else '跟随对话') + ' · ' + (target or self.ui('等待读取模型'))
+        self.model_status.setText(self.model_status.fontMetrics().elidedText(status, Qt.ElideMiddle, max(130, self.width()-304)))
+        self.model_status.setToolTip(target)
+        self.ui.set(self.request_hint, self.probe_notice() + ' 不发送聊天正文，模型或档位未知时跳过。')
         self.ui.set(self.auto_mode, '·  ' + auto.mode)
-        self.all_off.setEnabled(enabled and not self.host._demo_mode)
+        self.all_off.setEnabled((enabled or auto.review_enabled) and not self.host._demo_mode)
         for toggle, checked in zip(self.toggles, (auto.daily, auto.new, auto.random)):
             toggle.setChecked(checked)
             self.ui.set(toggle, '✓ 已开启' if checked else '点击开启')
@@ -835,9 +917,11 @@ class ModelPanel(QDialog):
                 today = time.strftime('%Y-%m-%d')
                 hint = ('今日首轮已触发。' if auto.last_daily == today else '等待今日首轮。') + hint
         provider = visible_watch(self.host).get('provider') or 'openai'
-        if enabled and provider in auto.paused_providers:
-            hint = f'{provider} 返回 model_not_found，已暂停该线路。核对设置后手动抽测，取得排名后恢复。'
+        if enabled and (provider, target) in auto.paused_providers:
+            hint = f'{provider} · {target} · model_not_found · 仅暂停该模型，手动抽测成功后恢复。'
         self.ui.set(self.auto_hint, '演示模式不启动自动抽检。' if self.host._demo_mode else auto.history_error or auto.error or hint)
+        if auto.running and auto.running.reason == REVIEW:
+            self.ui.set(self.auto_hint, REVIEW + ' · ' + auto.running.status + ' · 额外 3 次请求')
         self.stop_auto.setEnabled(bool(auto.running))
         self.refresh_records()
 
@@ -867,8 +951,9 @@ class ModelPanel(QDialog):
             self.ui.set(status, auto.history_error or summary)
         rows = [(probe_time(p.finished_at) if p.finished_at else '—', p.finished_at, p is latest,
                  names.get(p.source.thread) or p.source.thread[-8:], p.reason,
-                 effort_text(p.source.effort), p.status, p.samples_text, p.confidence_text,
-                 p.verdict, p.signal, p.explanation) for p in items]
+                 effort_text(p.source.effort), p.decision_model if p.reviewed else p.status, p.samples_text,
+                 f"{p.bank_score['percent']:.1f}%" if p.reviewed else p.confidence_text,
+                 p.verdict, p.signal, '抽检模型 · ' + (p.target or '—') + '\n' + p.explanation) for p in items]
         if self.last_rows == rows:
             return
         for table in (self.auto_table, self.probe_records):
@@ -876,6 +961,9 @@ class ModelPanel(QDialog):
             table.clear()
             for stamp, at, pinned, name, reason, effort, status, used, confidence, verdict, signal, detail in rows:
                 item = QTreeWidgetItem([stamp, name, *map(self.ui, (reason, effort, status, used, confidence, verdict))])
+                if reason == REVIEW:
+                    item.setText(2, self.ui('复核'))
+                    item.setToolTip(2, self.ui(REVIEW))
                 item.setData(0, Qt.UserRole, at)
                 item.setForeground(7, QColor(self.host._lamp_color(signal, self.palette_data)))
                 if pinned:
@@ -951,7 +1039,7 @@ class ModelPanel(QDialog):
         line.addLayout(horizontal(self.bank_score, None, self.bank_hint))
         self.bank_summary = label('', 'field', True)
         line.addWidget(self.bank_summary)
-        line.addWidget(label('ModelBank 与 Dubias 对同一批回复分别计分。主浮窗指纹灯沿用 Dubias。', 'sub', True))
+        line.addWidget(label('手动原题按 Dubias 判定。自动复核单独记录，两次结论冲突时保留存疑。', 'sub', True))
         line.addStretch()
         return box
 
@@ -1006,7 +1094,6 @@ class ModelPanel(QDialog):
         else:
             guide = ('自动取题并回填 3 组数字，直接显示双库结果。消耗额度，自定义线路可能按 API 计费。'
                      if quick else '手动样本仅在本机计分。清空后可开始新一轮自动取题。')
-        self.ui.set(self.bank_heading, f'独立抽测  ·  {TARGET_LABEL}')
         self.ui.set(self.bank_guide, guide)
 
     def open_dubias(self):
@@ -1064,7 +1151,7 @@ class ModelPanel(QDialog):
         self.refresh_effort()
 
     def refresh_bank_history(self, select=None):
-        rows = [p for p in self.host.auto_probe.history if p.reason == 'ModelBank 原题']
+        rows = [p for p in self.host.auto_probe.history if p.reason in BANK_REASONS]
         key = tuple(p.finished_at for p in rows)
         if key == self.bank_key and select is None:
             return
@@ -1081,7 +1168,7 @@ class ModelPanel(QDialog):
             item = QTreeWidgetItem([probe_time(p.finished_at), effort_text(p.source.effort), self.ui(winner),
                                     confidence, self.ui(p.status), p.confidence_text])
             item.setData(0, Qt.UserRole, p.finished_at)
-            item.setToolTip(2, self.ui(winner + '  ' + confidence))
+            item.setToolTip(2, self.ui('抽检模型 · ' + p.target + '\n' + winner + '  ' + confidence))
             item.setToolTip(4, self.ui(p.explanation))
             self.bank_history.addTopLevelItem(item)
         if select is None and first and not self.bank_text:
@@ -1125,6 +1212,10 @@ class ModelPanel(QDialog):
             else:
                 self.ui.set(self.bank_status, BANK_ERRORS[score['error']] if reply else f'{p.status} · {p.detail}')
             self.ui.set(self.bank_summary, f'Dubias  ·  {p.status}   {p.confidence_text}' if p.winner else 'Dubias · ' + p.status)
+        if p.reason == REVIEW:
+            self.ui.set(self.bank_summary, '抽检模型 · ' + p.target + '\n' + p.explanation)
+            if not p.reviewed:
+                self.ui.set(self.bank_status, '复核未完成，保留原抽检结果。')
         self.bank_controls(None)
 
     def clear_bank_inputs(self):
@@ -1221,9 +1312,10 @@ class ModelPanel(QDialog):
         self.probe_records = self.record_table()
         self.probe_records.setFixedHeight(116)
         line.addWidget(self.probe_records)
-        line.addWidget(label(f'独立抽测  ·  {TARGET_LABEL}', 'section'))
-        line.addWidget(label(f'并发 {PROBE_COUNT} 组，仅被拒的组换语言补测一次。最多 6 次，不发聊天正文。自定义线路可能按 API 计费。',
-                             'note', True))
+        self.probe_heading = label('', 'section')
+        self.probe_guide = label('', 'note', True)
+        line.addWidget(self.probe_heading)
+        line.addWidget(self.probe_guide)
         self.run_btn = button(f'并发抽测 {PROBE_COUNT} 组 · 使用额度', lambda: self.run_probe(False), 'primary')
         self.stop_btn = button('停止', self.cancel)
         self.stop_btn.hide()
@@ -1295,7 +1387,7 @@ class ModelPanel(QDialog):
             QLabel#field {{font-weight:500;}}
             QFrame#card {{background:{tile}; border-radius:9px;}}
             QFrame#rule {{background:{edge};}}
-            QTreeWidget,QPlainTextEdit,QComboBox,QPushButton,QSpinBox {{
+            QTreeWidget,QLineEdit,QPlainTextEdit,QComboBox,QPushButton,QSpinBox {{
                 background:{tile}; color:{fg}; border:1px solid {edge}; border-radius:7px; padding:6px 9px;}}
             QPlainTextEdit {{padding:5px; font-family:"Consolas","Microsoft YaHei UI";}}
             QComboBox::drop-down {{border:none; width:19px;}}

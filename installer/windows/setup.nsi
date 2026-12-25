@@ -40,8 +40,8 @@ Var Replacing
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-LangString FinishText ${LANG_ENGLISH} "Setup is complete. If automatic probes are enabled, one batch runs when the effort level is known after installation or update. A new installation checks the first turn of each day and chat, then 20% of other turns. Each batch uses quota or API credits for 3 to 6 requests. Disable in Fingerprints > Probe settings. Saved preferences are kept."
-LangString FinishText ${LANG_SIMPCHINESE} "安装完成。自动抽检开启时，每次安装或更新后，读到对话档位即抽检一批。默认抽检每日首轮（含续聊）和新对话首轮，其余轮次概率 20%。同轮只抽一批。每批并发请求 3 次，被拒的组换语言补测一次，最多 6 次，消耗额度或自定义线路 API 费用。可在「模型指纹 → 指纹配置」中关闭。已有设置会保留。"
+LangString FinishText ${LANG_ENGLISH} "Setup complete. By default, Astra probes after installation or update, on the first turn each day and chat, and on 20% of other turns. Dubias uses 3–6 calls. Uncertain or mismatched results trigger 3 extra ModelBank calls. Quota or API charges apply. Turn off in Fingerprints > Probe settings. Saved choices are kept."
+LangString FinishText ${LANG_SIMPCHINESE} "安装完成。默认在安装或更新后、每日和新对话首轮抽检，其余轮次概率 20%。Dubias 每批 3 至 6 次请求，存疑或不一致时 ModelBank 再测 3 次，消耗额度或 API 费用。在「模型指纹 → 指纹配置」可关闭。保留原有设置。"
 LangString LaunchText ${LANG_ENGLISH} "Open Astra and configure settings"
 LangString LaunchText ${LANG_SIMPCHINESE} "打开应用并进行基础设置"
 LangString InvalidRecord ${LANG_ENGLISH} "The previous installation does not match its records. Check the install folder."

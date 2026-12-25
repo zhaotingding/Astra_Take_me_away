@@ -21,7 +21,7 @@ from PySide6.QtGui import (
 
 from composer import composer_inks, pace_ink
 from astra_watch import fingerprint_card
-from auto_probe import INSTALL_REASONS, PROBE_COUNT, probe_time
+from auto_probe import REVIEW, INSTALL_REASONS, PROBE_COUNT, probe_time
 from hud_model import QUOTA_ROW_HEIGHT, compact_tokens, format_duration_ms, quota_color
 from hud_model import short_duration, speed_label
 from hud_model import CONTEXT_ROW, GREEN, GREEN_LIGHT, TOP_COLORS, context_rows, context_segments, context_tooltip, trend_color
@@ -874,7 +874,10 @@ class HUDPainting:
         monitor = snap['watch']
         latest = self._latest_probe()
         running = self.auto_probe.running
-        testing = running and running.source.thread == self.thread and running.reason in INSTALL_REASONS.values()
+        same_target = (running and running.source.thread == self.thread
+                       and running.target == monitor.get('probe_model', running.target))
+        testing = same_target and running.reason in INSTALL_REASONS.values()
+        reviewing = same_target and running.reason == REVIEW
         signal = latest.signal if latest and not testing else 'idle'
         ink = self._lamp_color(signal, theme)
         title = latest.verdict if signal != 'idle' else latest.status if latest else '暂无结果'
@@ -939,16 +942,20 @@ class HUDPainting:
         p.setFont(self._font(12, medium=True))
         p.setPen(QColor(theme['muted']))
         info = '最近抽检 ' + probe_time(latest.finished_at) if latest else '暂无三组抽检结果'
-        if testing:
+        if reviewing:
+            info = '复核中 · 额外 3 次'
+        elif testing:
             info = f'正在采集 {PROBE_COUNT} 组'
         elif self.install_reason:
             info = self.install_reason + '待就绪'
         elif latest and (self.loading or self.error):
             info = '历史抽检 ' + probe_time(latest.finished_at)
+        elif latest and latest.reviewed:
+            info = '复核 ' + probe_time(latest.finished_at)
         elif latest and latest.reason in INSTALL_REASONS.values():
             info = latest.reason + ' ' + probe_time(latest.finished_at)
-        if self.ui.en and latest and not testing and not self.install_reason and not self.loading and not self.error:
-            info = probe_time(latest.finished_at)
+        if self.ui.en and latest and not reviewing and not testing and not self.install_reason and not self.loading and not self.error:
+            info = ('MB ' if latest.reviewed else '') + probe_time(latest.finished_at)
         else:
             info = self.ui(info)
         offset = 46 if self.ui.en else 56

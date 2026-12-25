@@ -11,9 +11,17 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from dubias_local import CLI, NODE, Detection, native_codex, pasted_samples, read_result, ProbeError, RejectedSample, _provider_env
+from astra_watch import TARGET
 
 
 class DetectionTests(unittest.TestCase):
+    def test_invalid_or_missing_model_stops_before_starting_a_process(self):
+        with patch('dubias_local.subprocess.Popen') as spawn:
+            for invalid in ('', '--model', 'two words', 'https://example.org'):
+                with self.assertRaisesRegex(ValueError, '模型 ID'):
+                    Detection(effort='high',target=invalid)
+            spawn.assert_not_called()
+
     def test_modelbank_keeps_order_and_raw_digits_without_substituting_questions(self):
         from dubias_local import modelbank_task, valid_bank_reply
         header = dict(set='a1b2c3d4-1234abcd-12345678', answers=['']*3)
@@ -31,7 +39,7 @@ class DetectionTests(unittest.TestCase):
                 patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn:
             home = Path(folder)
             (home/'auth.json').touch()
-            task = Detection(effort='high',home=home,bank_task=raw_task)
+            task = Detection(effort='high',home=home,bank_task=raw_task, target=TARGET)
             try:
                 args = spawn.call_args.args[0]
                 file = Path(args[args.index('--challenges')+1])
@@ -61,7 +69,7 @@ class DetectionTests(unittest.TestCase):
                 patch.dict(os.environ, {'OPENAI_API_KEY':'not-for-browser','CODEX_HOME':'other'}):
             h = Path(d)
             (h/'auth.json').touch()
-            job = ModelBankRun(home=h,provider='',effort='high')
+            job = ModelBankRun(home=h,provider='',effort='high', target=TARGET)
             spawn.return_value.poll.return_value = 1
             (job.root/'result.json').write_text('{"error":"browser"}')
             try:
@@ -112,7 +120,7 @@ class DetectionTests(unittest.TestCase):
                 patch('dubias_local.KillJob'), patch('dubias_local.Detection') as collect:
             home = Path(d)
             (home/'auth.json').touch()
-            job = ModelBankRun(home=home, provider='', effort='high')
+            job = ModelBankRun(home=home, provider='', effort='high', target=TARGET)
             try:
                 spawn.return_value.poll.return_value = None
                 (job.root/'retry.txt').write_text('connection')
@@ -137,7 +145,7 @@ class DetectionTests(unittest.TestCase):
                 patch('dubias_local.KillJob'),patch('dubias_local.Detection') as collect:
             h = Path(d)
             (h/'auth.json').touch()
-            job = ModelBankRun(home=h,provider='',effort='high')
+            job = ModelBankRun(home=h,provider='',effort='high',target='Vendor/Test-2')
             ident='a23bc12-12345678-abcd1234'
             items=[f'Generate {n} integers between 1 and 355. Keep each choice independent and write only numbers separated with spaces.' for n in (300,310,320)]
             text=json.dumps(dict(set=ident,answers=['']*3))+json.dumps(dict(prompts=items))
@@ -157,6 +165,7 @@ class DetectionTests(unittest.TestCase):
                 self.assertEqual(job.read(),dict(used=3))
                 self.assertEqual(job.bank_score,dict(error='rank'))
                 collect.assert_called_once()
+                self.assertEqual(collect.call_args.kwargs['target'],'Vendor/Test-2')
             finally:
                 job.close()
 
@@ -217,7 +226,7 @@ class DetectionTests(unittest.TestCase):
                 patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn:
             home = Path(folder)
             (home/'auth.json').touch()
-            task = Detection(effort='low', home=home, guard_action='hello')
+            task = Detection(effort='low', home=home, guard_action='hello', target=TARGET)
             try:
                 cmd = spawn.call_args.args[0]
                 self.assertEqual(cmd[:2], ['codex.exe', 'exec'])
@@ -233,7 +242,7 @@ class DetectionTests(unittest.TestCase):
                                              'base_url="https://example.invalid/v1"\n')
             for action in ('hello','probe'):
                 with self.assertRaisesRegex(ProbeError, '自定义 API'):
-                    Detection(effort='low', home=home, guard_action=action, provider='custom')
+                    Detection(effort='low', home=home, guard_action=action, provider='custom', target=TARGET)
             spawn.assert_called_once()
 
     def test_native_custom_provider_omits_url_without_changing_provider_or_login(self):
@@ -245,7 +254,7 @@ class DetectionTests(unittest.TestCase):
             config.write_text('model_provider="custom"\n[model_providers.custom]\n'
                               'wire_api="responses"\nrequires_openai_auth=true\n')
             before = config.read_bytes()
-            task = Detection(effort='medium', home=home, provider='custom')
+            task = Detection(effort='medium', home=home, provider='custom', target=TARGET)
             try:
                 self.assertEqual(json.loads(spawn.call_args.kwargs['env']['ASTRA_PROVIDER']),
                                  dict(name='custom', wire_api='responses', requires_openai_auth=True))
@@ -287,7 +296,7 @@ class DetectionTests(unittest.TestCase):
                               'base_url="http://127.0.0.1:9000/v1"\nenv_key="TEST_API_KEY"\n'
                               '[mcp_servers.extra]\ncommand="never-run"\n')
             before = config.read_bytes()
-            task = Detection(effort='high', home=home, provider='custom')
+            task = Detection(effort='high', home=home, provider='custom', target=TARGET)
             try:
                 env = spawn.call_args.kwargs['env']
                 options = json.loads(env['ASTRA_PROVIDER'])
@@ -303,11 +312,11 @@ class DetectionTests(unittest.TestCase):
             spawn.reset_mock()
             for provider in ('','other','openai'):
                 with self.assertRaisesRegex(ProbeError,'不一致'):
-                    Detection(effort='high',home=home,provider=provider)
+                    Detection(effort='high',home=home,provider=provider, target=TARGET)
             for change in ('http://remote.example/v1','https://a:b@example.com','https://example.com/v1?key=secret'):
                 config.write_text('model_provider="custom"\n[model_providers.custom]\nbase_url="'+change+'"\n')
                 with self.assertRaises(ProbeError):
-                    Detection(effort='high',home=home,provider='custom')
+                    Detection(effort='high',home=home,provider='custom', target=TARGET)
             spawn.assert_not_called()
 
     def test_model_unavailable_keeps_slot_codes_without_raw_errors_or_false_retry(self):
@@ -338,12 +347,12 @@ class DetectionTests(unittest.TestCase):
             self.addCleanup(folder.cleanup)
             home = Path(folder.name)
             (home/'auth.json').touch()
-            task = Detection(effort='high', home=home)
+            task = Detection(effort='high', home=home, target='Vendor/Test-2')
             self.assertEqual(Path(spawn.call_args.kwargs['env']['CODEX_HOME']), home)
             self.assertEqual(spawn.call_args.kwargs['env']['ASTRA_REPLACE_REJECTED_SAMPLE'], '1')
             self.addCleanup(task.close)
             argv = spawn.call_args.args[0]
-            for key, value in (('--model', 'gpt-6.3-astra'), ('--effort', 'high'),
+            for key, value in (('--model', 'Vendor/Test-2'), ('--effort', 'high'),
                                ('--count', '3'), ('--parallel', '3'), ('--repeat', '1'),
                                ('--retries', '0'), ('--timeout', '180')):
                 self.assertEqual(argv[argv.index(key) + 1], value)
@@ -410,7 +419,7 @@ class DetectionTests(unittest.TestCase):
             for filename in ('AGENTS.md', 'AGENTS.override.md'):
                 with self.subTest(filename=filename):
                     (home/filename).write_text('private instructions')
-                    task = Detection(effort='high', home=home)
+                    task = Detection(effort='high', home=home, target=TARGET)
                     try:
                         isolated = Path(spawn.call_args.kwargs['env']['CODEX_HOME'])
                         self.assertNotEqual(isolated, home)
@@ -439,7 +448,7 @@ class DetectionTests(unittest.TestCase):
             for name in (None, 'AGENTS.md', 'AGENTS.override.md'):
                 if name:
                     (home/name).touch()
-                task = Detection(effort='high', home=home)
+                task = Detection(effort='high', home=home, target=TARGET)
                 try:
                     self.assertEqual(Path(spawn.call_args.kwargs['env']['CODEX_HOME']), home)
                     self.assertFalse(task.used_compat)
@@ -454,7 +463,7 @@ class DetectionTests(unittest.TestCase):
             (home/'auth.json').touch()
             (home/'AGENTS.md').write_text('fixture')
             with self.assertRaisesRegex(ProbeError, '隔离'):
-                Detection(effort='max', home=home)
+                Detection(effort='max', home=home, target=TARGET)
             spawn.assert_not_called()
             self.assertEqual({p.name for p in home.iterdir()}, {'auth.json', 'AGENTS.md'})
 
@@ -470,7 +479,7 @@ class DetectionTests(unittest.TestCase):
             for error in ([denied], [None, denied], [PermissionError()]):
                 spawn.reset_mock()
                 with patch.object(Path, 'symlink_to', side_effect=error):
-                    task = Detection(effort='high', home=home)
+                    task = Detection(effort='high', home=home, target=TARGET)
                 try:
                     self.assertTrue(task.used_compat)
                     self.assertEqual(Path(spawn.call_args.kwargs['env']['CODEX_HOME']), home)
@@ -491,14 +500,14 @@ class DetectionTests(unittest.TestCase):
             full.winerror = 112
             with patch.object(Path, 'symlink_to', side_effect=full):
                 with self.assertRaisesRegex(ProbeError, '112'):
-                    Detection(effort='high', home=home)
+                    Detection(effort='high', home=home, target=TARGET)
             spawn.assert_not_called()
 
     def test_no_silent_max_fallback(self):
         with patch('dubias_local.subprocess.Popen') as run:
             for effort in ('', 'unknown'):
                 with self.assertRaisesRegex(ValueError, '推理档位'):
-                    Detection(effort=effort)
+                    Detection(effort=effort, target=TARGET)
             run.assert_not_called()
 
     def test_unknown_desktop_field_is_reported_before_quota_diagnostics(self):
@@ -543,6 +552,8 @@ class DetectionTests(unittest.TestCase):
         report = dict(bank=dict(models=84), scored_rounds=1, rounds=[dict(analysis=analysis)])
         for status in ('unavailable', 'reference_calibrated'):
             analysis['probability_status'] = status
+            self.assertFalse(read_result(json.dumps(report), 0, 'not-listed')['covered'])
+            self.assertTrue(read_result(json.dumps(report), 0, 'B')['covered'])
             ranked = read_result(json.dumps(report), 0)['ranked']
             self.assertEqual(ranked[0][1], .95 if status == 'reference_calibrated' else None)
         analysis['decision'] = 'partial'
