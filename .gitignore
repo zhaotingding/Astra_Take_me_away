@@ -3,7 +3,9 @@ node_modules/
 __pycache__/
 *.py[cod]
 /dubias/node.exe
+/dubias/node
 /dubias/NODE-LICENSE.txt
+/hud/AstraCaptureMac
 /context-runtime/
 /installer/dist/
 

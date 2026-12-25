@@ -1,0 +1,66 @@
+name: macOS Build & Test Check
+
+on:
+  workflow_dispatch:
+    inputs:
+      test_version:
+        description: "Isolated test version to package and verify (does not publish)"
+        required: false
+        default: "0.1.0"
+
+permissions:
+  contents: read
+
+jobs:
+  macos-arm64-verify:
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node.js 24.11.1
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.11.1"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install \
+            "PySide6-Essentials>=6.7,<6.11" \
+            "shiboken6>=6.7,<6.11" \
+            "tiktoken==0.12.0" \
+            "cryptography>=44,<47" \
+            "packaging>=24" \
+            "pillow>=11" \
+            "pyinstaller>=6.11,<7" \
+            "requests"
+
+      - name: Prepare Dubias (with Codex patch) and o200k_base vocabulary
+        run: |
+          bash tools/prepare-dubias.sh --node "$(command -v node)"
+          python tools/prepare-context.py
+
+      - name: Verify Swift native collector compilation
+        run: |
+          swiftc -O -target arm64-apple-macos13.0 \
+            -framework AppKit -framework ApplicationServices \
+            hud/macos_capture.swift -o /tmp/AstraCaptureMac
+          /tmp/AstraCaptureMac && exit 1 || test $? -eq 2
+
+      - name: Run HUD unit test suite on macOS
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m unittest discover -s hud/tests -v
+
+      - name: Build isolated macOS .app + .dmg & verify signed manifest
+        run: |
+          python installer/build_macos.py --test-version "${{ inputs.test_version }}" --arch arm64
+          ls -lh "installer/dist/test-macos/${{ inputs.test_version }}-arm64/"
