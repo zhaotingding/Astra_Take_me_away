@@ -2,13 +2,24 @@
 
 **Windows x64** · Codex Desktop · v1.2.5
 
+---
+
+<p align="center"><strong>Language / 语言</strong></p>
+<p align="center">
+  <a href="#english">English</a> &nbsp; | &nbsp; <a href="#简体中文">简体中文</a>
+</p>
+
+---
+
+## 简体中文
+
 在 Codex 对话旁查看生成速度、上下文占用、剩余额度和模型指纹。
 
 本项目由 [zhaotingding](https://github.com/zhaotingding) 基于 [yydmw7 的 Codex TokenY1 统计浮窗](https://github.com/yydmw7/codex-tokeny1-meter) 二次开发。 [转载与署名](#转载与署名)
 
-[English](#english) · [使用说明](使用说明.md) · [版本记录](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [反馈问题](https://github.com/zhaotingding/Astra_Take_me_away/issues)
+[使用说明](使用说明.md) · [版本记录](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [反馈问题](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-## 快速开始
+### 快速开始
 
 > [!IMPORTANT]
 > **用梯子时，请开启 TUN 模式（虚拟网卡）。** 在代理软件里选好节点，打开 TUN 开关并保持连接。只开「系统代理」可能导致抽检超时。能直连可跳过。
@@ -65,24 +76,31 @@
   <a href="docs/images/astra-fingerprint-v1.2.4.gif"><img src="docs/images/astra-fingerprint-v1.2.4.gif" width="560" alt="回看 Dubias 样本、对照 ModelBank 结果和配置自动抽检"></a>
 </p>
 
+---
+
 ## English
 
 Monitor speed, context usage, quota and model fingerprints beside Codex Desktop on Windows x64.
 
 [zhaotingding](https://github.com/zhaotingding) built Astra Take Me Away on [Codex TokenY1 by yydmw7](https://github.com/yydmw7/codex-tokeny1-meter). [Attribution](#转载与署名)
 
-<details>
-<summary>Quick start · Installation and proxy settings</summary>
+### Quick start
 
 If you use a proxy, enable **TUN (virtual network adapter)** in your proxy app and leave it on. A system proxy alone may miss probe requests. Skip this if you have direct access.
 
-The v1.2.5 installer includes its own window collector. If only Settings opens, check the connection status there and select **重试采集** to retry after a failure.
+1. [Download the Windows installer](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest) from **Assets**. Choose the file ending in `-windows-x64.exe`.
+2. Double-click the file. Keep the defaults, then choose **安装** (Install) and **完成** (Finish).
+3. Sign in to Codex Desktop and open a chat. If only Settings opens, check the capture status and click **重试采集** (Retry capture) if needed.
 
-Use the [Windows EXE link in step 1](#快速开始), run the installer with the defaults, then sign in to Codex Desktop and open a chat. Automatic probes are on by default and may consume quota or incur API charges at first launch. To disable them, select **模型指纹 → 指纹配置 → 全部关闭**. Quota Guard is separate and off by default.
+**Automatic probes are on by default** and may use quota or incur API charges at first launch. For monitoring only, select **模型指纹 → 指纹配置 → 全部关闭** (Fingerprints → Probe settings → Turn all off). Quota Guard is separate and off by default.
 
-</details>
+### Features
 
-[Four views](docs/images/astra-views-v1.2.4.png) · [Quota Guard](docs/images/astra-quota-guard-v1.2.4.gif) · [Customize the HUD](docs/images/astra-customize-v1.2.4.gif) · [Fingerprint checks](docs/images/astra-fingerprint-v1.2.4.gif)
+- **Quota Guard** can send HELLO or run a probe after a 5-hour or weekly reset. Both actions use quota.
+- **Panel settings** let you hide modules, change the chart color and customize quota hints.
+- **Fingerprints** compare three samples using Dubias or, for manual checks, ModelBank and Dubias together. Rankings cannot prove which model served your chat.
+
+[简体中文](#简体中文) · [Four views](docs/images/astra-views-v1.2.4.webp) · [Quota Guard](docs/images/astra-quota-guard-v1.2.4.gif) · [Customize the HUD](docs/images/astra-customize-v1.2.4.gif) · [Fingerprint checks](docs/images/astra-fingerprint-v1.2.4.gif)
 
 ---
 

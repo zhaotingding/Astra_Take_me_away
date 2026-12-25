@@ -85,6 +85,7 @@ class RuntimeEngine:
         self.preferences_path = self.meter.data / 'ui-settings.json'
         prefs = read_preferences(self.preferences_path)
         self.display_options = display_options(prefs.get('display'))
+        self.language = prefs.get('language', 'system')
         self.skin = prefs['skin']
         self.minimal = prefs['minimal']
         self.compact = prefs['compact']
@@ -1369,6 +1370,7 @@ class RuntimeEngine:
                 hover_opens_panel=self.hover_opens_panel,
                 panel_open=self.composer_clicked,
                 display=self.display_options,
+                language=self.language,
             )
         except OSError:
             self.status = '外观已应用，偏好文件暂时不可写'

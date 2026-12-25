@@ -65,6 +65,7 @@ class ModelPanel(QDialog):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.keep_visible = self.centered = False
         self.host = host
+        self.ui = host.ui
         self.task = None
         self.pending_probe = None
         self.skin = None
@@ -124,6 +125,31 @@ class ModelPanel(QDialog):
         self.probe_timer.setInterval(300)
         self.probe_timer.timeout.connect(self.poll_probe)
         self.select()
+        self.ui.apply(self)
+        self.adjust_history_widths()
+
+    def adjust_history_widths(self):
+        for table in (self.probe_records, self.auto_table):
+            table.setColumnWidth(2, 89 if self.ui.en else 68)
+            table.setColumnWidth(7, 100 if self.ui.en else 114)
+
+    def refresh_language(self):
+        # Keep pending requests, selected turn, drafts and copied numbers intact.
+        self.adjust_history_widths()
+        self.rendered = self.last_rows = None
+        self.bank_key = ()
+        if self.bank_text:
+            self.show_task_prompts(modelbank_task(self.bank_text)[1])
+        self.turn.blockSignals(True)
+        for i in range(self.turn.count()):
+            self.turn.setItemText(i, self.ui(self.turn.itemData(i, Qt.UserRole + 1)))
+        self.turn.blockSignals(False)
+        self.refresh()
+        self.refresh_bank_history()
+
+    def add_turn(self, text, ident=None):
+        self.turn.addItem(self.ui(text), ident)
+        self.turn.setItemData(self.turn.count()-1, text, Qt.UserRole + 1)
 
     @staticmethod
     def scroll_page(content):
@@ -188,11 +214,11 @@ class ModelPanel(QDialog):
 
     def copy_challenge(self):
         QApplication.clipboard().setText(new_question())
-        self.copy_btn.setText('已复制取样题')
+        self.ui.set(self.copy_btn, '已复制取样题')
         QTimer.singleShot(2400, self, self.reset_copy)
 
     def reset_copy(self):
-        self.copy_btn.setText('复制取样题')
+        self.ui.set(self.copy_btn, '复制取样题')
 
     def select(self, *, config=False):
         self.stack.setCurrentWidget(self.config_scroll if config else self.digital)
@@ -279,7 +305,7 @@ class ModelPanel(QDialog):
         if not current['turn'] or not tail:
             self.turn.blockSignals(True)
             self.turn.clear()
-            self.turn.addItem('跟随本轮')
+            self.add_turn('跟随本轮')
             self.turn.blockSignals(False)
             self.rendered = self.choices_key = None
             self.paint_reading(current)
@@ -295,10 +321,10 @@ class ModelPanel(QDialog):
                 self.turn.blockSignals(True)
                 self.turn.clear()
                 turns = sorted(((r['start'], k) for k, r in tail.turns.items() if r['start']), reverse=True)
-                self.turn.addItem('跟随本轮  ·  ' + clock_text(current['start'], True) + '    ▾')
+                self.add_turn('跟随本轮  ·  ' + clock_text(current['start'], True) + '    ▾')
                 for i, (stamp, ident) in enumerate(turns):
                     if ident != tail.turn:
-                        self.turn.addItem(f'第 {len(turns)-i} 轮  ·  {clock_text(stamp, True)}    ▾', ident)
+                        self.add_turn(f'第 {len(turns)-i} 轮  ·  {clock_text(stamp, True)}    ▾', ident)
                 self.turn.setCurrentIndex(max(0, self.turn.findData(last)) if last else 0)
                 self.turn.blockSignals(False)
                 self.choices_key = key
@@ -316,20 +342,20 @@ class ModelPanel(QDialog):
         self.paint_reading(data)
 
     def paint_reading(self, data):
-        self.identity.setText('跟随本轮设置' if not data['turn'] else '按该轮核对  ·  ' + data['setting_effort'])
-        self.title.setText(data['title'])
+        self.ui.set(self.identity, '跟随本轮设置' if not data['turn'] else '按该轮核对  ·  ' + data['setting_effort'])
+        self.ui.set(self.title, data['title'])
         self.title.setStyleSheet('color:' + self.palette_data[data['tone']])
         rank = self.host._turn_rank.current(self.host.thread, data)
         probe = self.host.auto_probe.lookup(self.host.thread, data['turn'])
-        self.fields[5].setToolTip(probe.explanation if probe else '独立请求只作参考，不代表当前回答。')
+        self.fields[5].setToolTip(self.ui(probe.explanation if probe else '独立请求只作参考，不代表当前回答。'))
         values = (f"{data['settings']}  ·  {data['setting_effort']}" if data['effort'] else '等待读取',
                   data['models'] or '未记录', '；'.join(data['routes']) or ('未见改路事件' if data['turn'] else '待核对'),
                   ' / '.join(data['fingerprints']) or '日志未提供', rank or '本轮未取样',
                   f'{probe.reason} · {effort_text(probe.source.effort)} · {probe.display_status}' if probe else '暂无记录')
         for cell, text in zip(self.fields, values):
-            cell.setText(text)
-        self.message.setText(data['message'])
-        self.count.setText(f"已记录 {data['count']} 条  ·  最新在前")
+            self.ui.set(cell, text)
+        self.ui.set(self.message, data['message'])
+        self.ui.set(self.count, f"已记录 {data['count']} 条  ·  最新在前")
         scroll = self.table.verticalScrollBar().value()
         self.table.setUpdatesEnabled(False)
         self.table.clear()
@@ -339,10 +365,10 @@ class ModelPanel(QDialog):
             cells = [clock_text(entry['at']), entry['model'] or '未记录',
                      effort_text(entry['effort']) + suffix, speed_name(entry['tier']) or '—',
                      f'{value:,}' if value is not None else '—']
-            item = QTreeWidgetItem(cells)
+            item = QTreeWidgetItem([self.ui(value) for value in cells])
             item.setTextAlignment(4, Qt.AlignRight | Qt.AlignVCenter)
-            item.setToolTip(1, cells[1])
-            item.setToolTip(2, '当时生效的设置' if suffix else '请求自身的档位记录' if entry['direct'] else '未记录')
+            item.setToolTip(1, self.ui(cells[1]))
+            item.setToolTip(2, self.ui('当时生效的设置' if suffix else '请求自身的档位记录' if entry['direct'] else '未记录'))
             if entry['model_mismatch']:
                 item.setForeground(1, QColor(self.palette_data['warn']))
             if entry['effort_mismatch']:
@@ -359,28 +385,27 @@ class ModelPanel(QDialog):
     def clear_samples(self):
         self.show_samples(None, follow=False)
         self.empty_bars()
-        self.result_title.setText('手动结果')
-        self.result_msg.setText('仅在本机计算。请保留原始顺序，每组约 300 个 1 到 355 之间的整数。')
+        self.ui.set(self.result_title, '手动结果')
+        self.ui.set(self.result_msg, '仅在本机计算。请保留原始顺序，每组约 300 个 1 到 355 之间的整数。')
 
     def sample_edited(self):
         self.empty_bars()
-        self.result_title.setText('本地计分')
-        self.result_msg.setText('数字已编辑，点击「本地计分」重新计算。')
+        self.ui.set(self.result_title, '本地计分')
+        self.ui.set(self.result_msg, '数字已编辑，点击「本地计分」重新计算。')
         self.sample_source = None
         self.follow_samples = False
         self.raw_btn.hide()
-        self.sample_title.setText('自填样本 · 不写入历史')
+        self.ui.set(self.sample_title, '自填样本 · 不写入历史')
         self.update_sample_buttons()
 
     def update_sample_buttons(self):
         self.update_counts(self.inputs, self.copy_buttons, self.sample_labels)
 
-    @staticmethod
-    def update_counts(inputs, copies, labels):
+    def update_counts(self, inputs, copies, labels):
         for i, (edit, copy, title) in enumerate(zip(inputs, copies, labels)):
             count = len(re.findall(r'\d+', edit.toPlainText()))
-            title.setText(f'样本 {i+1}' + (f' · {count} 个' if count else ''))
-            copy.setText('复制')
+            self.ui.set(title, f'样本 {i+1}' + (f' · {count} 个' if count else ''))
+            self.ui.set(copy, '复制')
             copy.setEnabled(bool(count))
 
     def copy_slot(self, index, bank=False):
@@ -388,7 +413,7 @@ class ModelPanel(QDialog):
         value = inputs[index].toPlainText()
         if value:
             QApplication.clipboard().setText(value)
-            copies[index].setText('已复制')
+            self.ui.set(copies[index], '已复制')
 
     def show_samples(self, probe, *, follow, raw=False):
         self.sample_source = probe
@@ -396,16 +421,16 @@ class ModelPanel(QDialog):
         self.sample_thread = self.host.thread
         slots = probe.samples if probe else None
         self.raw_btn.setVisible(bool(slots and any(s['raw'] for s in slots)))
-        self.raw_btn.setText('看计分数字' if raw else '看原始数字')
+        self.ui.set(self.raw_btn, '看计分数字' if raw else '看原始数字')
         self.raw_view = raw
         if probe:
             mode = '原始数字' if raw else '计分数字'
             if not slots:
                 mode = '此批未保存数字'
             scope = '最近' if follow else '回看'
-            self.sample_title.setText(f'{scope} {probe_time(probe.finished_at)} · {probe.reason} · {mode}')
+            self.ui.set(self.sample_title, f'{scope} {probe_time(probe.finished_at)} · {probe.reason} · {mode}')
         else:
-            self.sample_title.setText('本对话暂无样本' if follow else '自填样本 · 不写入历史')
+            self.ui.set(self.sample_title, '本对话暂无样本' if follow else '自填样本 · 不写入历史')
         for i, edit in enumerate(self.inputs):
             slot = slots[i] if slots else None
             text = slot['text'] if slot else ''
@@ -413,7 +438,7 @@ class ModelPanel(QDialog):
                 text = slot['raw']
             edit.blockSignals(True)
             edit.setPlainText(text)
-            edit.setPlaceholderText(slot['issue'] if slot else '粘贴数字')
+            edit.setPlaceholderText(self.ui(slot['issue'] if slot else '粘贴数字'))
             edit.blockSignals(False)
         self.update_sample_buttons()
 
@@ -430,8 +455,8 @@ class ModelPanel(QDialog):
 
     def show_saved_summary(self, probe):
         self.empty_bars()
-        self.result_title.setText('原批次结果' if probe else '手动结果')
-        self.result_msg.setText(probe.explanation if probe else '可粘贴数字或选择一条历史记录。')
+        self.ui.set(self.result_title, '原批次结果' if probe else '手动结果')
+        self.ui.set(self.result_msg, probe.explanation if probe else '可粘贴数字或选择一条历史记录。')
 
     def select_record(self, item, column):
         if self.task:
@@ -474,12 +499,12 @@ class ModelPanel(QDialog):
             caption = '等待读取本轮推理档位'
         else:
             caption = f'并发抽测 3 组 · {effort_text(effort)} · 使用额度'
-        self.bank_run.setText(caption)
+        self.ui.set(self.bank_run, caption)
         if self.stack.currentWidget() is self.digital:
             if self.bank_choice.isChecked():
                 self.refresh_bank_history()
             provider = self.pending_probe.source.provider if self.pending_probe else watch.get('provider')
-            self.identity.setText(f"独立抽测  ·  {TARGET_SHORT_LABEL} / {effort_text(effort)} · {provider or '默认'}")
+            self.ui.set(self.identity, f"独立抽测  ·  {TARGET_SHORT_LABEL} / {effort_text(effort)} · {provider or '默认'}")
         latest = self.host._latest_probe()
         blocked = (latest and latest.preflight_failed and latest.source.provider == watch.get('provider', '')
                    and not self.task and not self.host.auto_probe.running)
@@ -487,14 +512,14 @@ class ModelPanel(QDialog):
         if not effort and not self.task and not hint:
             if str(self.host.error).endswith('FileNotFoundError') or self.host.route_status == '等待当前对话的本地记录':
                 hint = '未找到这条对话的本地日志。日志仅保存在远端时，无法读取档位或发起独立抽检。'
-        self.route_hint.setText(hint)
+        self.ui.set(self.route_hint, hint)
         self.route_hint.setVisible(bool(hint))
         if self.host.auto_probe.running:
             self.run_btn.setEnabled(False)
-            self.run_btn.setText('额度守护发送中' if self.host.auto_probe.sending_hello else '自动抽检中 · 本批结束后可手动抽测')
+            self.ui.set(self.run_btn, '额度守护发送中' if self.host.auto_probe.sending_hello else '自动抽检中 · 本批结束后可手动抽测')
             return
         self.run_btn.setEnabled(bool(effort) and not self.task and not self.host._demo_mode)
-        self.run_btn.setText(f'并发抽测 {PROBE_COUNT} 组 · {effort_text(effort)} · 使用额度' if effort else '等待本轮推理档位 · 暂不抽测')
+        self.ui.set(self.run_btn, f'并发抽测 {PROBE_COUNT} 组 · {effort_text(effort)} · 使用额度' if effort else '等待本轮推理档位 · 暂不抽测')
 
     def run_probe(self, manual, *, bank=False):
         if self.task:
@@ -543,28 +568,28 @@ class ModelPanel(QDialog):
                     self.pending_probe.reason = '手动三次'
                 self.pending_probe.attempts = 0 if self.bank_one_click else 1
         except ValueError as exc:
-            self.result_title.setText(exc.status if isinstance(exc, ProbeError) else '未开始')
-            self.result_msg.setText(str(exc))
+            self.ui.set(self.result_title, exc.status if isinstance(exc, ProbeError) else '未开始')
+            self.ui.set(self.result_msg, str(exc))
             if bank:
-                self.bank_status.setText('未启动 · ' + str(exc))
+                self.ui.set(self.bank_status, '未启动 · ' + str(exc))
             if self.pending_probe:
                 self.finish_probe(exc.status if isinstance(exc, ProbeError) else '启动失败',
                                   str(exc) if isinstance(exc, ProbeError) else '请检查抽测配置。')
             return
         except OSError as exc:
-            self.result_title.setText('无法启动检测')
-            self.result_msg.setText(f'请检查本机 Codex 和 Dubias 安装（{type(exc).__name__}）。')
+            self.ui.set(self.result_title, '无法启动检测')
+            self.ui.set(self.result_msg, f'请检查本机 Codex 和 Dubias 安装（{type(exc).__name__}）。')
             if bank:
-                self.bank_status.setText(self.result_msg.text())
+                self.ui.set(self.bank_status, self.result_msg.property('uiText'))
             if self.pending_probe:
-                self.finish_probe('启动失败', self.result_msg.text())
+                self.finish_probe('启动失败', self.result_msg.property('uiText'))
             return
         self.busy(True)
-        self.result_title.setText('正在本机计分…' if manual else '正在独立抽测…')
-        self.result_msg.setText('正在载入参考库。' if manual else f'并发采集 {PROBE_COUNT} 组数字。仅被拒的组换语言补测一次。')
+        self.ui.set(self.result_title, '正在本机计分…' if manual else '正在独立抽测…')
+        self.ui.set(self.result_msg, '正在载入参考库。' if manual else f'并发采集 {PROBE_COUNT} 组数字。仅被拒的组换语言补测一次。')
         if bank:
-            self.result_msg.setText('ModelBank 原题 · 不换题、不补测。此处只显示 Dubias 本地评分。')
-            self.bank_status.setText(self.task.phase if self.bank_one_click else '正在采集原题回复，请保留原网页。')
+            self.ui.set(self.result_msg, 'ModelBank 原题 · 不换题、不补测。此处只显示 Dubias 本地评分。')
+            self.ui.set(self.bank_status, self.task.phase if self.bank_one_click else '正在采集原题回复，请保留原网页。')
 
     def poll_probe(self):
         task = self.task
@@ -579,9 +604,9 @@ class ModelPanel(QDialog):
             try:
                 result = task.read()
                 ranking = '  /  '.join(f'{m} {p:.1%}' if p is not None else m for m, p in result['ranked'])
-                self.bank_summary.setText(f"Dubias 本地 · 有效 {result['used']}/3\n{ranking}")
+                self.ui.set(self.bank_summary, f"Dubias 本地 · 有效 {result['used']}/3\n{ranking}")
             except (ValueError, OSError) as exc:
-                self.bank_summary.setText(str(exc))
+                self.ui.set(self.bank_summary, str(exc))
             finally:
                 self.finish_probe()
             return
@@ -595,25 +620,25 @@ class ModelPanel(QDialog):
                 return
             self.pending_probe.attempts = int(task.started)
             if not done:
-                self.bank_status.setText(f'{task.phase} · 已用 {elapsed} 秒')
+                self.ui.set(self.bank_status, f'{task.phase} · 已用 {elapsed} 秒')
                 return
         elif task.proc.poll() is None:
             if elapsed > (45 if task.manual else BATCH_TIMEOUT):
                 self.finish_probe('超时', '抽测超时，可重新取样。')
-                self.result_title.setText('检测超时')
-                self.result_msg.setText('已停止本批请求。')
+                self.ui.set(self.result_title, '检测超时')
+                self.ui.set(self.result_msg, '已停止本批请求。')
             elif not task.manual:
-                self.result_title.setText(f'正在独立抽测  ·  已用 {elapsed} 秒')
+                self.ui.set(self.result_title, f'正在独立抽测  ·  已用 {elapsed} 秒')
                 if self.pending_probe and self.pending_probe.reason == 'ModelBank 原题':
-                    self.bank_status.setText(self.result_title.text())
+                    self.ui.set(self.bank_status, self.result_title.property('uiText'))
             return
         try:
             result = task.read()
         except (ValueError, OSError) as exc:
-            self.result_title.setText(exc.status if isinstance(exc, ProbeError) else '检测异常')
-            self.result_msg.setText(str(exc))
+            self.ui.set(self.result_title, exc.status if isinstance(exc, ProbeError) else '检测异常')
+            self.ui.set(self.result_msg, str(exc))
             if self.pending_probe:
-                self.pending_probe.status = self.result_title.text()
+                self.pending_probe.status = exc.status if isinstance(exc, ProbeError) else '检测异常'
                 self.pending_probe.detail = str(exc) if isinstance(exc, ProbeError) else '无法读取检测结果。'
                 self.pending_probe.samples = exc.samples if isinstance(exc, ProbeError) else None
         else:
@@ -624,16 +649,16 @@ class ModelPanel(QDialog):
             stamp = clock_text(time.time())
             if task.manual and self.sample_source:
                 stamp = '原批次 ' + probe_time(self.sample_source.finished_at)
-            self.result_title.setText(f"{kind}  ·  {stamp}  ·  有效 {result['used']}/{PROBE_COUNT}{verdict}")
+            self.ui.set(self.result_title, f"{kind}  ·  {stamp}  ·  有效 {result['used']}/{PROBE_COUNT}{verdict}")
             counts = ' / '.join(str(n) if n is not None else '失败' for n in result['counts'])
             summary = f"各组数字数  {counts}    ·    库内前 3 名，共 {result['bank']} 个候选。"
-            self.result_msg.setText(summary + ('\n' + result['replacement_note'] if result.get('replacement_note') else ''))
+            self.ui.set(self.result_msg, summary + ('\n' + result['replacement_note'] if result.get('replacement_note') else ''))
             for i, ((model, prob), (name, bar, value)) in enumerate(zip(result['ranked'], self.bars), 1):
-                name.setText(f'{i}    {model}')
+                self.ui.set(name, f'{i}    {model}')
                 name.show()
                 if prob is not None:
                     bar.setValue(round(prob * 1000))
-                    value.setText('<0.1%' if 0 < prob < .0005 else f'{prob:.1%}')
+                    self.ui.set(value, '<0.1%' if 0 < prob < .0005 else f'{prob:.1%}')
                     bar.show()
                     value.show()
         finally:
@@ -665,12 +690,12 @@ class ModelPanel(QDialog):
             if latest is self.pending_probe or self.host.thread != self.sample_thread:
                 self.show_samples(latest, follow=True)
             if self.pending_probe.source.thread != self.host.thread:
-                self.result_title.setText('其他对话的手动抽测 · ' + probe_time(self.pending_probe.finished_at))
+                self.ui.set(self.result_title, '其他对话的手动抽测 · ' + probe_time(self.pending_probe.finished_at))
             self.pending_probe = None
             self.refresh_auto()
             self.host.draw()
         if self.bank_local and status:
-            self.bank_summary.setText('本地计分已停止' if status == '已停止' else detail)
+            self.ui.set(self.bank_summary, '本地计分已停止' if status == '已停止' else detail)
         self.bank_local = self.bank_one_click = False
         self.busy(False)
 
@@ -679,8 +704,8 @@ class ModelPanel(QDialog):
             self.finish_probe('已停止', '本地计分已停止')
             return
         self.finish_probe('已停止', '手动抽测已停止。')
-        self.result_title.setText('已停止')
-        self.result_msg.setText('不会再发新请求。已经发送的请求仍可能占用额度。')
+        self.ui.set(self.result_title, '已停止')
+        self.ui.set(self.result_msg, '不会再发新请求。已经发送的请求仍可能占用额度。')
 
     def shutdown(self):
         self.pending_probe = None
@@ -795,13 +820,13 @@ class ModelPanel(QDialog):
             self.rate.setValue(auto.percent)
             self.rate.blockSignals(False)
         self.rate.setDisabled(self.host._demo_mode)
-        self.request_hint.setText(f'每次命中会向 {TARGET_SHORT_LABEL} 并发请求 {PROBE_COUNT} 次。仅被拒的组换语言补测一次，'
+        self.ui.set(self.request_hint, f'每次命中会向 {TARGET_SHORT_LABEL} 并发请求 {PROBE_COUNT} 次。仅被拒的组换语言补测一次，'
                                   '每批最多 6 次，消耗额度或 API 费用。不发送聊天正文，档位未知时跳过。')
-        self.auto_mode.setText('·  ' + auto.mode)
+        self.ui.set(self.auto_mode, '·  ' + auto.mode)
         self.all_off.setEnabled(enabled and not self.host._demo_mode)
         for toggle, checked in zip(self.toggles, (auto.daily, auto.new, auto.random)):
             toggle.setChecked(checked)
-            toggle.setText('✓ 已开启' if checked else '点击开启')
+            self.ui.set(toggle, '✓ 已开启' if checked else '点击开启')
             toggle.setDisabled(self.host._demo_mode)
         hint = '自动抽检已关闭。'
         if enabled:
@@ -812,7 +837,7 @@ class ModelPanel(QDialog):
         provider = visible_watch(self.host).get('provider') or 'openai'
         if enabled and provider in auto.paused_providers:
             hint = f'{provider} 返回 model_not_found，已暂停该线路。核对设置后手动抽测，取得排名后恢复。'
-        self.auto_hint.setText('演示模式不启动自动抽检。' if self.host._demo_mode else auto.history_error or auto.error or hint)
+        self.ui.set(self.auto_hint, '演示模式不启动自动抽检。' if self.host._demo_mode else auto.history_error or auto.error or hint)
         self.stop_auto.setEnabled(bool(auto.running))
         self.refresh_records()
 
@@ -839,7 +864,7 @@ class ModelPanel(QDialog):
         if auto.queue:
             summary += f' · {len(auto.queue)} 排队'
         for status in (self.auto_status, self.probe_status):
-            status.setText(auto.history_error or summary)
+            self.ui.set(status, auto.history_error or summary)
         rows = [(probe_time(p.finished_at) if p.finished_at else '—', p.finished_at, p is latest,
                  names.get(p.source.thread) or p.source.thread[-8:], p.reason,
                  effort_text(p.source.effort), p.status, p.samples_text, p.confidence_text,
@@ -850,7 +875,7 @@ class ModelPanel(QDialog):
             table.setVisible(bool(rows))
             table.clear()
             for stamp, at, pinned, name, reason, effort, status, used, confidence, verdict, signal, detail in rows:
-                item = QTreeWidgetItem([stamp, name, reason, effort, status, used, confidence, verdict])
+                item = QTreeWidgetItem([stamp, name, *map(self.ui, (reason, effort, status, used, confidence, verdict))])
                 item.setData(0, Qt.UserRole, at)
                 item.setForeground(7, QColor(self.host._lamp_color(signal, self.palette_data)))
                 if pinned:
@@ -858,11 +883,11 @@ class ModelPanel(QDialog):
                     font.setBold(True)
                     item.setFont(0, font)
                     item.setForeground(0, QColor(self.palette_data['accent']))
-                item.setToolTip(0, time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(at)) if at else '等待完成')
+                item.setToolTip(0, self.ui(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(at)) if at else '等待完成'))
                 item.setToolTip(1, name)
-                item.setToolTip(3, '请求推理档位 · ' + effort)
+                item.setToolTip(3, self.ui('请求推理档位 · ' + effort))
                 for column in (4, 5, 6, 7):
-                    item.setToolTip(column, status + ('\n' + detail if detail else ''))
+                    item.setToolTip(column, self.ui(status + ('\n' + detail if detail else '')))
                 table.addTopLevelItem(item)
             table.scrollToTop()
         self.last_rows = rows
@@ -950,7 +975,7 @@ class ModelPanel(QDialog):
         self.bank_paste.setVisible(not loaded and not collecting and not saved)
         self.bank_file.setVisible(not loaded and not collecting and not saved)
         self.bank_change.setVisible(loaded or ready or self.bank_import_failed)
-        self.bank_change.setText('手动复测' if saved else '返回一键抽测')
+        self.ui.set(self.bank_change, '手动复测' if saved else '返回一键抽测')
         manual_return = ready and not (self.bank_source and self.bank_source.bank_score)
         self.bank_copy.setVisible(manual_return and not collecting)
         self.bank_copy.setEnabled(manual_return and not busy)
@@ -981,28 +1006,28 @@ class ModelPanel(QDialog):
         else:
             guide = ('自动取题并回填 3 组数字，直接显示双库结果。消耗额度，自定义线路可能按 API 计费。'
                      if quick else '手动样本仅在本机计分。清空后可开始新一轮自动取题。')
-        self.bank_heading.setText(f'独立抽测  ·  {TARGET_LABEL}')
-        self.bank_guide.setText(guide)
+        self.ui.set(self.bank_heading, f'独立抽测  ·  {TARGET_LABEL}')
+        self.ui.set(self.bank_guide, guide)
 
     def open_dubias(self):
         self.keep_visible = True
         if not QDesktopServices.openUrl(QUrl(DUBIAS_URL)):
-            self.result_title.setText('打开官网失败')
-            self.result_msg.setText('请在浏览器访问 ' + DUBIAS_URL)
+            self.ui.set(self.result_title, '打开官网失败')
+            self.ui.set(self.result_msg, '请在浏览器访问 ' + DUBIAS_URL)
 
     def open_bank(self):
         if not QDesktopServices.openUrl(QUrl(MODEL_BANK_URL)):
-            self.bank_status.setText('无法打开浏览器，请访问 https://modelbank.ai/zh/verify')
+            self.ui.set(self.bank_status, '无法打开浏览器，请访问 https://modelbank.ai/zh/verify')
 
     def load_bank_file(self):
-        name, _ = QFileDialog.getOpenFileName(self, '选择 ModelBank 离线任务', '', '离线任务 (*.txt)')
+        name, _ = QFileDialog.getOpenFileName(self, self.ui('选择 ModelBank 离线任务'), '', self.ui('离线任务 (*.txt)'))
         if name:
             try:
                 with Path(name).open(encoding='utf-8-sig') as f:
                     self.load_bank_task(f.read(20001))
             except (OSError, UnicodeError):
                 self.load_bank_task('')
-                self.bank_status.setText('无法读取文件，请选择官网的 UTF-8 离线任务。')
+                self.ui.set(self.bank_status, '无法读取文件，请选择官网的 UTF-8 离线任务。')
 
     def reset_bank(self):
         if self.task:
@@ -1012,7 +1037,12 @@ class ModelPanel(QDialog):
         self.bank_questions.clear()
         self.bank_confirm.setChecked(False)
         self.clear_bank_inputs()
-        self.bank_status.setText('点击并发抽测即可自动取题。粘贴题组仅用于手动复测。')
+        self.ui.set(self.bank_status, '点击并发抽测即可自动取题。粘贴题组仅用于手动复测。')
+
+    def show_task_prompts(self, questions):
+        self.bank_questions.setPlainText('\n\n'.join(
+            self.ui(f"第 {i} 题 · {q['expected_count']} 个数字") + '\n' + q['prompt']
+            for i, q in enumerate(questions, 1)))
 
     def load_bank_task(self, text):
         if self.task:
@@ -1024,14 +1054,13 @@ class ModelPanel(QDialog):
             self.bank_text = self.bank_set = ''
             self.bank_questions.clear()
             self.bank_confirm.setChecked(False)
-            self.bank_status.setText(str(exc))
+            self.ui.set(self.bank_status, str(exc))
         else:
             self.reset_bank()
             self.bank_text, self.bank_set = text, ident
-            self.bank_questions.setPlainText('\n\n'.join(
-                f"第 {i} 题 · {q['expected_count']} 个数字\n{q['prompt']}" for i, q in enumerate(questions, 1)))
-            self.bank_info.setText('本次回复 · 抽测后自动填入，也可按原题顺序粘贴')
-            self.bank_status.setText('题组 ' + ident + ' · 仅载入，不自动发送')
+            self.show_task_prompts(questions)
+            self.ui.set(self.bank_info, '本次回复 · 抽测后自动填入，也可按原题顺序粘贴')
+            self.ui.set(self.bank_status, '题组 ' + ident + ' · 仅载入，不自动发送')
         self.refresh_effort()
 
     def refresh_bank_history(self, select=None):
@@ -1044,16 +1073,16 @@ class ModelPanel(QDialog):
         self.bank_history.clear()
         self.bank_history.setFixedHeight(36 + 25*min(3, len(rows)))
         self.bank_history.setVisible(bool(rows))
-        self.bank_count.setText(f'{len(rows)} 条 · 点击回看' if rows else '暂无记录')
+        self.ui.set(self.bank_count, f'{len(rows)} 条 · 点击回看' if rows else '暂无记录')
         for p in rows:
             scored = p.bank_score and 'model' in p.bank_score
             winner = p.bank_score['model'] if scored else ('未出分' if p.bank_score else '手动回填')
             confidence = f"{p.bank_score['percent']:.1f}%" if scored else '—'
-            item = QTreeWidgetItem([probe_time(p.finished_at), effort_text(p.source.effort), winner,
-                                    confidence, p.status, p.confidence_text])
+            item = QTreeWidgetItem([probe_time(p.finished_at), effort_text(p.source.effort), self.ui(winner),
+                                    confidence, self.ui(p.status), p.confidence_text])
             item.setData(0, Qt.UserRole, p.finished_at)
-            item.setToolTip(2, winner + '  ' + confidence)
-            item.setToolTip(4, p.explanation)
+            item.setToolTip(2, self.ui(winner + '  ' + confidence))
+            item.setToolTip(4, self.ui(p.explanation))
             self.bank_history.addTopLevelItem(item)
         if select is None and first and not self.bank_text:
             select = next((p for p in rows if p.source.thread == self.host.thread), None)
@@ -1084,18 +1113,18 @@ class ModelPanel(QDialog):
             edit.setPlainText(value)
             edit.blockSignals(False)
         self.update_counts(self.bank_inputs, self.bank_copies, self.bank_labels)
-        self.bank_info.setText('原始回复 · ' + probe_time(p.finished_at) if reply else '本批样本 · ' + probe_time(p.finished_at))
-        self.bank_status.setText('对应题组 ' + reply['set'] if reply else f'{p.status} · 本批无法整组回填，请检查下方状态。')
-        self.bank_copy.setText('复制三组回复 JSON · 回官网查看结果')
-        self.bank_summary.setText(f'Dubias 本地 · {p.status} · {p.confidence_text}' if p.winner else p.detail)
+        self.ui.set(self.bank_info, '原始回复 · ' + probe_time(p.finished_at) if reply else '本批样本 · ' + probe_time(p.finished_at))
+        self.ui.set(self.bank_status, '对应题组 ' + reply['set'] if reply else f'{p.status} · 本批无法整组回填，请检查下方状态。')
+        self.ui.set(self.bank_copy, '复制三组回复 JSON · 回官网查看结果')
+        self.ui.set(self.bank_summary, f'Dubias 本地 · {p.status} · {p.confidence_text}' if p.winner else p.detail)
         if p.bank_score:
             score = p.bank_score
             if 'model' in score:
                 note = ' · 置信度不足' if score['uncertain'] else ''
-                self.bank_status.setText(f"ModelBank  ·  {score['model']}   {score['percent']:.1f}%{note}")
+                self.ui.set(self.bank_status, f"ModelBank  ·  {score['model']}   {score['percent']:.1f}%{note}")
             else:
-                self.bank_status.setText(BANK_ERRORS[score['error']] if reply else f'{p.status} · {p.detail}')
-            self.bank_summary.setText(f'Dubias  ·  {p.status}   {p.confidence_text}' if p.winner else 'Dubias · ' + p.status)
+                self.ui.set(self.bank_status, BANK_ERRORS[score['error']] if reply else f'{p.status} · {p.detail}')
+            self.ui.set(self.bank_summary, f'Dubias  ·  {p.status}   {p.confidence_text}' if p.winner else 'Dubias · ' + p.status)
         self.bank_controls(None)
 
     def clear_bank_inputs(self):
@@ -1105,19 +1134,19 @@ class ModelPanel(QDialog):
             edit.blockSignals(True)
             edit.clear()
             edit.blockSignals(False)
-        self.bank_info.setText('本次回复 · 也可按原题顺序粘贴' if self.bank_text else '手动样本')
-        self.bank_summary.setText('')
-        self.bank_status.setText('已载入题组 ' + self.bank_set if self.bank_set else '')
+        self.ui.set(self.bank_info, '本次回复 · 也可按原题顺序粘贴' if self.bank_text else '手动样本')
+        self.ui.set(self.bank_summary, '')
+        self.ui.set(self.bank_status, '已载入题组 ' + self.bank_set if self.bank_set else '')
         self.update_bank_samples()
 
     def update_bank_samples(self):
-        self.bank_summary.setText('')
+        self.ui.set(self.bank_summary, '')
         if self.bank_source and not self.bank_source.bank_reply:
             self.bank_source = None
-            self.bank_info.setText('手动样本')
-            self.bank_status.setText('自填样本只用于本地复测。')
+            self.ui.set(self.bank_info, '手动样本')
+            self.ui.set(self.bank_status, '自填样本只用于本地复测。')
         self.update_counts(self.bank_inputs, self.bank_copies, self.bank_labels)
-        self.bank_copy.setText('复制三组回复 JSON · 回官网查看结果')
+        self.ui.set(self.bank_copy, '复制三组回复 JSON · 回官网查看结果')
         self.refresh_effort()
 
     def bank_payload(self):
@@ -1133,11 +1162,11 @@ class ModelPanel(QDialog):
         reply = self.bank_payload()
         auto = self.host.auto_probe
         if self.bank_source and (not auto.login or auto.login != auth_signature(auto.home)):
-            self.bank_status.setText('登录发生变化，请重新打开面板。')
+            self.ui.set(self.bank_status, '登录发生变化，请重新打开面板。')
             return
         if reply and valid_bank_reply(reply):
             QApplication.clipboard().setText(json.dumps(reply, ensure_ascii=False))
-            self.bank_copy.setText('已复制 · 请在原网页点「导入回复」')
+            self.ui.set(self.bank_copy, '已复制 · 请在原网页点「导入回复」')
 
     def score_bank(self):
         if self.task:
@@ -1149,11 +1178,11 @@ class ModelPanel(QDialog):
                        else pasted_samples([e.toPlainText() for e in self.bank_inputs]))
             self.task = Detection(samples)
         except (ValueError, OSError) as exc:
-            self.bank_summary.setText(str(exc))
+            self.ui.set(self.bank_summary, str(exc))
             return
         self.bank_local = True
         self.busy(True)
-        self.bank_summary.setText('正在用 Dubias 本地计分…')
+        self.ui.set(self.bank_summary, '正在用 Dubias 本地计分…')
 
     def sample_fields(self, line, bank=False):
         inputs = []

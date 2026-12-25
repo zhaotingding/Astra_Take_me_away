@@ -82,20 +82,22 @@ def main():
     assert EXE.exists()
     process = subprocess.Popen([str(EXE)])
     wait('instance.json', lambda state: state['version'] == OLD and state['pid'] == process.pid)
-    state = wait('state.json', lambda s: '签名无效' in s['status'])
+    state = wait('state.json', lambda s: '签名无效' in s['status'] or 'Invalid signature' in s['status'])
     assert state['encoder'] and state['dubias'] and state['visible']
     assert state['pending_probe'] == '安装抽检'
     assert state['qt_only'] and state['offline_rates']
+    click('english')
+    wait('state.json', lambda s: s['language'] == 'en' and 'Invalid signature' in s['status'])
     click('theme')
     wait('state.json', lambda s: s['theme'] == 'forest')
     prefs = ROOT/'data'/'ui-settings.json'
     before = prefs.read_bytes()
     Channel.mode = 'offline'
     click('refresh')
-    wait('state.json', lambda s: s['installer'] and '发现新版' in s['status'])
+    wait('state.json', lambda s: s['installer'] and 'Available: v' in s['status'])
     assert Channel.downloads == 0
     click('install')
-    wait('state.json', lambda s: '下载失败' in s['status'])
+    wait('state.json', lambda s: 'Download failed' in s['status'])
     Channel.mode = 'bad_hash'
     click('install')
     wait('state.json', lambda s: 'SHA-256' in s['status'])
@@ -107,7 +109,7 @@ def main():
     assert state['theme'] == 'forest' and Path(state['data']).resolve() == prefs.parent.resolve() and prefs.read_bytes() == before
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG) as key:
         assert winreg.QueryValueEx(key, 'DisplayVersion')[0] == NEW
-    state = wait('state.json', lambda s: '已是最新' in s['status'] and not s['visible'])
+    state = wait('state.json', lambda s: s['language'] == 'en' and 'Up to date' in s['status'] and not s['visible'])
     assert state['qt_only'] and state['encoder'] and state['dubias'] and state['offline_rates']
     assert state['pending_probe'] == '更新抽检'
     assert Channel.downloads == 3

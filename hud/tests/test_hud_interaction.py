@@ -1223,6 +1223,97 @@ class HUDInteractionTests(unittest.TestCase):
             follow.assert_called_once()
             self.assertIsNone(w.selector)
 
+    def test_language_changes_in_place_preserve_chats_inputs_and_preferences(self):
+        from auto_probe import Probe, Turn, TARGET
+        from skins import write_preferences
+        w = self.w
+        w._init_demo_data()
+        w.set_language('zh')
+        w.display_options['phrases']['normal'] = '正常用额度'
+        w.windows[0]['remaining_percent'] = 45
+        w.sessions[0]['name'] = '额度守护'
+        row = Probe(Turn(w.thread, 't6', 1, False, 'high'), '手动三次', TARGET,
+                    attempts=1, finished_at=time.time(), winner=TARGET, used=3, confidence=.99)
+        w.auto_probe.history.append(row)
+        w.show_model_watch(probe=True)
+        panel = w._watch_dialog
+        panel.inputs[0].setPlainText('17 8 33')
+        panel.bank_inputs[0].setPlainText('42 31 98')
+        w.show_quota_guard()
+        guard = w.guard_dialog
+        QTest.mouseClick(guard.buttons[300, 'hello'], Qt.LeftButton)
+        w.show_display_options()
+        w.show_settings()
+        settings = w.settings_dialog
+        settings.language_box.setFocus()
+        QTest.keyClick(settings.language_box, Qt.Key_End)
+        self.app.processEvents()
+        self.assertEqual(w.language, 'en')
+        self.assertEqual(settings.refresh.text(), 'Check for updates')
+        self.assertEqual(guard.save_button.text(), 'Save')
+        self.assertTrue(guard.buttons[300, 'hello'].isChecked())
+        self.assertEqual(w.display_dialog.fields['normal'].text(), '正常用额度')
+        self.assertEqual(w.display_dialog.fields['surplus'].text(), 'Plenty')
+        self.assertEqual(panel.config_tab.text(), 'Probe settings')
+        self.assertEqual(panel.probe_records.headerItem().text(2), 'Trigger')
+        self.assertEqual(panel.probe_records.topLevelItem(0).text(1), '额度守护')
+        self.assertEqual(panel.probe_records.topLevelItem(0).text(2), 'Manual')
+        self.assertEqual(w.hud_snapshot()['quotas'][0]['pace_label'], '正常用额度')
+        self.assertEqual(w.hud_snapshot()['header']['status_label'], 'Final')
+        self.assertIn('Probe 3', panel.run_btn.text())
+        self.assertEqual(read_preferences(w.preferences_path)['language'], 'en')
+        write_preferences(w.preferences_path, 'forest', False, False)
+        restored = QtHUDWindow(home=w.meter.home, data=w.meter.data, start_services=False)
+        try:
+            self.assertEqual(restored.language, 'en')
+            self.assertEqual(restored.ui('设置'), 'Settings')
+        finally:
+            restored.close()
+            restored.meter.db.close()
+            restored.deleteLater()
+        seen = []
+        def select_chinese():
+            menu = QApplication.activePopupWidget()
+            seen.extend(a.text() for a in menu.actions())
+            for action in menu.actions():
+                if action.text() == 'Language / 语言':
+                    action.menu().actions()[1].trigger()
+                    break
+            menu.close()
+        QTimer.singleShot(0, select_chinese)
+        w._show_context_menu(w.geometry().center())
+        self.assertIn('Panel settings', seen)
+        self.assertEqual(w.language, 'zh')
+        self.assertEqual(settings.language_box.currentData(), 'zh')
+        self.assertEqual(panel.config_tab.text(), '指纹配置')
+        self.assertEqual(panel.inputs[0].toPlainText(), '17 8 33')
+        self.assertEqual(panel.bank_inputs[0].toPlainText(), '42 31 98')
+        self.assertEqual(guard.save_button.text(), '保存设置')
+        self.assertEqual(row.reason, '手动三次')
+        self.assertIsNone(panel.task)
+        self.assertIsNone(w.auto_probe.task)
+        self.assertFalse(w.auto_probe.guard.enabled)
+        w.set_language('system')
+        self.assertNotIn('language', read_preferences(w.preferences_path))
+
+    def test_language_system_defaults_and_english_costs_preserve_user_text(self):
+        from ui_language import Language
+        from round_history import round_layout, RoundBrowser
+        from PySide6.QtCore import QLocale
+        for name, english in [('zh_CN',False), ('zh_TW',False), ('en_US',True), ('de_DE',True)]:
+            with patch('ui_language.QLocale.system', return_value=QLocale(name)):
+                self.assertEqual(Language('system').en, english)
+        ui = Language('en')
+        browser = RoundBrowser()
+        browser.opened = True
+        rows = [dict(id='t', number=1, amount='$0.30', question='打开额度守护', efforts=['high'], speeds=[])]
+        cells, _ = round_layout(rows, 1, browser, 280, lambda text, width: 16, ui=ui)
+        self.assertIn('打开额度守护', [cell.text for cell in cells])
+        self.assertIn('Turn 1', [cell.text for cell in cells])
+        self.assertEqual(ui('5 小时额度'), '5h limit')
+        self.assertEqual(ui('1天5小时后重置'), '1d 5h left')
+        self.assertIn('No model calls', ui('检测页加载超时，已重试一次，未请求模型。'))
+
     def test_gear_and_right_click_share_picker_lock_and_update_actions(self):
         w = self.w
         menus = []

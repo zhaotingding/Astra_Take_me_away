@@ -132,7 +132,7 @@ def main():
     def shutdown():
         if busy(hud):
             hud.show_settings()
-            hud.settings_dialog.status.setText('抽测或计分中，暂时无法退出。请稍后重试。')
+            hud.ui.set(hud.settings_dialog.status, '抽测或计分中，暂时无法退出。请稍后重试。')
             return
         QTimer.singleShot(0, hud, hud.close)
 

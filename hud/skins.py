@@ -220,6 +220,8 @@ def read_preferences(path):
         value = json.loads(Path(path).read_text(encoding='utf-8'))
         if not isinstance(value, dict):
             return result
+        if value.get('language') in ('en', 'zh'):
+            result['language'] = value['language']
         if isinstance(value.get('display'), dict):
             result['display'] = display_options(value['display'])
         if value.get('skin') in SKINS:
@@ -251,7 +253,7 @@ def read_preferences(path):
     return result
 
 
-def write_preferences(path, skin, minimal, compact, pin=False, position=None, scale=1.0, view_mode=None, position_size=None, hover_opens_panel=False, panel_open=False, display=None):
+def write_preferences(path, skin, minimal, compact, pin=False, position=None, scale=1.0, view_mode=None, position_size=None, hover_opens_panel=False, panel_open=False, display=None, language=None):
     if skin not in SKINS:
         raise ValueError('Unknown skin')
     if view_mode not in VIEW_MODE_KEYS:
@@ -273,8 +275,14 @@ def write_preferences(path, skin, minimal, compact, pin=False, position=None, sc
         payload['panel_open'] = bool(panel_open)
     if position is not None and position_size:
         payload['position_size'] = list(position_size)
-    if display is None and path.exists():
-        display = read_preferences(path).get('display')
+    if (display is None or language is None) and path.exists():
+        previous = read_preferences(path)
+        if display is None:
+            display = previous.get('display')
+        if language is None:
+            language = previous.get('language')
+    if language in ('zh', 'en'):
+        payload['language'] = language
     if display is not None:
         payload['display'] = display_options(display)
     write_json_atomic(path, payload)

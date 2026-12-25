@@ -45,6 +45,7 @@ from skins import SKINS, hud_theme
 from transparent import DEFAULT_BG, background_color, mix, palette, sample_points
 from runtime import RuntimeEngine
 from qt_dialogs import DialogActions, _TooltipBubble
+from ui_language import Language
 from qt_painters import HUDPainting, WRAPPED_TEXT
 
 WM_MOUSEACTIVATE = 0x0021
@@ -227,6 +228,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
     def __init__(self, thread=None, home=None, data=None, start_services=True, demo=False):
         QWidget.__init__(self)
         self._init_runtime_state(thread=thread, home=home, data=data)
+        self.ui = Language(self.language)
         self.ui_backend = 'qt'
         self._demo_mode = bool(demo)
         self._demo_state = 'calibrated'
@@ -236,7 +238,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setMouseTracking(True)
-        self.setWindowTitle('Codex 用量浮窗' + (' · 体验预览' if demo else (' · ' + thread[:8] if thread else '')))
+        self._ui_set_title('Codex 用量浮窗' + (' · 体验预览' if demo else (' · ' + thread[:8] if thread else '')))
 
         self._menu_open = False
         self._press_pos = None
@@ -369,7 +371,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
 
     # --- RuntimeEngine UI hooks ---
     def _ui_set_title(self, title):
-        self.setWindowTitle(title)
+        self._source_title = title
+        self.setWindowTitle(self.ui(title))
 
     def _ui_show(self):
         self.show_overlay()
@@ -501,7 +504,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._show_toast(message, seconds=3)
 
     def _show_toast(self, text, seconds=1.6):
-        self._toast_text = text
+        self._toast_text = self.ui(text)
         self._toast_until = time.monotonic() + seconds
         if self.composer_strip and self._display_state == 'pill':
             return
@@ -547,6 +550,26 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             fallback = (round(pw*scale), round(ph*scale))
         return self.placement.anchored_position(frame, width, height, fallback)
 
+    def hud_snapshot(self):
+        snap = super().hud_snapshot()
+        if not self.ui.en:
+            return snap
+        for data, fields in ((snap, ['quota_caption', 'quota_empty_text']),
+                             (snap['header'], ['status_label']), (snap['cost'], ['note']),
+                             (snap['feedback'], ['action_label', 'message']),
+                             (snap['pill_secondary'], ['text'])):
+            for field in fields:
+                if data.get(field):
+                    data[field] = self.ui(data[field])
+        for row in snap['quotas']:
+            for field in ('label', 'remaining_text', 'reset_text'):
+                row[field] = self.ui(row[field])
+            if row['alert_level'] not in self.display_options['phrases']:
+                row['pace_label'] = self.ui(row['pace_label'])
+        speed, _, waiting = snap['composer']
+        snap['composer'] = self.ui(speed), (snap['lowest_quota'] or {}).get('pace_label', ''), waiting
+        return snap
+
     def _compute_logical_size(self, state, snap):
         if state == 'expanded':
             return DETAIL_WIDTH, self._expanded_parts(snap)[0].height
@@ -579,7 +602,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             anywhere = metrics.boundingRect(box, WRAPPED_TEXT, text)
             words = metrics.boundingRect(box, Qt.TextWordWrap, text)
             return math.ceil(max(anywhere.height(), words.height() if words.width() <= space else 0))
-        return cost_detail_layout(cost, self.cost_scope, width-32, measure, self.round_browser)
+        return cost_detail_layout(cost, self.cost_scope, width-32, measure, self.round_browser, ui=self.ui)
 
     def _detail_layout(self, snap, width, breakdown=None, *, limit=None):
         def text_height(font, text, space, minimum):
@@ -603,7 +626,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._ready_sections = timing, trend, context, note_height
         return detail_layout(
             len(snap['quotas']), snap['feedback']['visible'], trend,
-            amount_height=max(text_height(self._font(11, medium=True), value, col_width-8, 22) for _, value in amounts),
+            amount_height=max(text_height(self._font(11, medium=True), self.ui(value), col_width-8, 22) for _, value in amounts),
             note_height=note_height,
             breakdown_height=breakdown.height,
             context_open=self.context_open and bool(snap.get('context_window')),
@@ -1038,7 +1061,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 ox, oy = OverlayPlacement().move(self.host, ox, oy, nw, nh)
             self.setGeometry(ox, oy, nw, nh)
             state['position'] = (ox, oy)
-            self._toast_text = f'缩放 {self.scale:.0%}'
+            self._toast_text = self.ui(f'缩放 {self.scale:.0%}')
             self._toast_until = time.monotonic() + 1.0
             self.update()
             return
@@ -1083,7 +1106,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 if action.startswith('context-bar-'):
                     # 各段复用卡片上方的固定位置，不遮住色条和窗口总量。
                     center = QPoint(self.geometry().width()//2, round((rect.top()-23)*self.render_scale))
-                self._tooltip.show_tip(tip, self.mapToGlobal(center), self._active_theme())
+                self._tooltip.show_tip(self.ui(tip), self.mapToGlobal(center), self._active_theme())
             else:
                 self._tooltip.hide()
             self.update()
@@ -1202,6 +1225,29 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if self._morph_anim.state() == QVariantAnimation.Paused:
             self._morph_anim.resume()
         self.setCursor(Qt.ArrowCursor)
+
+    def set_language(self, choice):
+        self.ui.choose(choice)
+        self.language = self.ui.preference
+        self.save_preferences()
+        self.setWindowTitle(self.ui(self._source_title))
+        self._tooltip.hide()
+        self._hover_target = self._idle_frame = self._expanded_cache = self._strip_paint_key = None
+        self._toast_text = ''
+        for dialog in (self.settings_dialog, self.guard_dialog, self.display_dialog, self._watch_dialog, self.selector):
+            if dialog is not None:
+                self.ui.apply(dialog)
+        if self.settings_dialog:
+            self.settings_dialog.sync_language()
+        if self.display_dialog:
+            self.display_dialog.sync()
+        if self.guard_dialog:
+            self.guard_dialog.refresh()
+        if self._watch_dialog:
+            self._watch_dialog.refresh_language()
+        if self.selector:
+            self.selector._populate(self.selector._search.text())
+        self.draw()
 
     def show_settings(self):
         if self.settings_dialog is None:

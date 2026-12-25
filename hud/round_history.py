@@ -133,13 +133,16 @@ class RoundCell:
 
 
 class _Lines:
-    def __init__(self, width, measure, top=0):
+    def __init__(self, width, measure, top=0, ui=str):
+        self.ui = ui
         self.width = width
         self.measure = measure
         self.cells = []
         self.y = top
 
-    def columns(self, parts):
+    def columns(self, parts, *, literal=False):
+        if not literal:
+            parts = [(w, self.ui(text), ink, key, aligned) for w, text, ink, key, aligned in parts]
         height = max(18, *(self.measure(text, w-8)+5 for w, text, _, _, _ in parts))
         x = 0
         for w, text, ink, key, aligned in parts:
@@ -147,19 +150,19 @@ class _Lines:
             x += w
         self.y += height
 
-    def line(self, left, right=None, *, action='', other='', tone='fg', right_tone='muted'):
+    def line(self, left, right=None, *, action='', other='', tone='fg', right_tone='muted', literal=False):
         split = self.width * 55 // 100 if right is not None else self.width
         parts = [(split, left, tone, action, False)]
         if right is not None:
             parts.append((self.width-split, right, right_tone, other, True))
-        self.columns(parts)
+        self.columns(parts, literal=literal)
 
     def finish(self):
         return tuple(self.cells), self.y + 4
 
 
-def round_layout(entries, count, browser, width, measure):
-    rows = _Lines(width, measure)
+def round_layout(entries, count, browser, width, measure, *, ui=str):
+    rows = _Lines(width, measure, ui=ui)
     line = rows.line
 
     count_text = f'共 {count} 轮' + (' · 含未归属用量' if count < len(entries) else '')
@@ -173,7 +176,7 @@ def round_layout(entries, count, browser, width, measure):
         question = selected['question'] or '未记录用户问题'
         last = (len(question)-1) // QUESTION_PAGE
         page = min(browser.question_page, last)
-        line(question[page*QUESTION_PAGE:(page+1)*QUESTION_PAGE])
+        line(question[page*QUESTION_PAGE:(page+1)*QUESTION_PAGE], literal=bool(selected['question']))
         if last:
             line(f'‹ 上一段  {page+1}/{last+1}' if page else f'问题  1/{last+1}',
                  '下一段 ›' if page < last else '', action='text-prev' if page else '',
@@ -190,7 +193,7 @@ def round_layout(entries, count, browser, width, measure):
             action = 'pick-' + row['id']
             question = row['question'] or '未记录用户问题'
             line(_round_label(row), row['amount']+'  ›', action=action, other=action, tone='muted', right_tone='accent')
-            line(question[:47]+'…' if len(question)>48 else question, action=action)
+            line(question[:47]+'…' if len(question)>48 else question, action=action, literal=bool(row['question']))
             line(_settings(row), action=action, tone='muted')
         if start or end < len(entries):
             line('‹ 较新轮次' if end < len(entries) else '', '较早轮次 ›' if start else '',
@@ -198,8 +201,8 @@ def round_layout(entries, count, browser, width, measure):
     return rows.finish()
 
 
-def request_layout(entry, browser, width, measure, top=0):
-    rows = _Lines(width, measure, top)
+def request_layout(entry, browser, width, measure, top=0, *, ui=str):
+    rows = _Lines(width, measure, top, ui)
     coverage = entry['request_coverage']
     count = entry['request_count']
     caption = f'已记录 {count} 次' if count else ('次数未知' if coverage == 'aggregate' else '等待记录')

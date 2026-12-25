@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QL
 import release
 from runtime import CAPTURE_FAILURES
 from skins import SKINS
+from ui_language import LANGUAGES
 import updates
 
 
@@ -30,6 +31,7 @@ class Settings(QDialog):
     def __init__(self, hud):
         super().__init__(hud, Qt.Dialog | Qt.WindowStaysOnTopHint)
         self.hud = hud
+        self.ui = hud.ui
         self.working = False
         self.checking = False
         self.next_check = 0
@@ -45,11 +47,23 @@ class Settings(QDialog):
         row.addWidget(QLabel('浮窗主题'))
         row.addStretch()
         self.theme = QComboBox()
+        self.theme.setMinimumWidth(156)
         for key, label in SKINS.items():
             self.theme.addItem(label, key)
         self.theme.activated.connect(lambda index: hud.set_skin(self.theme.itemData(index)))
         row.addWidget(self.theme)
         body.addLayout(row)
+        language_row = QHBoxLayout()
+        language_row.addWidget(QLabel('Language / 语言'))
+        language_row.addStretch()
+        self.language_box = QComboBox()
+        self.language_box.setMinimumWidth(156)
+        self.language_box.setAccessibleName('Language / 语言')
+        for code, name in LANGUAGES.items():
+            self.language_box.addItem(name, code)
+        self.language_box.activated.connect(lambda index: hud.set_language(self.language_box.itemData(index)))
+        language_row.addWidget(self.language_box)
+        body.addLayout(language_row)
         capture_row = QHBoxLayout()
         self.capture_title = QLabel()
         self.capture_title.setObjectName('capture')
@@ -90,6 +104,8 @@ class Settings(QDialog):
         actions.addWidget(self.install)
         body.addLayout(actions)
         self.apply_theme()
+        self.ui.apply(self)
+        self.sync_language()
         self.refresh_capture()
         self.result.connect(self.finish)
         self.timer = QTimer(self)
@@ -98,6 +114,12 @@ class Settings(QDialog):
             # 墙钟时间包含系统休眠，唤醒后无需再等一个完整检查周期。
             self.timer.start(30_000)
             QTimer.singleShot(1800, self, self.check_if_due)
+
+    def sync_language(self):
+        self.language_box.setCurrentIndex(self.language_box.findData(self.hud.language))
+        for i, title in enumerate(SKINS.values()):
+            self.theme.setItemText(i, self.ui(title))
+        self.adjustSize()
 
     def apply_theme(self):
         self.theme.setCurrentIndex(self.theme.findData(self.hud.skin))
@@ -138,11 +160,11 @@ class Settings(QDialog):
             title, detail = '已连接 Codex', '切回 Codex 对话即可查看浮窗。点击输入栏的速率条可展开面板。'
         else:
             title, detail = '正在检测 Codex 窗口…', '检测完成后将自动连接。'
-        if (title, detail) == (self.capture_title.text(), self.capture_help.text()):
+        if (self.ui(title), self.ui(detail)) == (self.capture_title.text(), self.capture_help.text()):
             return
-        self.capture_title.setText(title)
+        self.ui.set(self.capture_title, title)
         self.capture_title.setStyleSheet("color:" + self.hud._active_theme()['warn'] if failed else '')
-        self.capture_help.setText(detail)
+        self.ui.set(self.capture_help, detail)
         self.retry.setVisible(failed)
         if self.isVisible():
             self.adjustSize()
@@ -150,11 +172,11 @@ class Settings(QDialog):
     def retry_capture(self):
         self.hud.retry_capture()
         self.retry.setEnabled(False)
-        self.retry.setText('重试中…')
+        self.ui.set(self.retry, '重试中…')
         QTimer.singleShot(1200, self, self.retry_ready)
 
     def retry_ready(self):
-        self.retry.setText('重试采集')
+        self.ui.set(self.retry, '重试采集')
         self.retry.setEnabled(True)
         self.refresh_capture()
 
@@ -183,7 +205,7 @@ class Settings(QDialog):
 
     def upgrade(self):
         if busy(self.hud):
-            self.status.setText('正在抽测或计分，请完成后再更新。')
+            self.ui.set(self.status, '正在抽测或计分，请完成后再更新。')
         elif self.hud.update_available and getattr(self.hud, 'resident', False):
             self.run(self.hud.update_available)
 
@@ -196,7 +218,7 @@ class Settings(QDialog):
         self.install.hide()
         self.bar.setValue(0)
         self.bar.setVisible(bool(item))
-        self.status.setText(f"正在下载 v{item['version']}…" if item else '正在检查稳定版…')
+        self.ui.set(self.status, f"正在下载 v{item['version']}…" if item else '正在检查稳定版…')
 
         def progress(percent):
             if not self.hud.closed:
@@ -223,24 +245,24 @@ class Settings(QDialog):
             self.next_check = time.time() + (RETRY_SECONDS if error else CHECK_SECONDS)
             self.checking = False
         if error:
-            self.status.setText(error)
+            self.ui.set(self.status, error)
         elif isinstance(value, dict) or value is None:
             # 通知独立于用量快照。隐藏时只记状态，恢复显示由 show_overlay 统一绘制。
             if self.hud.update_available != value:
                 self.hud.update_available = value
                 if self.hud.visible:
                     self.hud.draw()
-            self.status.setText(f"发现新版 v{value['version']} · 签名已验证" if value else '已是最新稳定版')
+            self.ui.set(self.status, f"发现新版 v{value['version']} · 签名已验证" if value else '已是最新稳定版')
         elif busy(self.hud):
-            self.status.setText('抽测尚未结束，已暂停更新。完成后请重试。')
+            self.ui.set(self.status, '抽测尚未结束，已暂停更新。完成后请重试。')
         else:
             try:
                 self.installer = subprocess.Popen([str(value), '/S', '/UPDATE'])
-                self.status.setText('校验通过，正在安装并重启…')
+                self.ui.set(self.status, '校验通过，正在安装并重启…')
                 self.monitor_install()
                 return
             except OSError:
-                self.status.setText('无法启动安装包，请检查 Windows 权限后重试。')
+                self.ui.set(self.status, '无法启动安装包，请检查 Windows 权限后重试。')
         self.working = False
         self.refresh.setEnabled(True)
         self.install.setVisible(bool(self.hud.update_available and getattr(self.hud, 'resident', False)))

@@ -31,13 +31,29 @@ Var Replacing
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE Validate
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_TEXT "安装完成。自动抽检开启时，每次安装或更新后，读到对话档位即抽检一批。默认抽检每日首轮（含续聊）和新对话首轮，其余轮次概率 20%。同轮只抽一批。每批并发请求 3 次，被拒的组换语言补测一次，最多 6 次，消耗额度或自定义线路 API 费用。可在「模型指纹 → 指纹配置」中关闭。已有设置会保留。"
+!define MUI_FINISHPAGE_TEXT "$(FinishText)"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\app\AstraHUD.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "打开应用并进行基础设置"
+!define MUI_FINISHPAGE_RUN_TEXT "$(LaunchText)"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
+
+LangString FinishText ${LANG_ENGLISH} "Setup is complete. If automatic probes are enabled, one batch runs when the effort level is known after installation or update. A new installation checks the first turn of each day and chat, then 20% of other turns. Each batch uses quota or API credits for 3 to 6 requests. Disable in Fingerprints > Probe settings. Saved preferences are kept."
+LangString FinishText ${LANG_SIMPCHINESE} "安装完成。自动抽检开启时，每次安装或更新后，读到对话档位即抽检一批。默认抽检每日首轮（含续聊）和新对话首轮，其余轮次概率 20%。同轮只抽一批。每批并发请求 3 次，被拒的组换语言补测一次，最多 6 次，消耗额度或自定义线路 API 费用。可在「模型指纹 → 指纹配置」中关闭。已有设置会保留。"
+LangString LaunchText ${LANG_ENGLISH} "Open Astra and configure settings"
+LangString LaunchText ${LANG_SIMPCHINESE} "打开应用并进行基础设置"
+LangString InvalidRecord ${LANG_ENGLISH} "The previous installation does not match its records. Check the install folder."
+LangString InvalidRecord ${LANG_SIMPCHINESE} "旧安装记录与程序不符，请先检查安装目录。"
+LangString EmptyFolder ${LANG_ENGLISH} "Select an empty folder separate from your personal data."
+LangString EmptyFolder ${LANG_SIMPCHINESE} "请选择空的程序目录，避免与个人资料混用。"
+LangString Migrate ${LANG_ENGLISH} "Move to $INSTDIR and remove the old program from $Old? Your data will be kept."
+LangString Migrate ${LANG_SIMPCHINESE} "迁移至 $INSTDIR 并移除 $Old 中的旧程序？个人资料将保留。"
+LangString InstallFail ${LANG_ENGLISH} "Setup could not finish. Check for active probes, free disk space and folder access, then try again."
+LangString InstallFail ${LANG_SIMPCHINESE} "安装未完成。请检查抽测状态、目录和磁盘空间，再运行安装包。"
+LangString RemoveFail ${LANG_ENGLISH} "Could not remove Astra safely. Finish any probes and close apps using its files, then retry."
+LangString RemoveFail ${LANG_SIMPCHINESE} "无法安全移除程序。请先结束抽测并关闭占用文件的程序，再重试。"
 
 Function .onInit
   System::Call 'kernel32::CreateMutexW(p 0,i 0,w "Local\${ID}-Setup") p.r0 ?e'
@@ -73,7 +89,7 @@ Function Validate
     ${If} $1 != "${ID}"
     ${OrIfNot} ${FileExists} "$Old\Uninstall.exe"
     ${OrIfNot} ${FileExists} "$Old\app\AstraHUD.exe"
-      MessageBox MB_ICONSTOP "旧安装记录与程序不符，请先检查安装目录。" /SD IDOK
+      MessageBox MB_ICONSTOP "$(InvalidRecord)" /SD IDOK
       SetErrorLevel 4
       Abort
     ${EndIf}
@@ -86,7 +102,7 @@ Function Validate
     ${OrIf} $2 == 0
     ${OrIf} $3 == 0
     ${OrIf} ${FileExists} "$INSTDIR\*.*"
-      MessageBox MB_ICONSTOP "请选择空的程序目录，避免与个人资料混用。" /SD IDOK
+      MessageBox MB_ICONSTOP "$(EmptyFolder)" /SD IDOK
       SetErrorLevel 5
       Abort
     ${EndIf}
@@ -96,7 +112,7 @@ Function Validate
         SetErrorLevel 6
         Abort
       ${EndIf}
-      MessageBox MB_YESNO|MB_ICONQUESTION "迁移至 $INSTDIR 并移除 $Old 中的旧程序？个人资料将保留。" /SD IDNO IDYES +3
+      MessageBox MB_YESNO|MB_ICONQUESTION "$(Migrate)" /SD IDNO IDYES +3
       SetErrorLevel 7
       Abort
     ${EndIf}
@@ -171,7 +187,7 @@ Section
     !include "${WORK}\files.nsh"
     RMDir "$0"
   failed:
-    MessageBox MB_ICONSTOP "安装未完成。请检查抽测状态、目录和磁盘空间，再运行安装包。" /SD IDOK
+    MessageBox MB_ICONSTOP "$(InstallFail)" /SD IDOK
     SetErrorLevel 8
     Abort
   done:
@@ -224,7 +240,7 @@ Section "Uninstall"
   SetErrorLevel 0
   Goto done
   blocked:
-    MessageBox MB_ICONSTOP "无法安全移除程序。请先结束抽测并关闭占用文件的程序，再重试。" /SD IDOK
+    MessageBox MB_ICONSTOP "$(RemoveFail)" /SD IDOK
     SetErrorLevel 9
     Abort
   done:

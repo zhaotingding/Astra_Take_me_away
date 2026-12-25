@@ -41,6 +41,7 @@ from hud_model import (DISPLAY_GROUPS, GREEN, PACE_LABELS, PHRASE_LIMIT, VIEW_MO
                        display_options, quota_color, trend_color)
 from native_window import configure_hwnd
 from skins import SKINS
+from ui_language import LANGUAGES
 import release
 
 from qt_painters import _qcolor
@@ -138,6 +139,7 @@ class _ChatPickerDialog(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_DeleteOnClose, True)
         self._theme = theme
+        self.ui = parent.ui
         self._sessions = list(sessions)
         self._current = current_thread
         self._follow = follow
@@ -207,6 +209,7 @@ class _ChatPickerDialog(QWidget):
         hint = QLabel('单击任意对话即固定；按 Esc 关闭')
         hint.setStyleSheet(f"color:{muted}; font-family:'Microsoft YaHei UI'; font-size:10.5px; background:transparent;")
         root.addWidget(hint)
+        self.ui.apply(self)
         self._populate('')
 
     def _populate(self, query):
@@ -217,12 +220,12 @@ class _ChatPickerDialog(QWidget):
             name = str(row.get('name') or ident[:18])
             if q and q not in name.casefold() and q not in ident.casefold():
                 continue
-            badge = '  · 当前' if ident == self._current else ''
+            badge = self.ui('  · 当前') if ident == self._current else ''
             item = QListWidgetItem(f'{name}   [{ident[:8]}]{badge}')
             item.setData(Qt.UserRole, ident)
             self._list.addItem(item)
         if self._list.count() == 0:
-            empty = QListWidgetItem('暂无匹配的本地对话记录')
+            empty = QListWidgetItem(self.ui('暂无匹配的本地对话记录'))
             empty.setFlags(Qt.NoItemFlags)
             self._list.addItem(empty)
 
@@ -284,6 +287,7 @@ class _ScrollableSettings(QDialog):
     def __init__(self, hud, width, margin, spacing):
         super().__init__(hud, Qt.Tool | Qt.WindowStaysOnTopHint)
         self.hud = hud
+        self.ui = hud.ui
         self.preferred_width = width
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -337,6 +341,7 @@ class _ScrollableSettings(QDialog):
                   max(area.top(), min(y, area.bottom()-frame.height()+1)))
 
     def show_beside_hud(self, *, bottom):
+        self.ui.apply(self)
         self.ensurePolished()
         width = self.preferred_width
         content_h = self.body.heightForWidth(width)
@@ -438,7 +443,7 @@ class QuotaGuardDialog(_ScrollableSettings):
                 text = time.strftime('%m/%d %H:%M:%S 重置', time.localtime(at))
             else:
                 text = '等待该周期的额度快照'
-            label.setText(text)
+            self.ui.set(label, text)
         poller = self.hud.guard_poller
         hint = '轮询未开启'
         if guard.enabled and not auto.demo:
@@ -448,11 +453,11 @@ class QuotaGuardDialog(_ScrollableSettings):
                 hint = time.strftime('最近查询 %H:%M:%S', time.localtime(poller.last_read))
             else:
                 hint = '正在查询订阅额度…'
-        self.poll_status.setText(hint)
+        self.ui.set(self.poll_status, hint)
         note = guard.error or poller.error or guard.message or '首次读数只作对照。更换账号后自动关闭。'
         if auto.guard_batch:
             note = auto.guard_batch[2] + ' · ' + ('正在发送 HELLO' if auto.sending_hello else '正在独立抽检')
-        self.status.setText('预览模式 · 不发送请求' if auto.demo else note)
+        self.ui.set(self.status, '预览模式 · 不发送请求' if auto.demo else note)
 
     def apply_theme(self):
         t = self.hud._active_theme()
@@ -624,7 +629,7 @@ class DisplayDialog(_ScrollableSettings):
 
     def pick_trend(self):
         start = trend_color(self.hud.display_options, self.hud._active_theme())
-        color = QColorDialog.getColor(QColor(start), self, '速率曲线颜色')
+        color = QColorDialog.getColor(QColor(start), self, self.ui('速率曲线颜色'))
         if color.isValid():
             self.choose_trend(color.name())
 
@@ -638,24 +643,24 @@ class DisplayDialog(_ScrollableSettings):
             if color:
                 chip.setStyleSheet(f'QPushButton {{background:{color};padding:0;min-height:0;'
                                    'border:none;border-radius:12px;color:#101724;font-weight:bold;}')
-                chip.setText('✓' if current == color else '')
+                self.ui.set(chip, '✓' if current == color else '')
             else:
-                chip.setText('跟随主题')
+                self.ui.set(chip, '跟随主题')
                 chip.setStyleSheet('QPushButton {min-height:0;padding:1px;}')
-        self.custom_color.setText(current.upper() if current not in self.swatches else '自选…')
+        self.ui.set(self.custom_color, current.upper() if current not in self.swatches else '自选…')
         for (group, key), button in self.buttons.items():
             visible = key not in options[group]
             last = visible and len(options[group]) == len(DISPLAY_GROUPS[group])-1
             button.setEnabled(not last)
-            button.setToolTip('每种视图至少保留一项' if last else '')
+            button.setToolTip(self.ui('每种视图至少保留一项') if last else '')
             button.setChecked(visible)
-            button.setText(('✓  ' if visible else '') + DISPLAY_GROUPS[group][key])
+            self.ui.set(button, ('✓  ' if visible else '') + DISPLAY_GROUPS[group][key])
         limit = options['limit']
-        self.limit.setText(f'最多 {limit} 项 · 取消限制' if limit else '显示全部已选项')
+        self.ui.set(self.limit, f'最多 {limit} 项 · 取消限制' if limit else '显示全部已选项')
         self.limit.setEnabled(bool(limit))
         for key, field in self.fields.items():
             if not field.hasFocus():
-                field.setText(options['phrases'].get(key, PACE_LABELS[key]))
+                field.setText(options['phrases'].get(key, self.ui(PACE_LABELS[key])))
 
     def toggle(self, group, key, checked):
         hidden = self.hud.display_options[group]
@@ -667,7 +672,7 @@ class DisplayDialog(_ScrollableSettings):
 
     def edit_phrase(self, key, text):
         phrases = self.hud.display_options['phrases']
-        if text.strip() and text.strip() != PACE_LABELS[key]:
+        if text.strip() and text.strip() != self.ui(PACE_LABELS[key]):
             phrases[key] = text.strip()
         else:
             phrases.pop(key, None)
@@ -755,6 +760,7 @@ class DialogActions:
             "换个对话或客户端，再说一句「跑测试」，<br>"
             "下一位 Agent 就能按需自动加载这份经验。</p>"
             f"<span style='color:{theme['muted']}'>点开引用可查看原文，流程变了就更新原 Skill。</span>")
+        intro.setText(self.ui(intro.text()))
         intro.setFixedWidth(300)
         intro.setWordWrap(True)
         intro.setStyleSheet(f"color:{theme['fg']};font:12px 'Microsoft YaHei UI';padding:8px 10px;")
@@ -857,6 +863,13 @@ class DialogActions:
 
         menu.addAction(f'检查更新 · v{release.VERSION}').triggered.connect(self.show_updates)
         menu.addAction('关于本插件').triggered.connect(self._open_homepage)
+        language = menu.addMenu('Language / 语言')
+        choices = QActionGroup(language)
+        for code, name in LANGUAGES.items():
+            action = QAction(name, language, checkable=True, checked=self.language == code)
+            action.triggered.connect(lambda checked=False, choice=code: self.set_language(choice))
+            choices.addAction(action)
+            language.addAction(action)
         skin_sub = menu.addMenu('外观主题')
         sg = QActionGroup(skin_sub)
         for ident, label in SKINS.items():
@@ -887,6 +900,10 @@ class DialogActions:
 
         menu.addSeparator()
         menu.addAction('彻底退出插件').triggered.connect(lambda: self.close(manual=True))
+        for group in (menu, *menu.findChildren(QMenu)):
+            if group is not language and self.ui.en:
+                for action in group.actions():
+                    action.setText(self.ui(action.text()))
         try:
             menu.exec(global_pos)
         finally:

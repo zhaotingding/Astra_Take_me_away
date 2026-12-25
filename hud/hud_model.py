@@ -702,7 +702,7 @@ def cost_buttons(cost, scope):
             for key, name in (('turn', '本轮'), ('session', '本对话'))]
 
 
-def cost_detail_layout(cost, scope, width, measure, browser=None):
+def cost_detail_layout(cost, scope, width, measure, browser=None, *, ui=str):
     """Both HUDs measure and paint these same rows using their own native fonts."""
     widths = (width // 4, width * 3 // 8, width - width // 4 - width * 3 // 8)
     if not scope:
@@ -718,21 +718,22 @@ def cost_detail_layout(cost, scope, width, measure, browser=None):
         else:
             selected = browser.selection(rounds) if browser.opened else None
         if selected and browser.request_turn == selected['id']:
-            round_cells, round_height = request_layout(selected, browser, width, measure)
+            round_cells, round_height = request_layout(selected, browser, width, measure, ui=ui)
             return CostDetail(widths, (), (), round_height+6, round_cells, round_height)
         if scope == 'session':
-            round_cells, round_height = round_layout(rounds, cost.get('round_count', len(rounds)), browser, width, measure)
+            round_cells, round_height = round_layout(rounds, cost.get('round_count', len(rounds)), browser, width, measure, ui=ui)
             if browser.opened:
                 if not selected:
                     return CostDetail(widths, (), (), round_height+6, round_cells, round_height)
                 entries = selected['categories']
                 detail = dict(speeds=selected.get('premiums', ()), efforts=[])
         if selected and 'request_count' in selected:
-            link, round_height = request_layout(selected, browser, width, measure, top=round_height)
+            link, round_height = request_layout(selected, browser, width, measure, top=round_height, ui=ui)
             round_cells += link
     # 仅在两个费用汇总页展示对应的用量，避免把本轮用量混入历史明细。
     summary = cost.get('usage_summary', {}).get(scope)
     if summary and not (scope == 'session' and browser and browser.opened):
+        summary = ui(summary)
         height = max(20, measure(summary, width-8)+5)
         round_cells += (RoundCell(0, round_height, width, height, summary, 'fg', ''),)
         round_height += height + 2
@@ -765,6 +766,8 @@ def cost_detail_layout(cost, scope, width, measure, browser=None):
                              f" · {effort['tokens_per_second']:.1f} tok/s（含工具等待）")
         if any('$' in entry['amount'] for entry in entries):
             notes.append('分项四舍五入到美分，合计按原始精度计算。')
+    cells = [tuple(map(ui, row)) for row in cells]
+    notes = list(map(ui, notes))
     rows = tuple((row, max(16, *(measure(text, w-4) + 2 for text, w in zip(row, widths)))) for row in cells)
     measured = tuple((text, max(15, measure(text, width-4) + 3)) for text in notes)
     return CostDetail(widths, rows, measured, 8 + round_height + sum(h for _, h in rows) + sum(h for _, h in measured),
