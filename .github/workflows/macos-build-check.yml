@@ -38,17 +38,16 @@ jobs:
           sysctl -n machdep.cpu.brand_string
           sw_vers
 
-      - name: Install Python dependencies
+      - name: Install Python dependencies (matching environment.yml)
         run: |
           python -m pip install --upgrade pip
           python -m pip install \
-            "PySide6-Essentials>=6.7,<6.11" \
-            "shiboken6>=6.7,<6.11" \
-            "tiktoken==0.12.0" \
-            "cryptography>=44,<47" \
-            "packaging>=24" \
-            "pillow>=11" \
-            "pyinstaller>=6.11,<7" \
+            "PySide6-Essentials==6.12.1" \
+            "tiktoken==0.14.0" \
+            "cryptography==51.0.1" \
+            "packaging==26.3" \
+            "pyinstaller==6.22.3" \
+            "pillow>=12.3,<13" \
             "requests"
 
       - name: Prepare Dubias (with Codex patch) and o200k_base vocabulary
@@ -67,7 +66,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          python -m unittest discover -s hud/tests -v
+          perl -e 'alarm 120; exec @ARGV' python -m unittest discover -s hud/tests -v
 
       - name: Build two isolated macOS .app + .dmg versions (0.0.9 and 0.1.0)
         run: |
