@@ -1,6 +1,6 @@
 # Astra Take Me Away
 
-**Windows x64** · Codex Desktop · v1.2.4
+**Windows x64** · Codex Desktop · v1.2.5
 
 在 Codex 对话旁查看生成速度、上下文占用、剩余额度和模型指纹。
 
@@ -11,7 +11,7 @@
 > [!IMPORTANT]
 > **用梯子时，请开启 TUN 模式（虚拟网卡）。** 在代理软件里选好节点，打开 TUN 开关并保持连接。只开「系统代理」可能导致抽检超时。能直连可跳过。
 
-1. **[下载 Windows 安装包 · EXE](https://github.com/zhaotingding/Astra_Take_me_away/releases/download/v1.2.4/Astra_Take_me_away-1.2.4-windows-x64.exe)**（约 95 MB）
+1. **[下载 Windows 安装包 · EXE](https://github.com/zhaotingding/Astra_Take_me_away/releases/download/v1.2.5/Astra_Take_me_away-1.2.5-windows-x64.exe)**（约 95 MB）
 2. **安装**　在浏览器按 `Ctrl + J` 找到 `.exe`，双击运行，按默认选项点「安装」→「完成」。
 3. **看浮窗**　打开并登录 Codex 桌面版，进入对话。生成回复时就能看到速度和用量。
 
@@ -20,7 +20,7 @@
 <details>
 <summary>下载不了？看图找安装包</summary>
 
-打开 [最新发布页](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest)，往下找到 **Assets**，点小三角展开。只下载以 **`-windows-x64.exe`** 结尾的文件。无需注册 GitHub、下载源码或安装 Python。
+打开 [最新发布页](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest)，往下找到 **Assets**，点小三角展开。只下载以 **`-windows-x64.exe`** 结尾的文件。无需注册 GitHub、下载源码或安装 Python。下图以旧版为例。
 
 ![GitHub 附件列表，蓝框标出 Windows 安装包](docs/images/github-assets-v1.2.4.png)
 
@@ -31,7 +31,7 @@
 
 - **找 TUN**　到代理软件的首页或设置里找「TUN 模式」或「虚拟网卡」。[Clash Verge Rev 图解](https://www.clashverge.dev/guide/quickstart.html)
 - **检查连接**　先确认 Codex 桌面版能正常回复。若浏览器能上网但抽检超时，检查 TUN 是否已开启、节点是否可用。
-- **找浮窗**　切回 Codex，点击输入栏里的速率条展开。若程序已退出，从 Windows 开始菜单搜索 `Astra_Take_me_away` 重新启动。
+- **只看到设置窗口？**　升级至 v1.2.5 后无需修改 PowerShell 策略。双击桌面快捷方式，按「设置与更新」中的连接提示操作，遇到采集故障可点「重试采集」。已收起时点 Codex 输入栏的速率条展开。
 
 </details>
 
@@ -71,6 +71,8 @@ Monitor speed, context usage, quota and model fingerprints beside Codex Desktop 
 <summary>Quick start · Installation and proxy settings</summary>
 
 If you use a proxy, enable **TUN (virtual network adapter)** in your proxy app and leave it on. A system proxy alone may miss probe requests. Skip this if you have direct access.
+
+The v1.2.5 installer includes its own window collector. If only Settings opens, check the connection status there and select **重试采集** to retry after a failure.
 
 Use the [Windows EXE link in step 1](#快速开始), run the installer with the defaults, then sign in to Codex Desktop and open a chat. Automatic probes are on by default and may consume quota or incur API charges at first launch. To disable them, select **模型指纹 → 指纹配置 → 全部关闭**. Quota Guard is separate and off by default.
 
