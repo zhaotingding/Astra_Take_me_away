@@ -1,6 +1,6 @@
 # Astra Take Me Away
 
-**Windows x64** · Codex Desktop · v1.2.5
+**Windows x64** · Codex Desktop · v1.2.6
 
 ---
 
@@ -24,11 +24,13 @@
 > [!IMPORTANT]
 > **用梯子时，请开启 TUN 模式（虚拟网卡）。** 在代理软件里选好节点，打开 TUN 开关并保持连接。只开「系统代理」可能导致抽检超时。能直连可跳过。
 
-1. **[下载 Windows 安装包 · EXE](https://github.com/zhaotingding/Astra_Take_me_away/releases/download/v1.2.5/Astra_Take_me_away-1.2.5-windows-x64.exe)**（约 95 MB）
+1. **[下载 Windows 安装包 · EXE](https://github.com/zhaotingding/Astra_Take_me_away/releases/download/v1.2.6/Astra_Take_me_away-1.2.6-windows-x64.exe)**（约 95 MB）
 2. **安装**　在浏览器按 `Ctrl + J` 找到 `.exe`，双击运行，按默认选项点「安装」→「完成」。
 3. **看浮窗**　打开并登录 Codex 桌面版，进入对话。生成回复时就能看到速度和用量。
 
-**[自动抽检](使用说明.md#自动抽检)默认开启**，首次启动可能消耗额度或产生 API 费用。只看统计请点 **模型指纹 → 指纹配置 → 全部关闭**。
+切换界面语言请点齿轮 → **Language / 语言**，默认跟随 Windows。
+
+**[自动抽检](使用说明.md#自动抽检)默认开启**，每次触发消耗额度或产生 API 费用，含补测和复核最多 9 次请求。只看统计请点 **模型指纹 → 指纹配置 → 全部关闭**。
 
 <details>
 <summary>下载不了？看图找安装包</summary>
@@ -44,7 +46,7 @@
 
 - **找 TUN**　到代理软件的首页或设置里找「TUN 模式」或「虚拟网卡」。[Clash Verge Rev 图解](https://www.clashverge.dev/guide/quickstart.html)
 - **检查连接**　先确认 Codex 桌面版能正常回复。若浏览器能上网但抽检超时，检查 TUN 是否已开启、节点是否可用。
-- **只看到设置窗口？**　升级至 v1.2.5 后无需修改 PowerShell 策略。双击桌面快捷方式，按「设置与更新」中的连接提示操作，遇到采集故障可点「重试采集」。已收起时点 Codex 输入栏的速率条展开。
+- **只看到设置窗口？**　升级至 v1.2.6 后无需修改 PowerShell 策略。双击桌面快捷方式，按「设置与更新」中的连接提示操作，遇到采集故障可点「重试采集」。已收起时点 Codex 输入栏的速率条展开。
 
 </details>
 
@@ -70,7 +72,7 @@
 
 ### 模型指纹演示
 
-点 **数字指纹** 回看 Dubias 样本，或用 [ModelBank](使用说明.md#modelbank-交叉复测) 手动对照双库评分（需 Edge 或 Chrome）。开发版默认跟随对话模型，可在「指纹配置」固定型号。Dubias 存疑或不一致时默认用 ModelBank 原题额外请求 3 次，可关闭。指纹排名仅供参考，无法证明后台模型身份。
+点 **数字指纹** 回看 Dubias 样本，或用 [ModelBank](使用说明.md#modelbank-交叉复测) 手动对照双库评分（需 Edge 或 Chrome）。默认跟随对话模型，可在「指纹配置」固定型号。Dubias 存疑或不一致时默认用 ModelBank 原题额外请求 3 次，可关闭。指纹排名仅供参考，无法证明后台模型身份。
 
 <p align="center">
   <a href="docs/images/astra-fingerprint-v1.2.4.gif"><img src="docs/images/astra-fingerprint-v1.2.4.gif" width="560" alt="回看 Dubias 样本、对照 ModelBank 结果和配置自动抽检"></a>
@@ -92,13 +94,15 @@ If you use a proxy, enable **TUN (virtual network adapter)** in your proxy app a
 2. Double-click the file. Keep the defaults, then choose **安装** (Install) and **完成** (Finish).
 3. Sign in to Codex Desktop and open a chat. If only Settings opens, check the capture status and click **重试采集** (Retry capture) if needed.
 
-**Automatic probes are on by default** and may use quota or incur API charges at first launch. For monitoring only, select **模型指纹 → 指纹配置 → 全部关闭** (Fingerprints → Probe settings → Turn all off). Quota Guard is separate and off by default.
+To change the interface language, open **Settings → Language / 语言**. Astra follows Windows by default.
+
+**Automatic probes are on by default** and use quota or API credits for up to 9 requests per trigger, including retries and a recheck. For monitoring only, select **模型指纹 → 指纹配置 → 全部关闭** (Fingerprints → Probe settings → Turn all off). Quota Guard is separate and off by default.
 
 ### Features
 
 - **Quota Guard** can send HELLO or run a probe after a 5-hour or weekly reset. Both actions use quota.
 - **Panel settings** let you hide modules, change the chart color and customize quota hints.
-- **Fingerprints** compare three samples using Dubias or, for manual checks, ModelBank and Dubias together. In the development build, probes follow the chat model unless pinned. An uncertain or mismatched Dubias result can trigger 3 extra ModelBank calls. Disable rechecks in Probe settings. Rankings cannot prove which model served your chat.
+- **Fingerprints** compare three samples using Dubias or, for manual checks, ModelBank and Dubias together. Probes follow the chat model unless pinned. An uncertain or mismatched Dubias result can trigger 3 extra ModelBank calls. Disable rechecks in Probe settings. Rankings cannot prove which model served your chat.
 
 [简体中文](#简体中文) · [Four views](docs/images/astra-views-v1.2.4.webp) · [Quota Guard](docs/images/astra-quota-guard-v1.2.4.gif) · [Customize the HUD](docs/images/astra-customize-v1.2.4.gif) · [Fingerprint checks](docs/images/astra-fingerprint-v1.2.4.gif)
 

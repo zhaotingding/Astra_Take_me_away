@@ -6,6 +6,10 @@ RequestExecutionLevel user
 !include "StrFunc.nsh"
 !include "Win\WinError.nsh"
 !include "Win\WinNT.nsh"
+; 部分 NSIS 3 版本的 WinError.nsh 未定义此 Windows 错误码。
+!ifndef ERROR_INVALID_NAME
+  !define ERROR_INVALID_NAME 123
+!endif
 ${StrLoc}
 !define PRODUCT "Astra Take Me Away"
 !define REG "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ID}"
