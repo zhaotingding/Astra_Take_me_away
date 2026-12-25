@@ -4,6 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 import math
 import re
+import sys
 import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -41,11 +42,13 @@ def _qcolor(hex_str, alpha=255):
 
 
 def _inline_speed_font():
-    # 桌面端模型选择器为 Segoe UI Regular（macOS 回退系统无衬线体），字号随输入栏实际行高缩放。
+    # 桌面端模型选择器为 Segoe UI Regular（macOS 回退紧凑 Arial），字号随输入栏实际行高缩放。
     font = QFont('Segoe UI')
-    font.setFamilies(['Segoe UI', '.AppleSystemUIFont', 'PingFang SC'])
+    font.setFamilies(['Segoe UI', 'Arial', '.AppleSystemUIFont', 'PingFang SC'])
     font.setWeight(QFont.Normal)
     font.setPixelSize(15)
+    if sys.platform == 'darwin':
+        font.setStretch(96)
     font.setHintingPreference(QFont.PreferNoHinting)
     return font
 

@@ -351,8 +351,11 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
 
     def _ensure_native_style(self):
         if sys.platform == 'darwin':
+            wid = int(self.winId())
             if QApplication.platformName() == 'cocoa':
-                self.native_handle = configure_macos_overlay(int(self.winId()))
+                self.native_handle = configure_macos_overlay(wid) or wid
+            else:
+                self.native_handle = wid
             return
         if os.name != 'nt':
             return
