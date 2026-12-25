@@ -60,6 +60,92 @@ def page():
     return box, line
 
 
+def score_text(percent, *, web=False):
+    if percent is None:
+        return '—'
+    if web:
+        # 官网仅报告一位小数。0.0% 不是精确的零。
+        return f'{percent:.1f}%'
+    if 0 < percent < .0001:
+        return '<0.0001%'
+    return f'{percent:.4f}%' if 0 < percent < 1 else f'{percent:.2f}%'
+
+
+class ScoreComparison(QFrame):
+    """两行始终来自同一批数字，首选概率和目标概率分列。"""
+    def __init__(self, ui):
+        super().__init__()
+        self.ui = ui
+        self.setObjectName('card')
+        grid = QGridLayout(self)
+        grid.setContentsMargins(12, 8, 12, 9)
+        grid.setVerticalSpacing(5)
+        grid.setHorizontalSpacing(12)
+        self.values = []
+        for col, title in enumerate(('指纹库', '目标排名', '目标匹配概率', '指纹首选', '首选置信度')):
+            grid.addWidget(label(title, 'sub'), 0, col)
+            grid.setColumnStretch(col, (15, 16, 19, 31, 16)[col])
+        for row, name in enumerate(('Dubias', 'ModelBank'), 1):
+            fields = [label(name, 'section')] + [label('', 'metric' if col < 2 else 'field') for col in range(4)]
+            self.values.append(fields)
+            for col, item in enumerate(fields):
+                if col:
+                    item.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                grid.addWidget(item, row, col)
+        self.hide()
+
+    def render(self, probe, result=None, *, target='', pending=False):
+        if not probe and not result:
+            self.hide()
+            return
+        if probe:
+            target = probe.target
+        bank = probe.bank_score if probe else None
+        if result:
+            name, prob = result['ranked'][0]
+            stats = result.get('target_stats')
+        else:
+            name, prob, stats = probe.winner, probe.confidence, probe.target_stats
+        self.set_row(0, name, None if prob is None else prob*100, stats, target,
+                     '复算中…' if pending else '旧版未存', bool(result and probe))
+        if bank and 'model' in bank:
+            self.set_row(1, bank['model'], bank['percent'], bank.get('target_stats'), target, '旧版未存')
+        else:
+            note = '未出分' if bank else '此批未测'
+            self.set_row(1, '', None, None, target, note)
+        self.show()
+
+    def set_row(self, index, name, top, stats, target, missing, replay=False):
+        library, position, match, winner, confidence = self.values[index]
+        if not index:
+            library.setText('Dubias · ' + self.ui('复算') if replay else 'Dubias')
+        rank, percent = self.ui(missing), None
+        if not name:
+            rank = self.ui(missing)
+        elif not target:
+            rank = self.ui('未指定')
+        elif stats:
+            if stats['shared']:
+                rank = f"#{stats['rank']} · " + self.ui('共用指纹')
+            elif stats['rank']:
+                rank = f"#{stats['rank']}" + (f" / {stats['total']}" if stats['total'] else '')
+                percent = stats['percent']
+            elif stats['total'] == stats['shown']:
+                rank = self.ui('未收录')
+            else:
+                rank = (f"Outside top {stats['shown']}" if self.ui.en else f"未进前 {stats['shown']}")
+        elif name and name.casefold() == target.casefold():
+            rank, percent = '#1', top
+        position.setText(rank)
+        match.setText(score_text(percent, web=index == 1))
+        position.setToolTip(self.ui('多个型号共用一个候选，无法计算单独的匹配概率。')
+                            if stats and stats['shared'] else target)
+        match.setToolTip(self.ui('目标型号在该库内的相对概率。缺少数据时显示 —。'))
+        winner.setText((name if len(name) < 28 else name[:15] + '…' + name[-11:]) or '—')
+        winner.setToolTip(name)
+        confidence.setText(score_text(top, web=index == 1))
+
+
 class ModelPanel(QDialog):
     def __init__(self, host):
         # 独立工具窗保留键盘和粘贴能力，不创建 Python 任务栏按钮。
@@ -70,6 +156,8 @@ class ModelPanel(QDialog):
         self.task = None
         self.pending_probe = None
         self.chat_names = {}
+        self.replay_job = self.replay_probe = None
+        self.replays = {}
         self.skin = None
         self.rendered = self.session = self.choices_key = None
         self.setWindowTitle('模型指纹 · Codex 用量浮窗')
@@ -132,7 +220,7 @@ class ModelPanel(QDialog):
 
     def adjust_history_widths(self):
         for table in (self.probe_records, self.auto_table):
-            table.setColumnWidth(2, 89 if self.ui.en else 68)
+            table.setColumnWidth(2, 89 if self.ui.en else 78)
             table.setColumnWidth(7, 100 if self.ui.en else 114)
 
     def refresh_language(self):
@@ -266,7 +354,7 @@ class ModelPanel(QDialog):
             g = QRect(host['x'], host['y'], host['width'], host['height'])
         screen = QApplication.screenAt(g.center()) or QApplication.primaryScreen()
         area = screen.availableGeometry().adjusted(8, 8, -8, -8)
-        self.resize(min(842, area.width()), min(676, area.height()))
+        self.resize(min(842, area.width()), min(766, area.height()))
         x = g.left() - self.width() - 10
         if x < area.left():
             x = g.right() + 10
@@ -283,12 +371,51 @@ class ModelPanel(QDialog):
         self.refresh()
 
     def hideEvent(self, event):
+        self.stop_replay()
         self.poll.stop()
         super().hideEvent(event)
 
     def changed_turn(self):
         self.rendered = None
         self.refresh()
+
+    def stop_replay(self):
+        if self.replay_job:
+            self.replay_job.close()
+        self.replay_job = self.replay_probe = None
+
+    def refresh_comparison(self):
+        # 旧记录没有目标分数时，只在用户正在查看它时离线复算。结果不写回原判定。
+        bank = self.bank_choice.isChecked()
+        probe = self.bank_source if bank else self.sample_source
+        view = self.bank_compare if bank else self.dubias_compare
+        if self.replay_job and (probe is not self.replay_probe or self.task):
+            self.stop_replay()
+        if not probe or self.task:
+            return
+        key = probe.finished_at
+        if len(self.replays) > self.host.auto_probe.history.maxlen:
+            retained = {p.finished_at for p in self.host.auto_probe.history}
+            self.replays = {stamp:r for stamp,r in self.replays.items() if stamp in retained}
+        if (not self.host._demo_mode and key not in self.replays and probe.winner and probe.target
+                and probe.target_stats is None and probe.samples and probe.used == PROBE_COUNT
+                and probe.winner.casefold() != probe.target.casefold()):
+            try:
+                if not self.replay_job:
+                    slots = [dict(text=s['text'], expected_count=s['expected_count']) for s in probe.samples]
+                    self.replay_job = Detection(slots, target=probe.target)
+                    self.replay_probe = probe
+                if self.replay_job.proc.poll() is not None:
+                    self.replays[key] = self.replay_job.read()
+                elif time.monotonic() - self.replay_job.start > 45:
+                    self.replays[key] = None
+            except (OSError, ValueError):
+                self.replays[key] = None
+            if key in self.replays:
+                self.stop_replay()
+        view.render(probe, self.replays.get(key), pending=self.replay_job is not None)
+        if key in self.replays and self.replays[key] is None:
+            view.values[0][1].setText(self.ui('复算失败'))
 
     def refresh(self):
         if not self.isVisible():
@@ -297,7 +424,9 @@ class ModelPanel(QDialog):
         self.refresh_auto()
         if self.stack.currentWidget() is self.digital:
             self.refresh_effort()
+            self.refresh_comparison()
             return
+        self.stop_replay()
         host = self.host
         current = visible_watch(host)
         tail = host.tail
@@ -396,6 +525,7 @@ class ModelPanel(QDialog):
         self.ui.set(self.result_msg, '数字已编辑，点击「本地计分」重新计算。')
         self.sample_source = None
         self.sample_origin.hide()
+        self.dubias_compare.hide()
         self.follow_samples = False
         self.raw_btn.hide()
         self.ui.set(self.sample_title, '自填样本 · 不写入历史')
@@ -447,6 +577,7 @@ class ModelPanel(QDialog):
         self.follow_samples = follow
         self.sample_thread = self.host.thread
         self.show_origin(self.sample_origin, probe)
+        self.dubias_compare.render(probe, self.replays.get(probe.finished_at) if probe else None)
         slots = probe.samples if probe else None
         self.raw_btn.setVisible(bool(slots and any(s['raw'] for s in slots)))
         self.ui.set(self.raw_btn, '看计分数字' if raw else '看原始数字')
@@ -571,6 +702,7 @@ class ModelPanel(QDialog):
         self.ui.set(self.run_btn, f'并发抽测 {PROBE_COUNT} 组 · {effort_text(effort)} · 使用额度' if effort else '等待本轮推理档位 · 暂不抽测')
 
     def run_probe(self, manual, *, bank=False):
+        self.stop_replay()
         if self.task:
             return
         # 刷新间隔内自动批次可能已启动。粘贴样本的本地计分仍然可用。
@@ -591,7 +723,8 @@ class ModelPanel(QDialog):
                     samples = [dict(text=s['text'], expected_count=s['expected_count']) for s in slots]
                 else:
                     samples = pasted_samples([box.toPlainText() for box in self.inputs])
-                self.task = Detection(samples)
+                target = self.sample_source.target if self.sample_source else self.host.auto_probe.target(visible_watch(self.host))
+                self.task = Detection(samples, target=target)
             else:
                 watch = visible_watch(self.host)
                 effort = watch.get('probe_effort')
@@ -656,6 +789,9 @@ class ModelPanel(QDialog):
                 return
             try:
                 result = task.read()
+                if self.bank_source:
+                    self.replays[self.bank_source.finished_at] = result
+                self.bank_compare.render(self.bank_source, result, target=task.target)
                 ranking = '  /  '.join(f'{m} {p:.1%}' if p is not None else m for m, p in result['ranked'])
                 self.ui.set(self.bank_summary, f"Dubias 本地 · 有效 {result['used']}/3\n{ranking}")
             except (ValueError, OSError) as exc:
@@ -697,6 +833,10 @@ class ModelPanel(QDialog):
         else:
             if self.pending_probe:
                 self.pending_probe.ranked(result)
+            elif task.manual:
+                if self.sample_source:
+                    self.replays[self.sample_source.finished_at] = result
+                self.dubias_compare.render(self.sample_source, result, target=task.target)
             kind = '本地复测' if task.manual else '独立抽测 · ' + effort_text(task.effort)
             verdict = '  ·  ' + self.pending_probe.verdict if self.pending_probe else ''
             stamp = clock_text(time.time())
@@ -765,6 +905,7 @@ class ModelPanel(QDialog):
         self.ui.set(self.result_msg, '不会再发新请求。已经发送的请求仍可能占用额度。')
 
     def shutdown(self):
+        self.stop_replay()
         self.pending_probe = None
         self.finish_probe()
         self.hide()
@@ -1007,6 +1148,8 @@ class ModelPanel(QDialog):
             for stamp, at, pinned, name, reason, effort, status, used, confidence, verdict, signal, thread, target, detail in rows:
                 item = QTreeWidgetItem([stamp, name, *map(self.ui, (reason, effort, status, used, confidence, verdict)), target or '—'])
                 item.setToolTip(8, target or '—')
+                if reason == 'ModelBank 原题':
+                    item.setText(2, 'ModelBank')
                 if reason == REVIEW:
                     item.setText(2, self.ui('复核'))
                     item.setToolTip(2, self.ui(REVIEW))
@@ -1087,6 +1230,8 @@ class ModelPanel(QDialog):
         self.bank_origin.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.bank_origin.hide()
         line.addWidget(self.bank_origin)
+        self.bank_compare = ScoreComparison(self.ui)
+        line.addWidget(self.bank_compare)
         self.bank_inputs, self.bank_copies, self.bank_labels = self.sample_fields(line, bank=True)
         self.bank_score = button('本地计分', self.score_bank)
         self.bank_hint = label('Dubias 计分 · 不发请求', 'sub')
@@ -1250,6 +1395,7 @@ class ModelPanel(QDialog):
         self.bank_questions.clear()
         self.bank_source = p
         self.show_origin(self.bank_origin, p)
+        self.bank_compare.render(p, self.replays.get(p.finished_at))
         reply = p.bank_reply
         for i, edit in enumerate(self.bank_inputs):
             value = reply['answers'][i] if reply else (p.samples[i]['text'] if p.samples else '')
@@ -1270,7 +1416,7 @@ class ModelPanel(QDialog):
                 self.ui.set(self.bank_status, BANK_ERRORS[score['error']] if reply else f'{p.status} · {p.detail}')
             self.ui.set(self.bank_summary, f'Dubias  ·  {p.status}   {p.confidence_text}' if p.winner else 'Dubias · ' + p.status)
         if p.reason == REVIEW:
-            self.ui.set(self.bank_summary, '抽检模型 · ' + p.target + '\n' + p.explanation)
+            self.ui.set(self.bank_summary, p.explanation)
             if not p.reviewed:
                 self.ui.set(self.bank_status, '复核未完成，保留原抽检结果。')
         self.bank_controls(None)
@@ -1278,6 +1424,7 @@ class ModelPanel(QDialog):
     def clear_bank_inputs(self):
         self.bank_source = None
         self.bank_origin.hide()
+        self.bank_compare.hide()
         self.bank_history.clearSelection()
         for edit in self.bank_inputs:
             edit.blockSignals(True)
@@ -1293,6 +1440,7 @@ class ModelPanel(QDialog):
         if self.bank_source and not self.bank_source.bank_reply:
             self.bank_source = None
             self.bank_origin.hide()
+            self.bank_compare.hide()
             self.ui.set(self.bank_info, '手动样本')
             self.ui.set(self.bank_status, '自填样本只用于本地复测。')
         self.update_counts(self.bank_inputs, self.bank_copies, self.bank_labels)
@@ -1326,7 +1474,9 @@ class ModelPanel(QDialog):
             samples = ([dict(text=s['text'], expected_count=s['expected_count']) for s in slots]
                        if slots and any(s['text'] for s in slots)
                        else pasted_samples([e.toPlainText() for e in self.bank_inputs]))
-            self.task = Detection(samples)
+            self.stop_replay()
+            target = self.bank_source.target if self.bank_source else self.host.auto_probe.target(visible_watch(self.host))
+            self.task = Detection(samples, target=target)
         except (ValueError, OSError) as exc:
             self.ui.set(self.bank_summary, str(exc))
             return
@@ -1399,6 +1549,8 @@ class ModelPanel(QDialog):
         self.sample_origin.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.sample_origin.hide()
         line.addWidget(self.sample_origin)
+        self.dubias_compare = ScoreComparison(self.ui)
+        line.addWidget(self.dubias_compare)
         self.inputs, self.copy_buttons, self.sample_labels = self.sample_fields(line)
         self.score_btn = button('本地计分', lambda: self.run_probe(True))
         self.clear_btn = button('清空输入', self.clear_samples)
@@ -1448,6 +1600,7 @@ class ModelPanel(QDialog):
             QLabel#sub {{color:{muted}; font-size:11px;}}
             QLabel#note {{color:{muted}; font-size:12px;}}
             QLabel#field {{font-weight:500;}}
+            QLabel#metric {{color:{accent};font-size:13px;font-weight:700;}}
             QFrame#card {{background:{tile}; border-radius:9px;}}
             QFrame#rule {{background:{edge};}}
             QTreeWidget,QLineEdit,QPlainTextEdit,QComboBox,QPushButton,QSpinBox {{

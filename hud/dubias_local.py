@@ -159,6 +159,30 @@ def _number_slots(one):
     return slots
 
 
+def target_stats(target, candidates, total):
+    """只在本机匹配请求 ID。排名从 1 开始，百分数统一为 0 到 100。"""
+    if not target or not candidates:
+        return None
+    target = target.casefold()
+    for rank, (name, percent) in enumerate(candidates, 1):
+        key = name.casefold()
+        # 上游将这两个型号列作一个候选，不能将组概率解释为单个型号的概率。
+        shared = key in ('gpt-6-astra', 'gpt-6-astra/6.1-sol') and target in ('gpt-6-astra', 'gpt-6.1-sol')
+        if key == target or shared:
+            return dict(rank=rank, percent=percent, total=total, shown=len(candidates), shared=shared)
+    return dict(rank=None, percent=None, total=total, shown=len(candidates), shared=False)
+
+
+def valid_stats(stats):
+    if not isinstance(stats, dict) or set(stats) != {'rank','percent','total','shown','shared'}:
+        return False
+    rank, percent, total, shown = (stats[k] for k in ('rank','percent','total','shown'))
+    return (type(shown) is int and 1 <= shown <= 10000 and type(stats['shared']) is bool
+            and (total is None or type(total) is int and shown <= total <= 10000)
+            and (rank is None and percent is None and not stats['shared'] or type(rank) is int and 1 <= rank <= shown
+                 and (percent is None or type(percent) in (float,int) and 0 <= percent <= 100)))
+
+
 def read_result(raw, code, target=''):
     slots = None
     try:
@@ -203,7 +227,7 @@ def read_result(raw, code, target=''):
         calibrated = (used == PROBE_COUNT and result.get('probability_status') == 'reference_calibrated'
                       and result.get('decision') != 'partial')
         ranked = []
-        for entry in rows[:3]:
+        for entry in rows:
             prob = entry.get('probability') if calibrated else None
             if prob is not None and (type(prob) not in (int, float) or not 0 <= prob <= 1):
                 raise ValueError
@@ -211,8 +235,10 @@ def read_result(raw, code, target=''):
         # 展示数字，不输出原始提示、会话标识或命令行错误。
         samples = [s['count'] if s.get('state') in ('complete', 'truncated') else None
                    for s in one.get('samples', [])]
-        return dict(used=used, ranked=ranked,
-                    covered=not target or any(row['model'].casefold() == target.casefold() for row in rows),
+        candidates = [(name, 100 * prob if prob is not None else None) for name, prob in ranked]
+        stats = target_stats(target, candidates, report['bank']['models'])
+        return dict(used=used, ranked=ranked[:3], target_stats=stats,
+                    covered=not target or bool(stats and stats['rank']),
                     bank=report['bank']['models'], counts=samples,
                     replacement_note=note, samples=slots)
     except ProbeError as exc:
@@ -506,7 +532,9 @@ def valid_bank_score(score):
         return False
     if set(score) == {'error'}:
         return isinstance(score['error'], str) and score['error'] in BANK_ERRORS
-    return (set(score) == {'model', 'percent', 'uncertain'} and isinstance(score['model'], str)
+    return (set(score) - {'target_stats'} == {'model', 'percent', 'uncertain'}
+            and ('target_stats' not in score or valid_stats(score['target_stats']))
+            and isinstance(score['model'], str)
             and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.+:/-]{0,99}', score['model']) is not None
             and type(score['percent']) in (float, int) and 0 <= score['percent'] <= 100
             and type(score['uncertain']) is bool)
@@ -554,6 +582,15 @@ class ModelBankRun:
             data = json.loads((self.root/'result.json').read_text(encoding='utf-8'))
         except (ValueError, OSError):
             return {'error':default}
+        if isinstance(data, dict) and 'rows' in data:
+            rows, total = data.pop('rows'), data.pop('total', None)
+            if (valid_bank_score(data) and 'model' in data and isinstance(rows, list) and rows
+                    and all(isinstance(v, dict) and set(v) == {'model','percent'}
+                            and valid_bank_score(dict(v, uncertain=False)) for v in rows)
+                    and rows[0] == dict(model=data['model'], percent=data['percent'])):
+                stats = target_stats(self.target, [(r['model'], r['percent']) for r in rows], total)
+                if valid_stats(stats):
+                    data['target_stats'] = stats
         return data if valid_bank_score(data) else {'error':default}
 
     def step(self):

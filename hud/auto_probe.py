@@ -17,7 +17,7 @@ from accounts import QuotaGuard, auth_signature, recent_limit_events, timestamp
 from catalog import local_rollout
 from astra_watch import TARGET, model_id, probe_effort, provider_id, turn_model
 from costs import price_identity
-from dubias_local import BANK_ERRORS, BATCH_TIMEOUT, PROBE_COUNT, Detection, ModelBankRun, ProbeError, guard_subscription, valid_bank_reply, valid_bank_score
+from dubias_local import BANK_ERRORS, BATCH_TIMEOUT, PROBE_COUNT, Detection, ModelBankRun, ProbeError, guard_subscription, valid_bank_reply, valid_bank_score, valid_stats
 from routing import UUID
 
 DEFAULT_PERCENT = 20
@@ -181,6 +181,7 @@ class Probe:
     bank_reply: dict | None = None
     bank_score: dict | None = None
     covered: bool = True
+    target_stats: dict | None = None
     review_of: float = 0
     initial_signal: str = ''
 
@@ -200,6 +201,9 @@ class Probe:
     def confidence_grade(self):
         # 两个门槛独立判断，优先使用较高等级。不能使用已舍入的显示值。
         if self.legacy or not self.winner or self.used != PROBE_COUNT:
+            return ''
+        stats = self.bank_score.get('target_stats') if self.reviewed else self.target_stats
+        if stats and stats['shared']:
             return ''
         if self.reason == REVIEW:
             if self.initial_signal not in ('uncertain', 'mismatch'):
@@ -277,6 +281,7 @@ class Probe:
     def ranked(self, result):
         ranked = result['ranked']
         self.covered = result.get('covered', True)
+        self.target_stats = result.get('target_stats')
         self.samples = result.get('samples')
         self.used = result['used']
         self.winner = self.status = ranked[0][0]
@@ -412,6 +417,9 @@ class AutoProbe:
                 meta = metadata.get(str(probe.finished_at), {}) if isinstance(metadata, dict) else {}
                 if isinstance(meta, dict):
                     probe.covered = meta.get('covered', True) is True
+                    stats = meta.get('target_stats')
+                    if valid_stats(stats):
+                        probe.target_stats = stats
                     if probe.reason == REVIEW and meta.get('initial_signal') in ('uncertain', 'mismatch'):
                         at = meta.get('review_of')
                         if type(at) in (int, float) and 0 < at <= probe.finished_at:
@@ -423,6 +431,9 @@ class AutoProbe:
                 if isinstance(bank_scores, dict):
                     score = bank_scores.get(str(probe.finished_at))
                     probe.bank_score = score if valid_bank_score(score) and probe.reason in BANK_REASONS else None
+                    if (probe.bank_score and 'model' in probe.bank_score and isinstance(meta, dict)
+                            and valid_stats(meta.get('web_stats'))):
+                        probe.bank_score['target_stats'] = meta['web_stats']
                 self.history.append(probe)
         except (OSError, KeyError, TypeError, ValueError):
             self.history.clear()
@@ -461,13 +472,16 @@ class AutoProbe:
         for entry in self.history:
             row = asdict(entry)
             row['source'].pop('model')
-            extra = {k: row.pop(k) for k in ('covered', 'review_of', 'initial_signal')}
-            if not entry.covered or entry.review_of:
-                metadata[str(entry.finished_at)] = extra
+            extra = {k: row.pop(k) for k in ('covered', 'review_of', 'initial_signal', 'target_stats')}
             reply = row.pop('bank_reply')
             score = row.pop('bank_score')
             if valid_bank_score(score):
+                # 旧版对官网结果字段做严格校验。新增排名留在旁表，降级后仍可查看首选。
+                if 'target_stats' in score:
+                    extra['web_stats'] = score.pop('target_stats')
                 bank_scores[str(entry.finished_at)] = score
+            if entry.target_stats or not entry.covered or entry.review_of or 'web_stats' in extra:
+                metadata[str(entry.finished_at)] = extra
             if valid_bank_reply(reply):
                 bank_replies[str(entry.finished_at)] = reply
             entries.append(row)

@@ -54,6 +54,25 @@ async function openPage(page) {
   }
 }
 
+// Only read the public ranking. A missing model outside the visible list has no reported probability.
+function parseRanking(text) {
+  const match = text.match(/最像的模型\s+([a-z0-9][a-z0-9_.+:/-]{0,99})\s+.{0,70}?\s+(\d+(?:\.\d+)?)%\s*置信度/is);
+  if (!match) throw new Error('rank');
+  const score = {model:match[1], percent:Number(match[2]), uncertain:text.includes('置信度不足')};
+  const total = Number(text.match(/指纹库收录\s*(\d+)\s*个模型/)?.[1]) || null;
+  const list = text.split('按库内匹配度排序')[1] || '';
+  const rows = [];
+  for (const row of list.matchAll(/(?:^|\n)\s*(\d+)\s+([a-z0-9][a-z0-9_.+:/-]{0,99})\s+[^\n]{1,70}?\s+(\d+(?:\.\d+)?)%/gi)) {
+    if (Number(row[1]) !== rows.length+1 || Number(row[3]) > 100) break;
+    rows.push({model:row[2], percent:Number(row[3])});
+  }
+  if (rows[0]?.model===score.model && rows[0].percent===score.percent) {
+    score.rows = rows;
+    score.total = total;
+  }
+  return score;
+}
+
 async function verify() {
   let browser;
   for (const channel of ['msedge', 'chrome']) {
@@ -105,16 +124,13 @@ async function verify() {
     await button('查看检测结果').click();
     const panel = page.getByRole('tabpanel', {name:'手动检测'});
     await panel.getByText('最像的模型', {exact:true}).first().waitFor({timeout:55000});
-    const text = await panel.innerText();
-    const match = text.match(/最像的模型\s+([a-z0-9][a-z0-9_.+:/-]{0,99})\s+.{0,70}?\s+(\d+(?:\.\d+)?)%\s*置信度/is);
-    if (!match) throw new Error('rank');
-    return {model:match[1], percent:Number(match[2]), uncertain:text.includes('置信度不足')};
+    return parseRanking(await panel.innerText());
   } finally {
     await browser.close();
   }
 }
 
-module.exports = {openPage};
+module.exports = {openPage, parseRanking};
 if (require.main === module) {
   verify().then(result => publish('result.json', JSON.stringify(result))).catch(async () => {
     await publish('result.json', JSON.stringify({error:failure}));

@@ -363,7 +363,7 @@ class DetectionTests(unittest.TestCase):
         # 使用锁定版本的真实调度器，注入本地请求函数，避免触碰登录和网络。
         script = """
         import assert from 'node:assert/strict';
-        import {runDetection} from './fpd-rx6pg6c2.js';
+        import {runDetection} from './fpd-hyeq2036.js';
         const options = {codexCli:true, count:3, parallel:3, repeat:1, retries:0};
         for (const rejected of [[], [1], [0,1,2]]) {
             const calls = [];
@@ -545,6 +545,47 @@ class DetectionTests(unittest.TestCase):
         with self.assertRaises(RejectedSample) as error:
             read_result(json.dumps(report), 0)
         self.assertEqual(error.exception.samples, slots)
+
+    def test_target_outside_first_three_and_partial_samples(self):
+        from dubias_local import valid_stats, target_stats
+        ranking=[dict(model=m,probability=p) for m,p in
+                 [('first',.76),('second',.23),('third',.009),('fourth',.0008),('sol',.0002)]]
+        analysis=dict(used_outputs=3, probability_status='reference_calibrated', results=ranking)
+        report=dict(bank=dict(models=5),scored_rounds=1,rounds=[dict(analysis=analysis)])
+        summary=read_result(json.dumps(report),0,'SOL')
+        self.assertEqual(len(summary['ranked']),3)
+        self.assertEqual(summary['target_stats'],dict(rank=5,total=5,percent=.02,shown=5,shared=False))
+        self.assertTrue(valid_stats(summary['target_stats']))
+        self.assertFalse(valid_stats(dict(summary['target_stats'],percent=float('nan'))))
+        self.assertFalse(valid_stats(dict(summary['target_stats'],rank=0)))
+        self.assertFalse(valid_stats(dict(summary['target_stats'],rank=7)))
+        analysis['used_outputs']=2
+        self.assertIsNone(read_result(json.dumps(report),0,'sol')['target_stats']['percent'])
+        self.assertIsNone(read_result(json.dumps(report),0,'unknown')['target_stats']['rank'])
+        self.assertTrue(target_stats('gpt-6.1-sol',[('gpt-6-astra/6.1-sol',88)],83)['shared'])
+
+    def test_modelbank_visible_ranks_are_parsed_without_sending_target(self):
+        from dubias_local import ModelBankRun, valid_bank_score
+        import subprocess
+        code = """const {parseRanking}=require(process.argv[1]);
+        process.stdout.write(JSON.stringify(parseRanking(process.argv[2])));"""
+        content = ('最像的模型\ngpt-6.2-astra\nGPT\n52.4%\n置信度\n指纹库收录 83 个模型，'
+                   '按库内匹配度排序。全部候选合计 100%。\n1\ngpt-6.2-astra\nGPT\n52.4%\n'
+                   '2\ngpt-6.3-astra\nGPT\n46.7%\n3\ngpt-6-astra/6.1-sol\nGPT\n0.8%\n'
+                   '4\ngpt-6.2-sol\nGPT\n0.1%\n5\nstep-5\nStep\n0.1%\n')
+        data=subprocess.check_output([str(NODE),'-e',code,str(NODE.parent/'modelbank.cjs'),content])
+        with tempfile.TemporaryDirectory() as folder:
+            run=ModelBankRun.__new__(ModelBankRun)
+            run.root=Path(folder)
+            (run.root/'result.json').write_bytes(data)
+            run.target='gpt-6.2-sol'
+            score=run._web_result('rank')
+            self.assertTrue(valid_bank_score(score))
+            self.assertNotIn('rows',score)
+            self.assertEqual(score['target_stats'],dict(rank=4,total=83,percent=.1,shown=5,shared=False))
+            run.target='missing'
+            self.assertIsNone(run._web_result('rank')['target_stats']['percent'])
+            self.assertIsNone(run._web_result('rank')['target_stats']['rank'])
 
     def test_only_full_calibrated_scores_reach_the_lamp(self):
         analysis = dict(used_outputs=3, results=[dict(model='a', probability=.95),

@@ -795,6 +795,20 @@ class AutoProbeTests(unittest.TestCase):
                 self.assertEqual(p.signal, ('match' if lead == TARGET else 'mismatch') if grade else 'uncertain')
                 self.assertIn(grade or '存疑', p.explanation)
 
+    def test_dual_scores_persist_and_shared_reference_is_not_an_identity_match(self):
+        from auto_probe import REVIEW
+        from dubias_local import target_stats
+        p=Probe(Turn('a','t',1,True,'high'),REVIEW,attempts=1,target='sol',review_of=1,initial_signal='uncertain')
+        p.ranked(dict(used=3,ranked=[('astra',.75),('sol',.25)],target_stats=target_stats('sol',[('astra',75),('sol',25)],2)))
+        p.bank_score=dict(model='astra',percent=98,uncertain=False,target_stats=target_stats('sol',[('astra',98),('sol',2)],2))
+        self.auto.record(p)
+        saved=self.make_probe().history[0]
+        self.assertEqual(saved.target_stats,p.target_stats)
+        self.assertEqual(saved.bank_score,p.bank_score)
+        self.assertEqual(saved.signal,'mismatch')
+        saved.bank_score['target_stats']['shared']=True
+        self.assertEqual(saved.signal,'uncertain')
+
     def test_legacy_winners_have_no_verified_triple(self):
         rows = []
         for manual in (False, True):

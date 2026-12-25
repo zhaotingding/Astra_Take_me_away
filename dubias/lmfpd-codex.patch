@@ -1,6 +1,6 @@
-diff --git a/bin/detect-a0cx715z.js b/bin/detect-a0cx715z.js
---- a/bin/detect-a0cx715z.js
-+++ b/bin/detect-a0cx715z.js
+diff --git a/bin/detect-wa9brpmf.js b/bin/detect-wa9brpmf.js
+--- a/bin/detect-wa9brpmf.js
++++ b/bin/detect-wa9brpmf.js
 @@ -62,6 +62,10 @@
      const args = [
        "exec",
@@ -78,9 +78,9 @@ diff --git a/bin/detect-a0cx715z.js b/bin/detect-a0cx715z.js
      if (errors.length)
        throw new Error([...new Set(errors)].join(" "));
      if (!options.strict && numbers.length >= challenge.expected_count) {
-diff --git a/bin/fpd-rx6pg6c2.js b/bin/fpd-rx6pg6c2.js
---- a/bin/fpd-rx6pg6c2.js
-+++ b/bin/fpd-rx6pg6c2.js
+diff --git a/bin/fpd-hyeq2036.js b/bin/fpd-hyeq2036.js
+--- a/bin/fpd-hyeq2036.js
++++ b/bin/fpd-hyeq2036.js
 @@ -414,12 +414,14 @@
      start: "Bắt đầu xuất trực tiếp từ giá trị đầu tiên đã chọn; không lặp lại số lượng, phạm vi hay hướng dẫn trước chuỗi."
    }

@@ -364,7 +364,8 @@ class PanelTests(unittest.TestCase):
             task.proc.poll.return_value = 0
             task.read.return_value = dict(used=3,ranked=[(TARGET,.94),('other',.06)])
             QTest.mouseClick(p.bank_score, Qt.LeftButton)
-            start.assert_called_once_with([dict(text=x,expected_count=300) for x in digits])
+            start.assert_called_once_with([dict(text=x,expected_count=300) for x in digits], target='')
+            task.target = ''
             p.poll_probe()
             self.assertIn('94.0%',p.bank_summary.text())
             self.assertFalse(self.win.auto_probe.history)
@@ -372,6 +373,68 @@ class PanelTests(unittest.TestCase):
             self.assertFalse(p.bank_score.isEnabled())
             self.assertFalse(any(e.toPlainText() for e in p.bank_inputs))
             self.assertFalse(any(e.toPlainText() for e in p.inputs))
+
+    def test_comparison_uses_requested_model_not_top_score_and_clears_on_edit(self):
+        import time
+        from auto_probe import Probe, Turn, REVIEW
+        from dubias_local import target_stats
+        win = self.win
+        wanted = 'gpt-6.2-sol'
+        row = Probe(Turn('local','t',1,False,'high'), REVIEW, target=wanted, attempts=1,
+                    finished_at=time.time(), review_of=time.time()-40, initial_signal='mismatch')
+        local = target_stats(wanted, [('a',76.57),('b',23.1),('c',.2),('d',.1),(wanted,.0268)],89)
+        web = target_stats(wanted, [('a',52.4),('b',46.7),('c',.8),(wanted,.1),('d',0)],83)
+        row.ranked(dict(used=3,ranked=[('a',.7657),('b',.231)],target_stats=local))
+        row.bank_score = dict(model='a',percent=52.4,uncertain=False,target_stats=web)
+        win.auto_probe.history.append(row)
+        self.click_region('model-probe')
+        p=win._watch_dialog
+        p.select_record(p.probe_records.topLevelItem(0),0)
+        self.assertTrue(p.bank_compare.isVisible())
+        def scores():
+            return [[label.text() for label in fields[1:]] for fields in p.bank_compare.values]
+        expected = [['#5 / 89','0.0268%','a','76.57%'],['#4 / 83','0.1%','a','52.4%']]
+        self.assertEqual(scores(),expected)
+        win.set_language('en')
+        self.assertEqual(scores(),expected)
+        row.bank_score['target_stats'] = target_stats(wanted, [('x',100)]*5,83)
+        p.show_bank_record(row)
+        self.assertEqual(scores()[1][:2],['Outside top 5','—'])
+        p.clear_bank_inputs()
+        self.assertTrue(p.bank_compare.isHidden())
+        p.choose_library(False)
+        p.show_samples(row,follow=False)
+        self.assertEqual(p.dubias_compare.values[0][2].text(),'0.0268%')
+        p.inputs[0].setPlainText('1 2 3')
+        self.assertTrue(p.dubias_compare.isHidden())
+
+    def test_old_history_replays_only_locally_without_changing_it(self):
+        import time
+        from auto_probe import Probe, Turn
+        win=self.win
+        slots=[dict(text='1 2 3 '*100,expected_count=300,issue='',raw='') for _ in range(3)]
+        p=Probe(Turn('local','t',1,False,'high'), '手动三次', target='sol', attempts=1,
+                winner='astra',status='astra',confidence=.79,used=3,finished_at=time.time(),samples=slots)
+        win.auto_probe.history.append(p)
+        with patch('astra_panel.Detection') as detect, patch('astra_panel.ModelBankRun') as bank:
+            task = detect.return_value
+            task.start=time.monotonic()
+            task.proc.poll.return_value=None
+            self.click_region('model-probe')
+            panel=win._watch_dialog
+            panel.refresh()
+            task.proc.poll.return_value=0
+            task.read.return_value=dict(ranked=[('astra',.81)],target_stats=dict(rank=5,total=89,
+                                        shown=89,percent=.021,shared=False))
+            panel.refresh()
+            panel.refresh()
+            detect.assert_called_once_with([dict(text=s['text'],expected_count=300) for s in slots],target='sol')
+            bank.assert_not_called()
+            self.assertEqual(panel.dubias_compare.values[0][1].text(),'#5 / 89')
+            self.assertEqual(panel.dubias_compare.values[1][2].text(),'—')
+            self.assertEqual(p.confidence,.79)
+            self.assertIsNone(p.target_stats)
+            self.assertEqual(len(win.auto_probe.history),1)
 
     def test_modelbank_one_click_uses_one_batch_and_restores_both_results(self):
         import time
@@ -648,7 +711,7 @@ class PanelTests(unittest.TestCase):
             task.read.return_value = dict(used=2, counts=[100,None,100], bank=84, ranked=[(TARGET,None)])
             QTest.mouseClick(panel.score_btn, Qt.LeftButton)
             run.assert_called_once_with([dict(text=s['text'], expected_count=s['expected_count'])
-                                         for s in first.samples])
+                                         for s in first.samples],target=TARGET)
             panel.poll_probe()
             self.assertIn('原批次', panel.result_title.text())
             self.assertEqual(len(win.auto_probe.history), 2)
@@ -1003,6 +1066,7 @@ class PanelTests(unittest.TestCase):
                 self.assertEqual([row.text(i) for i in (5,6,7)], ['3/3','85.0%','一致 · 较为可信'])
                 self.assertTrue(table.topLevelItem(0).font(0).bold())
             task.manual = True
+            task.target = TARGET
             panel.inputs[0].setPlainText('1 2 3 ' * 50)
             QTest.mouseClick(panel.score_btn, Qt.LeftButton)
             panel.poll_probe()
