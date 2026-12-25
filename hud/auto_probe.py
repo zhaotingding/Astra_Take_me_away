@@ -1,10 +1,12 @@
 """只观察桌面用户新发起的轮次，每批并发采集三组独立样本，批次间排队。"""
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from decimal import Decimal
 import json
+import math
 import re
 from pathlib import Path
 import secrets
@@ -25,8 +27,9 @@ REVIEW = 'ModelBank 复核'
 BANK_REASONS = ('ModelBank 原题', REVIEW)
 HIGH_CONFIDENCE = .95
 MIN_LEAD = .50
-GRADE_RULE = (f'需 {PROBE_COUNT} 组有效。领先 ≥ {MIN_LEAD*100:g} 个百分点为较为可信，'
-              f'首选置信度 > {HIGH_CONFIDENCE:.0%} 为相当可信。')
+CONTEXT_WAIT = 90
+GRADE_RULE = (f'需 {PROBE_COUNT} 组有效。领先 ≥ {MIN_LEAD*100:g} 点或首选 > {HIGH_CONFIDENCE:.0%} 才判定。'
+              '首测不同仅提示疑似，双库冲突保留存疑。')
 INSTALL_REASONS = {'install': '安装抽检', 'update': '更新抽检'}
 RETRYABLE = {'样本特征异常', '样本不足', '超时', '额度或限流', '无有效排名', '报告异常', '检测异常'}
 
@@ -55,6 +58,7 @@ class DesktopTurns:
         self.offsets = {}
         self.first = {}
         self.pending = {}
+        self.contexts = {}
         self.ready = []
         self.index_key = None
         self.index_rows = ()
@@ -86,7 +90,7 @@ class DesktopTurns:
         self.index_key, self.refresh_at = signature, now + 30
         return self.index_rows
 
-    def scan(self):
+    def scan(self, daily_after=''):
         turns = self.ready
         for thread, file, created in self._desktop_rows():
             try:
@@ -94,15 +98,20 @@ class DesktopTurns:
             except FileNotFoundError:
                 # 新对话可能先登记索引，下一次扫描再读实际落盘的文件。
                 continue
-        # task_started 与 turn_context 可能分两次写入。只等同一对话的同一轮。
+        # 两类事件可乱序或跨扫描写入。只缓存型号、档位和线路，不缓存日志正文。
+        now = time.time()
+        self.contexts = {k:v for k,v in self.contexts.items() if now - v[0] < CONTEXT_WAIT}
         for key, turn in list(self.pending.items()):
-            if time.time() - turn.at >= 15:
+            if now - turn.at >= CONTEXT_WAIT:
                 turns.append(self.pending.pop(key))
         # 跨对话按发送时间判首轮，先发的档位尚未写完时，后发的不能抢先。
         turns.sort(key=lambda turn: turn.at)
         self.ready = []
-        if self.pending:
-            earliest = min(t.at for t in self.pending.values())
+        # 每日首轮确定后，其他对话不必等待一条缺失的日志。
+        waiting = [t.at for t in self.pending.values() if daily_after is not None
+                   and datetime.fromtimestamp(t.at).date().isoformat() > daily_after]
+        if waiting:
+            earliest = min(waiting)
             for i, turn in enumerate(turns):
                 if turn.at > earliest:
                     self.ready = turns[i:]
@@ -125,7 +134,7 @@ class DesktopTurns:
                 offset += len(line)
                 head = line[:240]
                 if (b'"session_meta"' not in head and b'"task_started"' not in head
-                        and not (self.pending and b'"turn_context"' in head)):
+                        and b'"turn_context"' not in head):
                     continue
                 try:
                     obj = json.loads(line)
@@ -140,12 +149,16 @@ class DesktopTurns:
                     continue
                 if owner == thread and obj.get('type') == 'turn_context':
                     ident = p.get('turn_id')
-                    turn = self.pending.pop((thread, ident), None) if isinstance(ident, str) else None
-                    if turn:
-                        turn.model = turn_model(p)
-                        turn.effort = probe_effort(price_identity(p)[2])
-                        turn.provider = provider_id(p) or provider
-                        turns.append(turn)
+                    if not isinstance(ident, str) or not UUID.fullmatch(ident):
+                        continue
+                    key = thread, ident
+                    if key not in self.pending and (timestamp(obj.get('timestamp')) or self.since) < self.since:
+                        continue
+                    self.contexts[key] = (time.time(), turn_model(p), probe_effort(price_identity(p)[2]),
+                                          provider_id(p) or provider)
+                    self._pair(key, turns)
+                    if len(self.contexts) > 64:
+                        self.contexts.pop(next(iter(self.contexts)))
                     continue
                 if (owner != thread or obj.get('type') != 'event_msg'
                         or p.get('type') != 'task_started'):
@@ -159,7 +172,14 @@ class DesktopTurns:
                 at = timestamp(obj.get('timestamp'))
                 if at and self.since < at <= time.time():
                     self.pending.setdefault((thread, ident), Turn(thread, ident, at, first))
+                    self._pair((thread, ident), turns)
         self.offsets[path] = (stat.st_ino, offset, owner, provider)
+
+    def _pair(self, key, turns):
+        if key in self.contexts and key in self.pending:
+            turn = self.pending.pop(key)
+            _, turn.model, turn.effort, turn.provider = self.contexts.pop(key)
+            turns.append(turn)
 
 
 @dataclass
@@ -198,31 +218,76 @@ class Probe:
         return not self.attempts and self.status in ('线路待核对', '配置异常', '登录异常', '隔离失败')
 
     @property
-    def confidence_grade(self):
-        # 两个门槛独立判断，优先使用较高等级。不能使用已舍入的显示值。
-        if self.legacy or not self.winner or self.used != PROBE_COUNT:
+    def conflict(self):
+        """分开核对复核批内的两库和先后两批的方向。"""
+        web = self.bank_score
+        if not self.winner or not web or 'model' not in web:
             return ''
-        stats = self.bank_score.get('target_stats') if self.reviewed else self.target_stats
-        if stats and stats['shared']:
+        if web['model'].casefold() != self.winner.casefold():
+            return '双库冲突'
+        if self.reviewed and self.initial_signal == 'mismatch' and web['model'].casefold() == self.target.casefold():
+            return '两次抽检冲突'
+        return ''
+
+    @property
+    def decision_block(self):
+        if self.conflict:
+            return self.conflict
+        if self.target_stats and self.target_stats['shared']:
+            return '共用候选，无法区分单一型号'
+        if not self.covered:
+            return '目标未收录，仅显示最相似候选'
+        if self.bank_score and 'model' in self.bank_score:
+            stats = self.bank_score.get('target_stats')
+            if stats and stats['shared']:
+                return '共用候选，无法区分单一型号'
+            if self.bank_score['model'].casefold() != self.target.casefold() and not (stats and stats['rank']):
+                if stats and stats['total'] == stats['shown']:
+                    return 'ModelBank 未收录目标'
+                return 'ModelBank 未确认收录目标'
+        if self.reviewed and (self.bank_score['uncertain'] or self.bank_score['percent'] <= HIGH_CONFIDENCE * 100):
+            return 'ModelBank 未达到复核门槛'
+        return ''
+
+    @property
+    def confidence_grade(self):
+        if (self.legacy or not self.winner or self.used != PROBE_COUNT or not self.target
+                or self.confidence is None or self.decision_block):
             return ''
         if self.reason == REVIEW:
-            if self.initial_signal not in ('uncertain', 'mismatch'):
+            if not self.reviewed or self.initial_signal not in ('uncertain', 'mismatch'):
                 return ''
-            # 两次独立取样，不能把两个库的概率相加。两库结论相反时不亮绿灯。
-            if not self.reviewed or self.bank_score['uncertain'] or self.bank_score['percent'] <= HIGH_CONFIDENCE * 100:
-                return ''
-            if self.initial_signal == 'mismatch' and self.decision_model.casefold() == self.target.casefold():
-                return ''
-            if self.decision_model.casefold() != self.target.casefold() and not self.covered:
-                return ''
+            # 强红还需要首测方向明确，且复核批内两个库确实都收录了目标。
+            if self.decision_model.casefold() != self.target.casefold():
+                if not self.target_stats or not self.target_stats['rank']:
+                    return ''
+                if self.initial_signal != 'mismatch':
+                    return '较为可信'
             return '相当可信'
-        if not self.covered or self.confidence is None:
-            return ''
         if self.confidence > HIGH_CONFIDENCE:
-            return '相当可信'
-        if self.runner_up is not None and self.confidence >= self.runner_up + MIN_LEAD:
+            return '相当可信' if self.winner.casefold() == self.target.casefold() else '较为可信'
+        # 按输入的十进制精度比较，57% 与 7% 正好相差 50 个百分点。
+        if self.runner_up is not None and Decimal(str(self.confidence)) - Decimal(str(self.runner_up)) >= Decimal(str(MIN_LEAD)):
             return '较为可信'
         return ''
+
+    @property
+    def decision_confidence(self):
+        if self.reviewed:
+            return self.bank_score['percent'] / 100
+        return self.confidence
+
+    def snapshot(self):
+        # 统一输出 0–1 库内概率。存疑时保留各库读数，不给冲突结果合成分数。
+        value = dict(signal=self.signal, last_at=self.finished_at, used=self.used,
+                     grade=self.confidence_grade, target=self.target, verdict=self.verdict,
+                     source=('modelbank' if self.reviewed else 'dubias') if self.winner else None,
+                     confidence=self.decision_confidence if self.confidence_grade else None)
+        if self.winner:
+            value['dubias'] = dict(model=self.winner, confidence=self.confidence)
+        if self.bank_score and 'model' in self.bank_score:
+            value['modelbank'] = dict(model=self.bank_score['model'], confidence=self.bank_score['percent']/100)
+        return value
 
     @property
     def signal(self):
@@ -235,11 +300,20 @@ class Probe:
         return 'match' if self.decision_model.casefold() == self.target.casefold() else 'mismatch'
 
     @property
+    def lamp(self):
+        signal = self.signal
+        if signal in ('match', 'mismatch') and self.confidence_grade == '较为可信':
+            return 'likely_' + signal
+        return signal
+
+    @property
     def verdict(self):
+        if self.lamp == 'likely_mismatch':
+            return '疑似不一致'
         if self.signal in ('match', 'mismatch'):
             direction = '一致' if self.signal == 'match' else '不一致'
             return f'{direction} · {self.confidence_grade}'
-        return {'uncertain': '存疑', 'retry': '可重试'}.get(self.signal, '—')
+        return {'uncertain': self.conflict or '存疑', 'retry': '可重试'}.get(self.signal, '—')
 
     @property
     def samples_text(self):
@@ -252,16 +326,26 @@ class Probe:
         return f'{self.confidence:.1%}' if self.confidence is not None else '—'
 
     @property
+    def filtered_reply(self):
+        if not self.bank_reply or not self.samples:
+            return False
+        return any(slot['raw'] and slot['raw'].split() != re.findall('[0-9]+', answer)
+                   for slot, answer in zip(self.samples, self.bank_reply['answers']))
+
+    @property
     def explanation(self):
         if not self.winner:
             return self.detail
         if self.reason == REVIEW:
             score = self.bank_score or {}
             result = f"{score['model']} · {score['percent']:.1f}%" if self.reviewed else '未出分'
-            return (f'原抽检 {probe_time(self.review_of)} · ModelBank {result} · {self.verdict}\n'
-                    f'Dubias · {self.confidence_text}\n{self.detail}')
-        if not self.covered:
-            note = '目标未收录，仅显示最相似候选'
+            original = probe_time(self.review_of) if self.review_of else '—'
+            note = self.decision_block or ('有效样本不足，只显示候选排名' if self.used != PROBE_COUNT else
+                                           '未获得库内校准概率' if self.confidence is None else self.verdict)
+            return (f'原抽检 {original} · {note}\nModelBank · {result}\n'
+                    f'Dubias · {self.winner} · {self.confidence_text}\n{self.detail}')
+        if self.decision_block:
+            note = self.decision_block
         elif self.legacy and self.used == 1:
             note = '旧版自动抽检按单组排名，未执行新版的三组联合检测'
         elif self.used is None:
@@ -276,7 +360,7 @@ class Probe:
             note = f'第一名比第二名高 {(self.confidence-self.runner_up)*100:.1f} 个百分点'
             if self.signal == 'uncertain':
                 note += '，未达到判定门槛'
-        return f'有效 {self.samples_text} · 库内置信度 {self.confidence_text} · {self.verdict}\n{note}\n{self.detail}'
+        return f'有效 {self.samples_text} · Dubias · 库内置信度 {self.confidence_text} · {self.verdict}\n{note}\n{self.detail}'
 
     def ranked(self, result):
         ranked = result['ranked']
@@ -361,7 +445,7 @@ class AutoProbe:
                     if isinstance(day, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
                         self.last_daily = day
                     self.override = model_id(saved.get('model'))
-                    self.review_enabled = saved.get('review', True) is True
+                    self.review_enabled = saved.get('review', self.enabled) is True
                     rate = saved.get('percent')
                     if type(rate) is int and 1 <= rate <= 100:
                         self.percent = rate
@@ -384,11 +468,15 @@ class AutoProbe:
             for pair in saved.get('paused_models', []):
                 if (isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str)
                         and provider_id({'model_provider': pair[0]}) == pair[0] and model_id(pair[1])):
-                    self.paused_providers.add(tuple(pair))
+                    self.paused_providers.add((pair[0], pair[1].casefold()))
             metadata = saved.get('probe_meta', {})
             bank_replies = saved.get('modelbank', {})
             bank_scores = saved.get('modelbank_scores', {})
-            for row in saved['records'][:self.history.maxlen]:
+            records = saved['records'][:self.history.maxlen]
+            if not all(isinstance(row, dict) for row in records):
+                raise ValueError
+            stamps = Counter(row.get('finished_at') for row in records)
+            for row in records:
                 # 旧自动抽检每次只排名一个样本，旧手动记录可能只有部分成功。
                 row.pop('retry_limit', None)
                 if 'used' not in row:
@@ -414,6 +502,13 @@ class AutoProbe:
                 # 损坏的数字记录不影响同一批的摘要，也不影响其他记录。
                 if probe.samples is not None and not valid_samples(probe.samples):
                     probe.samples = None
+                # 旧版若有同秒同刻的重复键，已无法辨认旁表归属。只保留行内样本和排名。
+                if stamps[probe.finished_at] > 1:
+                    probe.covered = False
+                    probe.detail = '同一时刻有多批记录，无法确认原始判定。\n' + probe.detail
+                    probe.finished_at = self._unique_time(probe.finished_at)
+                    self.history.append(probe)
+                    continue
                 meta = metadata.get(str(probe.finished_at), {}) if isinstance(metadata, dict) else {}
                 if isinstance(meta, dict):
                     probe.covered = meta.get('covered', True) is True
@@ -439,6 +534,13 @@ class AutoProbe:
             self.history.clear()
             self.history_error = '本地抽检记录读取失败。'
 
+    def _unique_time(self, at):
+        # 历史表、回看和旧客户端都以完成时间索引。仅碰撞时移动到下一个可表示的时刻。
+        occupied = {p.finished_at for p in self.history}
+        while at in occupied:
+            at = math.nextafter(at, math.inf)
+        return at
+
     def record(self, probe, *, used_compat=False, cli_version='', native_url=False, review=False):
         if self.login != auth_signature(self.home):
             return
@@ -451,8 +553,10 @@ class AutoProbe:
             probe.detail = f"线路 {route} · {probe.target} · CLI {cli_version}\n" + probe.detail
         if used_compat:
             probe.detail = '系统限制符号链接，本批沿用原登录目录，可能包含全局 AGENTS.md 指令。\n' + probe.detail
-        probe.finished_at = probe.finished_at or time.time()
-        provider = (probe.source.provider or 'openai', probe.target)
+        if probe.filtered_reply:
+            probe.detail = '回填已过滤越界数字或规范前导零，原始数字已保留。\n' + probe.detail
+        probe.finished_at = self._unique_time(probe.finished_at or time.time())
+        provider = (probe.source.provider or 'openai', probe.target.casefold())
         if probe.status == '模型不可用':
             self.paused_providers.add(provider)
         elif probe.winner:
@@ -502,7 +606,7 @@ class AutoProbe:
         """仅新版批次参与当前对话的灯色、完成时间与首行置顶。"""
         if thread:
             return max((p for p in self.history if not p.legacy and p.source.thread == thread
-                        and (target is None or p.target == target)
+                        and (target is None or p.target.casefold() == target.casefold())
                         and (provider is None or (p.source.provider or 'openai') == (provider or 'openai'))
                         and (p.reason != REVIEW or p.reviewed)
                         and (p.attempts or p.reason in INSTALL_REASONS.values() or p.preflight_failed)
@@ -683,7 +787,7 @@ class AutoProbe:
                 raise ProbeError('登录异常', '无法确认 ChatGPT 订阅，未发请求。')
             if not target:
                 raise ProbeError('已跳过', '模型 ID 不可用，未发起请求。')
-            if (provider or 'openai', target) in self.paused_providers:
+            if (provider or 'openai', target.casefold()) in self.paused_providers:
                 raise ProbeError('已跳过', '该线路的模型不可用，未发请求。')
             self.task = Detection(effort=effort, home=self.home, provider=provider, guard_action=mode, target=target)
             self.running.attempts = 1
@@ -709,7 +813,7 @@ class AutoProbe:
                 self.error = '暂时无法读取桌面轮次，等待读取恢复。'
             self.future = None
         if self.enabled and self.future is None:
-            self.future = self.pool.submit(self.source.scan)
+            self.future = self.pool.submit(self.source.scan, self.last_daily if self.daily else None)
         if self.task:
             self._poll_result()
         if self.guard.enabled:
@@ -721,7 +825,7 @@ class AutoProbe:
             self.running = self.queue.popleft()
             try:
                 source = self.running.source
-                if (source.provider or 'openai', self.running.target) in self.paused_providers:
+                if (source.provider or 'openai', self.running.target.casefold()) in self.paused_providers:
                     # 不重复发请求，也不让跳过记录冲掉原始错误与数字样本。
                     self.running = None
                     return

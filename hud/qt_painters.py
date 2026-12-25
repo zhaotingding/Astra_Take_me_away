@@ -278,13 +278,16 @@ class HUDPainting:
         if probe.signal == 'match':
             return self.ui('模型一致'), '#067341' if strong else '#99edb7', strong
         if probe.signal == 'mismatch':
-            return self.ui('模型不一致'), '#db1427' if strong else '#ffa6af', strong
+            return self.ui('模型不一致' if strong else '疑似不一致'), '#db1427' if strong else '#ffa6af', strong
+        if probe.signal == 'retry':
+            return self.ui('可重试'), '#ffdb53', False
         return self.ui('模型存疑'), '#ffdb53', False
 
     def _badge_width(self, text, narrow):
         # 宽栏按最长标签留位，切换判定或额度档位时速度不左右跳。
         fm = QFontMetricsF(self._font(9 if narrow else 11, bold=True))
-        return math.ceil(fm.horizontalAdvance(text if narrow else self.ui('模型不一致'))) + (4 if narrow else 7)
+        widest = max(fm.horizontalAdvance(self.ui(t)) for t in ('模型不一致', '疑似不一致', '模型存疑'))
+        return math.ceil(fm.horizontalAdvance(text) if narrow else widest) + (4 if narrow else 7)
 
     def _paint_small_probe(self, p, badge, left, cy, narrow=False):
         text, color, dark = badge
@@ -639,13 +642,14 @@ class HUDPainting:
     @staticmethod
     def _lamp_color(state, theme):
         colors = {'match': ('#37ff9e', '#00875b'), 'mismatch': ('#ff3148', '#d21432'),
+                  'likely_match': ('#acf2bf', '#378356'), 'likely_mismatch': ('#ffadb4', '#b74e60'),
                   'retry': ('#ffda37', '#966900')}
         if state == 'uncertain':
             state = 'retry'
         return colors[state][0 if theme['dark'] else 1] if state in colors else theme['muted']
 
     def _paint_match_lamp(self, p, center, state, theme):
-        lit = state in ('match', 'mismatch', 'retry', 'uncertain')
+        lit = state in ('match', 'mismatch', 'likely_match', 'likely_mismatch', 'retry', 'uncertain')
         color = self._lamp_color(state, theme)
         p.save()
         p.translate(center)
@@ -874,11 +878,12 @@ class HUDPainting:
         monitor = snap['watch']
         latest = self._latest_probe()
         running = self.auto_probe.running
-        same_target = (running and running.source.thread == self.thread
-                       and running.target == monitor.get('probe_model', running.target))
+        same_target = (running and running.source.thread == self.thread and monitor.get('turn')
+                       and running.target.casefold() == (monitor.get('probe_model') or '').casefold()
+                       and (running.source.provider or 'openai') == (monitor.get('provider') or 'openai'))
         testing = same_target and running.reason in INSTALL_REASONS.values()
         reviewing = same_target and running.reason == REVIEW
-        signal = latest.signal if latest and not testing else 'idle'
+        signal = latest.lamp if latest and not testing else 'idle'
         ink = self._lamp_color(signal, theme)
         title = latest.verdict if signal != 'idle' else latest.status if latest else '暂无结果'
         if testing:

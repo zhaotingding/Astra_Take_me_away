@@ -796,12 +796,12 @@ class RuntimeEngine:
                     self.proposed_samples = 1
                 else:
                     self.proposed_samples += 1
-                # 前台文档当前标题唯一且与 IPC 无冲突时，首帧即可确认。
-                # 仅有页眉、旧别名、同名消歧或 IPC 单独推断时仍等待稳定帧。
+                # 切换时首帧可能仍是上一窗口的标题。唯一文档连续两帧一致就确认，
+                # 其余来源仍要求至少 250 ms 的稳定期。
                 ids = self.ipc.get('ids', ())
                 ipc_ok = ident in ids if self.ipc.get('connected') else not ids
                 direct = reason == UNIQUE_DOCUMENT and ipc_ok
-                if direct or (self.proposed_samples >= 2 and time.monotonic() - self.proposed_at >= 0.25):
+                if self.proposed_samples >= 2 and (direct or time.monotonic() - self.proposed_at >= 0.25):
                     self.confirmed_thread = ident
                     self.bind(ident)
                     self.proposed = None
@@ -816,6 +816,7 @@ class RuntimeEngine:
         else:
             self.loading = True
             self.confirmed_thread = None
+            self.proposed = None
 
     def poll_logs_once(self):
         if self.closed:

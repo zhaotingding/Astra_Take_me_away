@@ -42,6 +42,14 @@ class PanelTests(unittest.TestCase):
         self.win.deleteLater()
         self.app.sendPostedEvents(None, QEvent.DeferredDelete)
 
+    def load_turn(self, model=TARGET, provider=''):
+        tail = SessionTelemetry(Path('unused'), self.win.thread)
+        tail.consume(dict(type='event_msg',payload=dict(type='task_started', turn_id='current')))
+        tail.consume(dict(type='turn_context',payload=dict(model=model,effort='high',turn_id='current',
+                                                           model_provider=provider)))
+        self.win.accept_tail(tail)
+        self.win.model_watch[1]['provider'] = provider
+
     def click_region(self, name):
         self.win.draw()
         self.win.repaint()
@@ -274,6 +282,7 @@ class PanelTests(unittest.TestCase):
 
     def test_manual_preflight_failure_visible_and_saved_without_request(self):
         import json
+        self.load_turn(provider='custom')
         auto = self.win.auto_probe
         auto.home.mkdir(exist_ok=True)
         (auto.home/'auth.json').touch()
@@ -408,8 +417,56 @@ class PanelTests(unittest.TestCase):
         p.inputs[0].setPlainText('1 2 3')
         self.assertTrue(p.dubias_compare.isHidden())
 
+    def test_review_keeps_library_scores_separate_and_raw_numbers_recoverable(self):
+        from auto_probe import Probe, Turn, REVIEW
+        from dubias_local import target_stats
+        import time
+        self.load_turn('sol')
+        t = Turn('local','t',1,False,'low','openai','sol')
+        p = Probe(t, REVIEW, target='sol', attempts=1, initial_signal='uncertain', review_of=time.time()-60)
+        digits = ' '.join(str(i) for i in range(1,295))
+        slots = [dict(text=digits, expected_count=295, raw='356 '+digits if i==0 else '', issue='') for i in range(3)]
+        p.ranked(dict(used=3, ranked=[('sol',.99),('astra',.01)],samples=slots,
+                      target_stats=target_stats('sol',[('sol',99),('astra',1)],89)))
+        p.bank_score = dict(model='astra',percent=98.6,uncertain=False,
+                            target_stats=target_stats('sol',[('astra',98.6),('sol',1.4)],83))
+        p.bank_reply = dict(set='1-2-3',answers=[digits]*3)
+        self.win.auto_probe.record(p)
+        self.click_region('model-probe')
+        panel = self.win._watch_dialog
+        state = self.win.build_status_payload()['fingerprint']
+        self.assertEqual(state['signal'],'uncertain')
+        self.assertIsNone(state['confidence'])
+        self.assertEqual(state['dubias']['model'],'sol')
+        self.assertEqual(state['modelbank']['model'],'astra')
+        item = panel.probe_records.topLevelItem(0)
+        self.assertEqual((item.text(4),item.text(6),item.text(7)),('astra','98.6%','双库冲突'))
+        panel.select_record(item,0)
+        self.app.processEvents()
+        table = panel.bank_history
+        self.assertGreaterEqual(table.viewport().height(),table.sizeHintForRow(0))
+        self.assertIn('双库冲突',panel.bank_status.text())
+        self.assertIn('双库冲突',panel.bank_summary.text())
+        self.assertIn('Dubias · sol',panel.bank_summary.text())
+        self.assertIn('Low',panel.bank_origin.text())
+        self.assertTrue(panel.bank_raw.isVisible())
+        self.assertEqual(panel.bank_inputs[0].toPlainText(),digits)
+        QTest.mouseClick(panel.bank_raw,Qt.LeftButton)
+        self.assertEqual(panel.bank_inputs[0].toPlainText(),'356 '+digits)
+        self.assertEqual(panel.bank_payload()['answers'][0],digits)
+        QTest.mouseClick(panel.bank_raw,Qt.LeftButton)
+        self.assertEqual(panel.bank_inputs[0].toPlainText(),digits)
+        self.win.set_language('en')
+        self.assertIn('Libraries disagree',panel.bank_summary.text())
+        self.load_turn('astra')
+        self.assertIsNone(self.win._latest_probe())
+        self.win.loading = True
+        self.win.load_target = self.win.confirmed_thread = 'local'
+        self.assertEqual(self.win.build_status_payload()['fingerprint']['signal'],'idle')
+
     def test_old_history_replays_only_locally_without_changing_it(self):
         import time
+        self.load_turn('sol')
         from auto_probe import Probe, Turn
         win=self.win
         slots=[dict(text='1 2 3 '*100,expected_count=300,issue='',raw='') for _ in range(3)]
@@ -671,6 +728,7 @@ class PanelTests(unittest.TestCase):
 
     def test_sample_view_follows_chat_preserves_edits_and_copies_by_slot(self):
         import time
+        self.load_turn()
         from auto_probe import Probe, Turn
         win = self.win
         def record(ident):
@@ -747,6 +805,7 @@ class PanelTests(unittest.TestCase):
         (win.meter.home/'auth.json').touch()
         auto = win.auto_probe
         auto.reset_login()
+        self.load_turn(provider='custom')
         win._check_install_probe({}, False)
         win._check_install_probe(watch, True)
         self.assertTrue(settings.contains('PendingProbe'))
@@ -766,6 +825,7 @@ class PanelTests(unittest.TestCase):
             self.assertFalse(QSettings(marker, QSettings.IniFormat).contains('PendingProbe'))
             auto.consider([Turn('local','current',time.time()+1,True,'high')])
             auto.tick()
+            win.draw()
             win.grab()
             self.assertIn('安装抽检中', drawn)
             auto.tick()
@@ -785,11 +845,11 @@ class PanelTests(unittest.TestCase):
             auto.tick()
             auto.tick()
             win.grab()
-            self.assertIn('不一致 · 较为可信', drawn)
+            self.assertIn('疑似不一致', drawn)
             self.assertEqual(detect.call_count, 2)
             self.click_region('model-probe')
             row = win._watch_dialog.probe_records.topLevelItem(0)
-            self.assertEqual((row.text(2), row.text(7)), ('更新抽检', '不一致 · 较为可信'))
+            self.assertEqual((row.text(2), row.text(7)), ('更新抽检', '疑似不一致'))
 
     def test_disabled_probes_discard_install_event(self):
         from PySide6.QtCore import QSettings
@@ -1075,6 +1135,7 @@ class PanelTests(unittest.TestCase):
 
     def test_legacy_results_are_history_only_in_hud_and_both_tabs(self):
         import time
+        self.load_turn()
         from auto_probe import Probe, Turn, probe_time
         from PySide6.QtGui import QPainter
         win = self.win
@@ -1124,7 +1185,11 @@ class PanelTests(unittest.TestCase):
         w.loading = True
         w.error = '日志读取失败 · FileNotFoundError'
         panel.refresh()
-        self.assertIs(w._latest_probe(), p)
+        self.assertIsNone(w._latest_probe())
+        self.assertEqual(w._probe_signal(), 'idle')
+        self.assertIsNone(w.build_status_payload()['fingerprint']['last_at'])
+        self.assertEqual(panel.probe_records.topLevelItem(0).text(4), p.winner)
+        self.assertFalse(panel.probe_records.topLevelItem(0).font(0).bold())
         self.assertIn('历史抽检', panel.probe_status.text())
         self.assertIn('本地日志', panel.route_hint.text())
         self.assertFalse(panel.run_btn.isEnabled())
@@ -1163,6 +1228,7 @@ class PanelTests(unittest.TestCase):
         panel = win._watch_dialog
         for thread, expected in (('local', manual), ('other', other)):
             win.thread = thread
+            self.load_turn()
             win.draw()
             drawn = []
             class Capture(QPainter):

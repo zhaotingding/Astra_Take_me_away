@@ -75,6 +75,30 @@ def valid_bank_reply(value):
     return True
 
 
+def _bank_answers(bank_set, samples):
+    """只处理可追溯的数字序列。正常原文不截短，不从解释性文本中抓取数字。"""
+    if len(samples) != PROBE_COUNT:
+        return None
+    answers = []
+    for sample in samples:
+        raw = sample['rawText']
+        if (sample['state'] not in ('complete', 'truncated') or not isinstance(raw, str)
+                or len(raw) > 12000 or not re.fullmatch(r'[0-9\s,，、\[\];；]+', raw)):
+            return None
+        digits = re.findall('[0-9]+', raw)
+        if len(digits) > 1000 or any(len(n) > 4 for n in digits):
+            return None
+        numbers = [int(n) for n in digits if 1 <= int(n) <= 355]
+        if len(numbers) != len(digits) or any(len(n) > 3 for n in digits):
+            # 越界/补零仅在与本地解析的同槽计分序列吻合时才允许清理。
+            if numbers[:sample['expectedCount']] != sample['scoredNumbers']:
+                return None
+            raw = ' '.join(map(str, numbers))
+        answers.append(raw)
+    reply = dict(set=bank_set, answers=answers)
+    return reply if valid_bank_reply(reply) else None
+
+
 def pasted_samples(blocks):
     result = []
     for i, block in enumerate(blocks, 1):
@@ -167,7 +191,8 @@ def target_stats(target, candidates, total):
     for rank, (name, percent) in enumerate(candidates, 1):
         key = name.casefold()
         # 上游将这两个型号列作一个候选，不能将组概率解释为单个型号的概率。
-        shared = key in ('gpt-6-astra', 'gpt-6-astra/6.1-sol') and target in ('gpt-6-astra', 'gpt-6.1-sol')
+        shared = (key in ('gpt-6-astra', 'gpt-6-astra/6.1-sol')
+                  and target in ('gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-astra/6.1-sol'))
         if key == target or shared:
             return dict(rank=rank, percent=percent, total=total, shown=len(candidates), shared=shared)
     return dict(rank=None, percent=None, total=total, shown=len(candidates), shared=False)
@@ -255,15 +280,13 @@ def _storage_error(step, exc):
     return ProbeError('隔离失败', f'{step}失败（{code}），{hint}。未发起抽检。')
 
 
-def _probe_home(home, workspace, *, private=False):
+def _probe_home(home, workspace):
     # --ignore-user-config 只跳过 config.toml。全局指令仍由 CODEX_HOME 单独发现。
     try:
         document = next((name for name in ('AGENTS.override.md', 'AGENTS.md')
                          if (home/name).is_file() and (home/name).stat().st_size), None)
     except OSError as exc:
         raise _storage_error('检查全局指令文件', exc) from exc
-    if not document and not private:
-        return home, False
     profile = workspace / 'profile'
     try:
         profile.mkdir()
@@ -442,10 +465,10 @@ class Detection:
                        'PROGRAMFILES', 'HOMEDRIVE', 'HOMEPATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'}
             env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
             if not self.manual:
-                if self.bank_set:
+                if not self.hello:
                     env['ASTRA_BANK_NUMBERS_ONLY'] = '1'
                 env.update(provider_env)
-                profile, self.used_compat = _probe_home(home, Path(self.temp.name), private=bool(guard_action or self.bank_set))
+                profile, self.used_compat = _probe_home(home, Path(self.temp.name))
                 if guard_action and profile != home:
                     self.private_profile = profile
                 env['CODEX_HOME'] = str(profile)
@@ -477,10 +500,7 @@ class Detection:
             # 回填只用数字原文，避免把 Dubias 裁剪过的计分序列作为原始回复。
             try:
                 samples = json.loads(raw)['rounds'][0]['samples']
-                reply = dict(set=self.bank_set, answers=[s['rawText'] for s in samples
-                             if s['state'] in ('complete','truncated')])
-                if len(samples) == PROBE_COUNT and valid_bank_reply(reply):
-                    self.bank_reply = reply
+                self.bank_reply = _bank_answers(self.bank_set, samples)
             except (ValueError, IndexError, KeyError, TypeError):
                 self.bank_reply = None
         return read_result(raw, self.proc.returncode, self.target)

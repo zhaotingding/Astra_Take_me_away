@@ -219,6 +219,11 @@ class ComposerWindowTests(unittest.TestCase):
                 w.loading = False
                 probe = Probe(Turn('a','t',1,False,'high'), '每日首轮', attempts=1, finished_at=2)
                 w.auto_probe.history.append(probe)
+                from telemetry import SessionTelemetry
+                tail = SessionTelemetry(Path('unused'),'a')
+                tail.consume(dict(type='event_msg',payload=dict(type='task_started',turn_id='t')))
+                tail.consume(dict(type='turn_context',payload=dict(turn_id='t',model=TARGET,effort='high')))
+                w.accept_tail(tail)
                 for gap in (440, 155):
                     w.accept_frames(self.frame(gap))
                     strip = w.composer_strip
@@ -232,14 +237,22 @@ class ComposerWindowTests(unittest.TestCase):
                             return super().drawText(*args)
                     for winner, confidence, label, tint in (
                             (TARGET, .99, '模型一致', '#067341'), (TARGET, .80, '模型一致', '#99edb7'),
-                            ('other', .99, '模型不一致', '#db1427'), ('other', .80, '模型不一致', '#ffa6af'),
+                            ('other', .99, '模型不一致', '#db1427'), ('other', .80, '疑似不一致', '#ffa6af'),
                             ('other', .54, '模型存疑', '#ffdb53')):
                         probe.ranked(dict(used=3, ranked=[(winner,confidence), ('next',1-confidence)]))
+                        probe.reason, probe.bank_score = '每日首轮', None
+                        if winner == 'other' and confidence == .99:
+                            from auto_probe import REVIEW
+                            from dubias_local import target_stats
+                            probe.reason, probe.initial_signal = REVIEW, 'mismatch'
+                            probe.target_stats = target_stats(TARGET,[('other',99),(TARGET,1)],89)
+                            probe.bank_score = dict(model='other',percent=99,uncertain=False,
+                                target_stats=target_stats(TARGET,[('other',99),(TARGET,1)],83))
                         with patch.object(w,'update') as repaint:
                             w.draw()
                             self.assertTrue(repaint.called)
                         if w.ui.en:
-                            label = {'模型一致': 'Match', '模型不一致': 'Mismatch', '模型存疑': 'Uncertain'}[label]
+                            label = {'模型一致': 'Match', '模型不一致': 'Mismatch', '疑似不一致': 'Possible diff', '模型存疑': 'Uncertain'}[label]
                         self.assertEqual(w._small_probe_badge()[:2], (label, tint))
                         texts.clear()
                         sample = QImage(*strip.size, QImage.Format_RGB32)

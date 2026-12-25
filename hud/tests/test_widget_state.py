@@ -210,7 +210,7 @@ class WidgetStateTests(unittest.TestCase):
     def test_late_poll_and_error_do_not_pollute_new_chat(self):
         w=self.widget();w.q.put(('polled',(1,'old')));w.q.put(('load_error',(1,'old failure')));w.pump()
         self.assertIsNone(w.tail);self.assertIsNone(w.error)
-    def test_unique_document_switches_immediately_but_alias_and_conflict_wait(self):
+    def test_unique_document_confirms_second_frame_but_alias_and_conflict_wait(self):
         for title, connected, ids, immediate in [('乙', False, [], True), ('乙', True, [], False),
                                                 ('乙', True, [B], True), ('乙', True, [A], False),
                                                 ('旧乙', False, [], False)]:
@@ -222,12 +222,28 @@ class WidgetStateTests(unittest.TestCase):
                 w.proposed = None
                 w.bind = Mock()
                 w._route_frame(dict(hwnd=1, document_title=title))
+                w.bind.assert_not_called()
+                self.assertIsNone(w.confirmed_thread)
+                w._route_frame(dict(hwnd=1, document_title=title))
                 if immediate:
                     w.bind.assert_called_once_with(B)
                     self.assertEqual(w.confirmed_thread, B)
                 else:
                     w.bind.assert_not_called()
                     self.assertIsNone(w.confirmed_thread)
+
+    def test_single_stale_frame_never_binds_previous_document(self):
+        w = self.widget()
+        w.proposed = None
+        w.thread = w.load_target = w.confirmed_thread = A
+        w.sessions = [dict(id=A,name='甲'),dict(id=B,name='乙')]
+        w.ipc = dict(connected=False,ids=[])
+        w.bind = Mock()
+        for title in ('乙','甲','乙','','乙'):
+            w._route_frame(dict(hwnd=1,document_title=title))
+        w.bind.assert_not_called()
+        w._route_frame(dict(hwnd=1,document_title='乙'))
+        w.bind.assert_called_once_with(B)
 
     def test_switch_keeps_window_visible_and_waits_for_stable_identity(self):
         w=self.widget();w.sessions=[dict(id=A,name='甲'),dict(id=B,name='乙')]

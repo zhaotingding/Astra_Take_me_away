@@ -566,7 +566,8 @@ class ModelPanel(QDialog):
         if widget is self.bank_origin and probe.bank_score and 'model' in probe.bank_score:
             picked = probe.bank_score['model']
         caption = (self.ui('触发对话') + '  ' + title + '   ·   ' + self.ui('请求模型') + '  ' + model
-                   + '   ·   ' + self.ui('指纹首选') + '  ' + picked)
+                   + ' / ' + effort_text(probe.source.effort) + ' / ' + (probe.source.provider or 'openai')
+                   + '   ·   ' + self.ui(probe.reason) + '   ·   ' + self.ui('指纹首选') + '  ' + picked)
         if widget.text() != caption:
             widget.setText(caption)
         widget.setToolTip(title + '\n' + thread)
@@ -832,6 +833,8 @@ class ModelPanel(QDialog):
                 self.pending_probe.samples = exc.samples if isinstance(exc, ProbeError) else None
         else:
             if self.pending_probe:
+                if self.bank_one_click:
+                    self.pending_probe.bank_score = task.bank_score
                 self.pending_probe.ranked(result)
             elif task.manual:
                 if self.sample_source:
@@ -1037,7 +1040,7 @@ class ModelPanel(QDialog):
         for index, width in enumerate((82, 130, 68, 63, 111, 43, 57, 114, 113)):
             table.setColumnWidth(index, width)
         table.headerItem().setToolTip(5, '新版每批 3 次，显示有效组数 / 3。旧版单组排名和缺失数据单独标记。')
-        table.headerItem().setToolTip(6, '第一候选的库内校准概率，缺失时显示 —')
+        table.headerItem().setToolTip(6, '复核行显示 ModelBank 首选概率，其余显示 Dubias 首选概率。')
         table.headerItem().setToolTip(7, GRADE_RULE)
         table.setMinimumHeight(108)
         return table
@@ -1089,7 +1092,7 @@ class ModelPanel(QDialog):
                 today = time.strftime('%Y-%m-%d')
                 hint = ('今日首轮已触发。' if auto.last_daily == today else '等待今日首轮。') + hint
         provider = visible_watch(self.host).get('provider') or 'openai'
-        if enabled and (provider, target) in auto.paused_providers:
+        if enabled and (provider, target.casefold()) in auto.paused_providers:
             hint = f'{provider} · {target} · model_not_found · 仅暂停该模型，手动抽测成功后恢复。'
         self.ui.set(self.auto_hint, '演示模式不启动自动抽检。' if self.host._demo_mode else auto.history_error or auto.error or hint)
         if auto.running and auto.running.reason == REVIEW:
@@ -1123,7 +1126,11 @@ class ModelPanel(QDialog):
         self.show_origin(self.bank_origin, self.bank_source)
         summary = f'{len(items)} 条' if items else '暂无抽检记录'
         if latest:
-            summary += ' · 本对话历史抽检' if self.host.loading or self.host.error else ' · 首行对应浮窗'
+            summary += ' · 首行对应浮窗'
+        elif (self.host.thread == self.host.confirmed_thread == self.host.load_target
+              and any(p.source.thread == self.host.thread for p in auto.history)
+              and (self.host.loading or self.host.error)):
+            summary += ' · 本对话历史抽检'
         elif not self.host.loading and any(p.legacy and p.source.thread == self.host.thread for p in auto.history):
             summary += ' · 旧版记录仅供查看'
         elif items:
@@ -1139,7 +1146,7 @@ class ModelPanel(QDialog):
                  self.chat_name(p), p.reason,
                  effort_text(p.source.effort), p.decision_model if p.reviewed else p.status, p.samples_text,
                  f"{p.bank_score['percent']:.1f}%" if p.reviewed else p.confidence_text,
-                 p.verdict, p.signal, p.source.thread, p.target, '抽检模型 · ' + (p.target or '—') + '\n' + p.explanation) for p in items]
+                 p.verdict, p.lamp, p.source.thread, p.target, '抽检模型 · ' + (p.target or '—') + '\n' + p.explanation) for p in items]
         if self.last_rows == rows:
             return
         for table in (self.auto_table, self.probe_records):
@@ -1224,8 +1231,11 @@ class ModelPanel(QDialog):
         divider.setObjectName('rule')
         line.addWidget(divider)
         self.bank_info = label('手动样本', 'section')
+        self.bank_raw = button('看原始数字', self.toggle_bank_raw)
+        self.bank_raw.setCheckable(True)
+        self.bank_raw.hide()
         self.bank_clear = button('清空输入', self.clear_bank_inputs)
-        line.addLayout(horizontal(self.bank_info, None, self.bank_clear))
+        line.addLayout(horizontal(self.bank_info, None, self.bank_raw, self.bank_clear))
         self.bank_origin = label('', 'field', True)
         self.bank_origin.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.bank_origin.hide()
@@ -1238,7 +1248,7 @@ class ModelPanel(QDialog):
         line.addLayout(horizontal(self.bank_score, None, self.bank_hint))
         self.bank_summary = label('', 'field', True)
         line.addWidget(self.bank_summary)
-        line.addWidget(label('手动原题按 Dubias 判定。自动复核单独记录，两次结论冲突时保留存疑。', 'sub', True))
+        line.addWidget(label('双库冲突、目标收录不明时保留存疑。只有首测和复核都支持不一致时才亮大红灯。', 'sub', True))
         line.addStretch()
         return box
 
@@ -1247,6 +1257,7 @@ class ModelPanel(QDialog):
         loaded = bool(self.bank_text)
         checked = self.bank_confirm.isChecked()
         saved = bool(self.bank_source and self.bank_source.bank_reply)
+        self.bank_raw.setVisible(bool(saved and self.bank_source.filtered_reply and not self.task))
         ready = bool(self.bank_payload())
         filled = any(e.toPlainText().strip() for e in self.bank_inputs)
         busy = bool(self.task)
@@ -1357,7 +1368,6 @@ class ModelPanel(QDialog):
         first = self.bank_key is None
         self.bank_key = key
         self.bank_history.clear()
-        self.bank_history.setFixedHeight(36 + 25*min(3, len(rows)))
         self.bank_history.setVisible(bool(rows))
         self.ui.set(self.bank_count, f'{len(rows)} 条 · 点击回看' if rows else '暂无记录')
         for p in rows:
@@ -1372,6 +1382,11 @@ class ModelPanel(QDialog):
             item.setToolTip(2, self.ui('抽检模型 · ' + p.target + '\n' + winner + '  ' + confidence))
             item.setToolTip(4, self.ui(p.explanation))
             self.bank_history.addTopLevelItem(item)
+        if rows:
+            # 横向滚动条也占用视口，按当前字体和系统缩放保证前三行完整可读。
+            table = self.bank_history
+            chrome = table.header().sizeHint().height() + table.horizontalScrollBar().sizeHint().height()
+            table.setFixedHeight(chrome + 2*table.frameWidth() + max(25, table.sizeHintForRow(0))*min(3, len(rows)))
         if select is None and first and not self.bank_text:
             select = next((p for p in rows if p.source.thread == self.host.thread), None)
         if select is not None:
@@ -1394,6 +1409,8 @@ class ModelPanel(QDialog):
         self.bank_confirm.setChecked(False)
         self.bank_questions.clear()
         self.bank_source = p
+        self.bank_raw.setChecked(False)
+        self.ui.set(self.bank_raw, '看原始数字')
         self.show_origin(self.bank_origin, p)
         self.bank_compare.render(p, self.replays.get(p.finished_at))
         reply = p.bank_reply
@@ -1403,7 +1420,8 @@ class ModelPanel(QDialog):
             edit.setPlainText(value)
             edit.blockSignals(False)
         self.update_counts(self.bank_inputs, self.bank_copies, self.bank_labels)
-        self.ui.set(self.bank_info, '原始回复 · ' + probe_time(p.finished_at) if reply else '本批样本 · ' + probe_time(p.finished_at))
+        kind = '已过滤的回填数字' if p.filtered_reply else '原始回复' if reply else '本批样本'
+        self.ui.set(self.bank_info, kind + ' · ' + probe_time(p.finished_at))
         self.ui.set(self.bank_status, '对应题组 ' + reply['set'] if reply else f'{p.status} · 本批无法整组回填，请检查下方状态。')
         self.ui.set(self.bank_copy, '复制三组回复 JSON · 回官网查看结果')
         self.ui.set(self.bank_summary, f'Dubias 本地 · {p.status} · {p.confidence_text}' if p.winner else p.detail)
@@ -1411,15 +1429,30 @@ class ModelPanel(QDialog):
             score = p.bank_score
             if 'model' in score:
                 note = ' · 置信度不足' if score['uncertain'] else ''
-                self.ui.set(self.bank_status, f"ModelBank  ·  {score['model']}   {score['percent']:.1f}%{note}")
+                verdict = p.decision_block or p.verdict
+                self.ui.set(self.bank_status, f"{verdict}  ·  ModelBank  ·  {score['model']}   {score['percent']:.1f}%{note}")
             else:
                 self.ui.set(self.bank_status, BANK_ERRORS[score['error']] if reply else f'{p.status} · {p.detail}')
             self.ui.set(self.bank_summary, f'Dubias  ·  {p.status}   {p.confidence_text}' if p.winner else 'Dubias · ' + p.status)
         if p.reason == REVIEW:
             self.ui.set(self.bank_summary, p.explanation)
             if not p.reviewed:
-                self.ui.set(self.bank_status, '复核未完成，保留原抽检结果。')
+                self.ui.set(self.bank_status, '复核未完成，保留原抽检结果。' + ('\n' + p.detail if p.detail else ''))
+        elif p.decision_block or p.filtered_reply:
+            self.ui.set(self.bank_summary, p.explanation)
         self.bank_controls(None)
+
+    def toggle_bank_raw(self, checked):
+        p = self.bank_source
+        if not p or not p.filtered_reply:
+            return
+        for edit, slot, reply in zip(self.bank_inputs, p.samples, p.bank_reply['answers']):
+            edit.blockSignals(True)
+            edit.setPlainText((slot['raw'] or reply) if checked else reply)
+            edit.blockSignals(False)
+        self.ui.set(self.bank_raw, '看回填数字' if checked else '看原始数字')
+        self.ui.set(self.bank_info, ('原始数字' if checked else '已过滤的回填数字') + ' · ' + probe_time(p.finished_at))
+        self.update_counts(self.bank_inputs, self.bank_copies, self.bank_labels)
 
     def clear_bank_inputs(self):
         self.bank_source = None

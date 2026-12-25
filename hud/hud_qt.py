@@ -1350,11 +1350,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         value['quota_guard'] = dict(modes=dict(auto.guard.modes), due=dict(auto.guard.due),
                                     interval=auto.guard.interval, last_poll=self.guard_poller.last_read,
                                     running=bool(auto.guard_batch), error=auto.guard.error or self.guard_poller.error)
-        value['fingerprint'] = dict(signal=latest.signal if latest else 'idle',
-                                    last_at=latest.finished_at if latest else None,
-                                    used=latest.used if latest else None,
-                                    grade=latest.confidence_grade if latest else '',
-                                    confidence=latest.confidence if latest else None)
+        value['fingerprint'] = latest.snapshot() if latest else dict(
+            signal='idle', last_at=None, used=None, grade='', confidence=None, source=None)
         # 标记窗口的实际可见性，避免把“已设为展开”误当成“可见”。
         for name, surface in (('hud', self), ('model_panel', self._watch_dialog)):
             if not surface or not surface.isVisible() or surface.isMinimized():
@@ -1384,7 +1381,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             if not model or watch.get('state') == 'conflict':
                 return None
             return self.auto_probe.latest(self.thread, model, watch.get('provider', ''))
-        return self.auto_probe.latest(self.thread)
+        # 未读到当前轮次时仅在历史表中回看，不让固定型号或旧线路给主灯背书。
+        return None
 
     def _probe_signal(self):
         probe = self._latest_probe()
@@ -1426,8 +1424,9 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         else:
             self._paint_expanded(p, w, h, snap, theme)
 
-        signal = self._probe_signal()
-        if self._display_state == 'compact' and signal in ('mismatch', 'retry', 'uncertain'):
+        probe = self._latest_probe() if self._display_state == 'compact' else None
+        if probe and probe.signal in ('mismatch', 'retry', 'uncertain'):
+            signal = probe.lamp
             p.setPen(QPen(QColor(self._lamp_color(signal, theme)), 2.5, Qt.SolidLine, Qt.RoundCap))
             p.drawLine(QPointF(w/2-13, h-3), QPointF(w/2+13, h-3))
 

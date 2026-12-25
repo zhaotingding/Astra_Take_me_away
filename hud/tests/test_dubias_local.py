@@ -15,6 +15,20 @@ from astra_watch import TARGET
 
 
 class DetectionTests(unittest.TestCase):
+    def test_bank_reply_filters_only_verified_numeric_outliers_without_truncation(self):
+        from dubias_local import _bank_answers
+        digits = list(range(1,295))
+        sample = dict(state='complete', rawText='356, ' + ', '.join(map(str,digits)),
+                      scoredNumbers=digits, expectedCount=295)
+        good = dict(sample,rawText='1 2 3 '*100)
+        clean = _bank_answers('1-2-3',[sample,good,good])
+        self.assertEqual(clean['answers'][0],' '.join(map(str,digits)))
+        self.assertEqual(clean['answers'][1],good['rawText'])
+        self.assertTrue(sample['rawText'].startswith('356'))
+        for bad in [dict(sample,rawText='private '+sample['rawText']),
+                    dict(sample,scoredNumbers=digits[::-1]),dict(sample,state='failed')]:
+            self.assertIsNone(_bank_answers('1-2-3',[bad,good,good]))
+
     def test_invalid_or_missing_model_stops_before_starting_a_process(self):
         with patch('dubias_local.subprocess.Popen') as spawn:
             for invalid in ('', '--model', 'two words', 'https://example.org'):
@@ -45,6 +59,7 @@ class DetectionTests(unittest.TestCase):
                 file = Path(args[args.index('--challenges')+1])
                 self.assertEqual(json.loads(file.read_text(encoding='utf8')),questions)
                 self.assertNotIn('ASTRA_REPLACE_REJECTED_SAMPLE',spawn.call_args.kwargs['env'])
+                self.assertEqual(spawn.call_args.kwargs['env']['ASTRA_BANK_NUMBERS_ONLY'],'1')
                 self.assertEqual(args[args.index('--parallel')+1],'3')
                 self.assertEqual(args[args.index('--retries')+1],'0')
                 answers = [', '.join([str(i)]*(q['expected_count']+1)) for i,q in enumerate(questions,1)]
@@ -348,7 +363,8 @@ class DetectionTests(unittest.TestCase):
             home = Path(folder.name)
             (home/'auth.json').touch()
             task = Detection(effort='high', home=home, target='Vendor/Test-2')
-            self.assertEqual(Path(spawn.call_args.kwargs['env']['CODEX_HOME']), home)
+            self.assertEqual(Path(spawn.call_args.kwargs['env']['CODEX_HOME']),Path(task.temp.name)/'profile')
+            self.assertEqual(spawn.call_args.kwargs['env']['ASTRA_BANK_NUMBERS_ONLY'],'1')
             self.assertEqual(spawn.call_args.kwargs['env']['ASTRA_REPLACE_REJECTED_SAMPLE'], '1')
             self.addCleanup(task.close)
             argv = spawn.call_args.args[0]
@@ -439,10 +455,10 @@ class DetectionTests(unittest.TestCase):
             self.addCleanup(task.close)
             self.assertNotIn('CODEX_HOME', spawn.call_args.kwargs['env'])
 
-    def test_absent_or_empty_instructions_need_no_link(self):
+    def test_absent_or_empty_instructions_without_link_permission_still_work(self):
         with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
                 patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn, \
-                patch.object(Path, 'symlink_to', side_effect=AssertionError('must not link')) as link:
+                patch.object(Path, 'symlink_to', side_effect=PermissionError()) as link:
             home = Path(folder)
             (home/'auth.json').touch()
             for name in (None, 'AGENTS.md', 'AGENTS.override.md'):
@@ -454,7 +470,7 @@ class DetectionTests(unittest.TestCase):
                     self.assertFalse(task.used_compat)
                 finally:
                     task.close()
-            link.assert_not_called()
+            self.assertEqual(link.call_count,3)
 
     def test_profile_creation_failure_never_starts_a_paid_probe(self):
         with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \

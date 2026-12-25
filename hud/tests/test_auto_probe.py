@@ -111,6 +111,7 @@ class AutoProbeTests(unittest.TestCase):
 
     def test_only_questionable_or_mismatched_triples_trigger_one_new_original_set(self):
         from auto_probe import REVIEW
+        from dubias_local import target_stats
         auto = self.auto
         auto.configure(False, True, 100)
         task = self.detect.return_value
@@ -122,7 +123,6 @@ class AutoProbeTests(unittest.TestCase):
             web.step.return_value = True
             web.started, web.used_compat = True, False
             web.bank_reply = dict(set='123-456-789', answers=['4 5 6 '*100]*3)
-            web.read.return_value = dict(used=3, ranked=[('beta', .8), ('gamma', .2)])
             for i, (top, score, bank_top, final) in enumerate([
                     ('beta', .97, None, 'match'), ('beta', .724, 'beta', 'match'),
                     ('gamma', .98, 'beta', 'uncertain'), ('gamma', .98, 'gamma', 'mismatch')]):
@@ -133,7 +133,11 @@ class AutoProbeTests(unittest.TestCase):
                 first = auto.history[0]
                 if bank_top:
                     bank.assert_called_once_with(effort='high', home=self.home, provider='custom', target='beta')
-                    web.bank_score = dict(model=bank_top, percent=99.1, uncertain=False)
+                    other = 'gamma' if bank_top == 'beta' else 'beta'
+                    web.read.return_value = dict(used=3, ranked=[(bank_top, .8), (other, .2)],
+                        target_stats=target_stats('beta', [(bank_top,80), (other,20)], 89))
+                    web.bank_score = dict(model=bank_top, percent=99.1, uncertain=False,
+                        target_stats=target_stats('beta', [(bank_top,99.1), (other,.9)], 83))
                     auto.tick()
                     self.assertEqual(auto.history[0].reason, REVIEW)
                     self.assertEqual(auto.history[0].review_of,first.finished_at)
@@ -152,6 +156,60 @@ class AutoProbeTests(unittest.TestCase):
             self.assertEqual(saved.history[0].review_of, saved.history[1].finished_at)
             self.assertFalse(saved.queue)
             self.assertEqual(self.detect.call_count,4)
+
+    def test_bank_disagreement_coverage_grade_and_status(self):
+        from auto_probe import REVIEW
+        from dubias_local import target_stats
+        t = Turn('chat','t',1,False,'low','openai','sol')
+        p = Probe(t, REVIEW, attempts=1, target='sol', initial_signal='uncertain', review_of=1)
+        for dubias, web, initial, lamp in [
+                ('sol','astra','uncertain','uncertain'), ('astra','sol','uncertain','uncertain'),
+                ('sol','sol','mismatch','uncertain'), ('sol','sol','uncertain','match'),
+                ('astra','astra','uncertain','likely_mismatch'), ('astra','astra','mismatch','mismatch')]:
+            p.initial_signal = initial
+            local = [(dubias,.99),('astra' if dubias == 'sol' else 'sol',.01)]
+            p.ranked(dict(used=3, ranked=local, target_stats=target_stats('sol',[(m,x*100) for m,x in local],89)))
+            p.bank_score = dict(model=web, percent=98.6, uncertain=False,
+                target_stats=target_stats('sol',[(web,98.6),('sol' if web == 'astra' else 'astra',1.4)],83))
+            self.assertEqual(p.lamp,lamp)
+            data = p.snapshot()
+            self.assertEqual(data['dubias']['confidence'],.99)
+            self.assertAlmostEqual(data['modelbank']['confidence'],.986)
+            if lamp == 'uncertain':
+                self.assertIsNone(data['confidence'])
+                self.assertIn('冲突',p.explanation)
+            else:
+                self.assertAlmostEqual(data['confidence'],.986)
+                self.assertEqual(data['source'],'modelbank')
+        for total in (1, 83, None):
+            p.bank_score['target_stats'] = target_stats('sol',[('astra',98.6)],total)
+            self.assertEqual(p.signal, 'uncertain')
+            self.assertIn('收录',p.explanation)
+        del p.bank_score['target_stats']
+        self.assertEqual(p.signal, 'uncertain')
+        p.reason = 'ModelBank 原题'
+        p.bank_score['model'] = 'sol'
+        self.assertEqual(p.signal,'uncertain')
+
+    def test_case_and_duplicate_timestamps_do_not_change_history(self):
+        from dubias_local import target_stats
+        t = Turn('chat','t',1,False,'low')
+        a = Probe(t, '手动三次', attempts=1, target='missing', finished_at=self.now)
+        a.ranked(dict(used=3, ranked=[('sol', .99)], covered=False))
+        b = Probe(t, '手动三次', attempts=1, target='Sol', finished_at=self.now)
+        b.ranked(dict(used=3, ranked=[('sol', .99)], target_stats=target_stats('Sol',[('sol',99)],89)))
+        self.auto.record(a)
+        self.auto.record(b)
+        self.assertGreater(b.finished_at,a.finished_at)
+        saved = self.make_probe()
+        self.assertEqual(saved.latest('chat','sol','openai').signal, 'match')
+        self.assertEqual(saved.latest('chat','missing','').signal, 'uncertain')
+        self.assertIsNone(saved.latest('chat','sol','custom'))
+        self.assertEqual(saved.latest('chat','sol').target, 'Sol')
+        saved.record(Probe(t,'手动三次',status='模型不可用',target='Sol',attempts=1))
+        self.assertIn(('openai','sol'), self.make_probe().paused_providers)
+        key = 'gpt-6-astra/6.1-sol'
+        self.assertTrue(target_stats(key,[(key,99)],89)['shared'])
 
     def test_review_failure_preserves_original_and_does_not_loop(self):
         auto = self.auto
@@ -378,7 +436,7 @@ class AutoProbeTests(unittest.TestCase):
             stream.write(json.dumps(dict(type='turn_context', payload=dict(turn_id=turn, effort='high', model=TARGET))) + '\n')
         self.assertEqual([t.effort for t in reader.scan()], ['high'])
         self.append(path, effort=None)
-        with patch('auto_probe.time.time', return_value=self.now+20):
+        with patch('auto_probe.time.time', return_value=self.now+91):
             t, = reader.scan()
         self.assertEqual(t.effort, '')
         self.auto.configure(False, True, 100)
@@ -386,6 +444,30 @@ class AutoProbeTests(unittest.TestCase):
         self.assertEqual(self.auto.history[0].status, '已跳过')
         self.assertFalse(self.auto.queue)
         self.detect.assert_not_called()
+
+    def test_context_before_start_and_delayed_context_only_schedule_once(self):
+        auto = self.auto
+        auto.configure(False, True, 100)
+        reader = auto.source = DesktopTurns(self.home, self.now - 10)
+        thread, path = self.create()
+        early, late = str(uuid4()),str(uuid4())
+        def context(ident, effort):
+            with path.open('a') as stream:
+                data = dict(turn_id=ident, model='Sol', effort=effort, model_provider='vendor')
+                stream.write(json.dumps(dict(type='turn_context',payload=data))+'\n')
+        context(early,'low')
+        self.assertEqual(reader.scan(), [])
+        self.append(path, turn=early, effort=None)
+        self.append(path, turn=late, effort=None)
+        auto.consider(reader.scan())
+        with patch('auto_probe.time.time',return_value=self.now+22):
+            self.assertEqual(reader.scan(),[])
+            context(late,'high')
+            auto.consider(reader.scan())
+            context(late,'low')
+            self.assertEqual(reader.scan(),[])
+        self.assertEqual([(p.source.thread,p.source.turn,p.source.effort,p.source.provider,p.target) for p in auto.queue],
+                         [(thread,early,'low','vendor','Sol'),(thread,late,'high','vendor','Sol')])
 
     def test_first_chat_waits_for_its_effort_across_threads(self):
         auto = self.auto
@@ -503,13 +585,14 @@ class AutoProbeTests(unittest.TestCase):
 
     def test_legacy_settings_enable_daily_unless_all_off(self):
         saved = json.loads(self.auto.path.read_text())
-        del saved['daily'], saved['last_daily']
+        del saved['daily'], saved['last_daily'], saved['review']
         for new, random in ((False,False), (True,False), (False,True), (True,True)):
             saved.update(new=new, random=random, percent=37)
             self.auto.path.write_text(json.dumps(saved))
             restored = self.make_probe()
             self.assertEqual((restored.new, restored.random, restored.percent), (new, random, 37))
             self.assertEqual(restored.daily, new or random)
+            self.assertEqual(restored.review_enabled, new or random)
 
     def test_demo_cannot_overwrite_settings_or_start_probes(self):
         self.auto.configure(False, False, 37)
@@ -784,16 +867,20 @@ class AutoProbeTests(unittest.TestCase):
                         self.assertIsNone(p.confidence)
 
     def test_confidence_grade_uses_unrounded_scores_and_keeps_direction(self):
-        for top, second, grade in ((.749999,.250001,''), (.75,.25,'较为可信'),
+        for top, second, grade in ((.569999,.070001,''),(.57,.07,'较为可信'),(.749999,.250001,''), (.75,.25,'较为可信'),
                                    (.789933345,.20955123,'较为可信'), (.95,.05,'较为可信'),
                                    (.950001,.049999,'相当可信'), (.995,.004,'相当可信')):
             for lead in (TARGET,'gpt-6.2-astra'):
                 p = Probe(Turn('chat','turn',0,True,'high', model=TARGET), '随机 20%')
                 p.ranked(dict(used=3, ranked=[(lead,top),('second',second)]))
-                self.assertEqual(p.confidence_grade, grade)
-                self.assertIn(grade, p.verdict)
+                if lead != TARGET and grade:
+                    self.assertEqual(p.confidence_grade, '较为可信')
+                    self.assertEqual(p.verdict, '疑似不一致')
+                else:
+                    self.assertEqual(p.confidence_grade, grade)
+                    self.assertIn(grade, p.verdict)
                 self.assertEqual(p.signal, ('match' if lead == TARGET else 'mismatch') if grade else 'uncertain')
-                self.assertIn(grade or '存疑', p.explanation)
+                self.assertIn(p.verdict, p.explanation)
 
     def test_dual_scores_persist_and_shared_reference_is_not_an_identity_match(self):
         from auto_probe import REVIEW

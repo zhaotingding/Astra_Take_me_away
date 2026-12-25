@@ -1,6 +1,6 @@
 # Astra Take Me Away
 
-**Windows x64** · Codex Desktop · v1.2.6
+**Windows x64** · Codex Desktop · v1.2.7
 
 ---
 
@@ -24,7 +24,7 @@
 > [!IMPORTANT]
 > **用梯子时，请开启 TUN 模式（虚拟网卡）。** 在代理软件里选好节点，打开 TUN 开关并保持连接。只开「系统代理」可能导致抽检超时。能直连可跳过。
 
-1. **[下载 Windows 安装包 · EXE](https://github.com/zhaotingding/Astra_Take_me_away/releases/download/v1.2.6/Astra_Take_me_away-1.2.6-windows-x64.exe)**（约 95 MB）
+1. **[下载已发布的 Windows 安装包 · EXE](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest)**，在 **Assets** 里选择名称以 `-windows-x64.exe` 结尾的文件。
 2. **安装**　在浏览器按 `Ctrl + J` 找到 `.exe`，双击运行，按默认选项点「安装」→「完成」。
 3. **看浮窗**　打开并登录 Codex 桌面版，进入对话。生成回复时就能看到速度和用量。
 
