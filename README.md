@@ -4,6 +4,8 @@
 
 在 Codex 对话旁查看生成速度、上下文占用、剩余额度和模型指纹。
 
+本项目由 [zhaotingding](https://github.com/zhaotingding) 基于 [yydmw7 的 Codex TokenY1 统计浮窗](https://github.com/yydmw7/codex-tokeny1-meter) 二次开发。 [转载与署名](#转载与署名)
+
 [English](#english) · [使用说明](使用说明.md) · [版本记录](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [反馈问题](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
 ## 快速开始
@@ -37,11 +39,11 @@
 
 ## 界面预览
 
-右键浮窗 → **视图模式**，选择适合你的大小。以下均为演示数据。
+右键浮窗 → **视图模式**，选择适合你的大小。以下均为演示数据。 [查看高清原图](docs/images/astra-views-v1.2.4.png)
 
 [额度守护](#额度守护) · [面板自定义](#面板自定义) · [模型指纹](#模型指纹演示)
 
-![完整面板、精简速率卡、独立悬浮胶囊和输入栏统计条](docs/images/astra-views-v1.2.4.png)
+[![完整面板、精简速率卡、独立悬浮胶囊和输入栏统计条](docs/images/astra-views-v1.2.4.webp)](docs/images/astra-views-v1.2.4.png)
 
 ### 额度守护
 
@@ -67,6 +69,8 @@
 
 Monitor speed, context usage, quota and model fingerprints beside Codex Desktop on Windows x64.
 
+[zhaotingding](https://github.com/zhaotingding) built Astra Take Me Away on [Codex TokenY1 by yydmw7](https://github.com/yydmw7/codex-tokeny1-meter). [Attribution](#转载与署名)
+
 <details>
 <summary>Quick start · Installation and proxy settings</summary>
 
@@ -84,4 +88,13 @@ Use the [Windows EXE link in step 1](#快速开始), run the installer with the 
 
 [AntTrail · 蚁径](https://github.com/zhaotingding/anttrail) · [协作规范](AGENTS.md) · [开发与发布](installer/RELEASE.md) · [第三方组件](installer/THIRD-PARTY.md)
 
-Based on [Codex Usage Meter](hud/LICENSE) and [Dubias / lmfpd](dubias/LICENSE.lmfpd). Thanks to [@tjut-zjb](https://github.com/zhaotingding/Astra_Take_me_away/pull/1) for the Microsoft Store CLI fix.
+## 转载与署名
+
+转载或分发本项目源码及其衍生版本时，请完整保留 [MIT 版权与许可声明](hud/LICENSE)。也请在项目主页或发布说明中同时注明两位作者及项目链接，可直接使用以下署名。
+
+When redistributing the source or a derivative, retain the [MIT copyright and permission notices](hud/LICENSE). Please also credit both projects and authors in your README or release notes.
+
+> 原作 · Original — [Codex TokenY1 统计浮窗](https://github.com/yydmw7/codex-tokeny1-meter) by **yydmw7**（[v0.20.0](https://github.com/yydmw7/codex-tokeny1-meter/tree/v0.20.0/plugins/codex-usage-meter)）<br>
+> 二次开发 · Derived project — [Astra Take Me Away](https://github.com/zhaotingding/Astra_Take_me_away) by **zhaotingding**
+
+数字指纹库采用 [Dubias / lmfpd](https://github.com/Ikaleio/dubias)，分发时请保留其[许可声明](dubias/LICENSE.lmfpd)。感谢 [@tjut-zjb](https://github.com/zhaotingding/Astra_Take_me_away/pull/1) 修复微软商店版 CLI 定位问题。
