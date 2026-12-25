@@ -928,6 +928,47 @@ class PanelTests(unittest.TestCase):
                     dialog.hide()
                     dialog.move(-20000, -20000)
 
+    def test_probe_origin_is_the_triggering_chat_including_cross_checks_and_renames(self):
+        import time
+        from auto_probe import Probe, Turn, REVIEW
+        win = self.win
+        win.sessions = [dict(id='thread-aaaaaaaa', name='对话-7(已过长)'),
+                        dict(id='thread-bbbbbbbb', name='对话-7(已过长)')]
+        now = time.time()
+        for i, ident in enumerate(('thread-aaaaaaaa', 'thread-bbbbbbbb', 'lost-cccccccc')):
+            probe = Probe(Turn(ident, 'turn', now-60, True, 'high'), REVIEW if i == 0 else '随机 20%',
+                          target='gpt-6.2-sol', attempts=1, finished_at=now-i, review_of=now-40)
+            probe.ranked(dict(used=3,ranked=[('gpt-6.2-astra',.79),('gpt-6.3-astra',.21)]))
+            if i == 0:
+                probe.bank_score = dict(model='gpt-6.2-astra',percent=92.8,uncertain=False)
+            win.auto_probe.history.append(probe)
+        self.click_region('model-probe')
+        p = win._watch_dialog
+        for table in (p.auto_table,p.probe_records):
+            row = table.topLevelItem(0)
+            self.assertIn('对话-7(已过长)',row.text(1))
+            self.assertIn('aaaaaaaa',row.text(1))
+            self.assertIn('bbbbbbbb',table.topLevelItem(1).text(1))
+            self.assertEqual(table.topLevelItem(2).text(1),'#cccccccc')
+            self.assertEqual(row.text(8),'gpt-6.2-sol')
+            self.assertEqual(row.text(4),'gpt-6.2-astra')
+            self.assertLess(table.header().visualIndex(8), table.header().visualIndex(4))
+        p.select_record(p.probe_records.topLevelItem(1),0)
+        self.assertIn('bbbbbbbb',p.sample_origin.text())
+        p.select_record(p.probe_records.topLevelItem(0),0)
+        self.assertIn('aaaaaaaa',p.bank_origin.text())
+        self.assertIn('aaaaaaaa',p.bank_history.topLevelItem(0).text(6))
+        self.assertEqual(p.bank_history.topLevelItem(0).text(7),'gpt-6.2-sol')
+        win.sessions[0]['name'] = '对话 7 · 额度守护'
+        win.set_language('en')
+        p.refresh()
+        self.assertIn('对话 7 · 额度守护',p.bank_origin.text())
+        self.assertIn('Source chat',p.bank_origin.text())
+        self.assertEqual(p.bank_history.topLevelItem(0).text(6),'对话 7 · 额度守护')
+        p.clear_bank_inputs()
+        self.assertTrue(p.bank_origin.isHidden())
+        self.assertIsNone(p.task)
+
     def test_manual_probe_belongs_to_starting_conversation_in_both_tables(self):
         import time
         t = SessionTelemetry(Path('unused'), 'local')

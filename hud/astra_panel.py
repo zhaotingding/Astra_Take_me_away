@@ -1,4 +1,5 @@
 """Qt 模型指纹面板：手动选择指纹库，集中配置自动抽检和逐轮核对。"""
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -68,6 +69,7 @@ class ModelPanel(QDialog):
         self.ui = host.ui
         self.task = None
         self.pending_probe = None
+        self.chat_names = {}
         self.skin = None
         self.rendered = self.session = self.choices_key = None
         self.setWindowTitle('模型指纹 · Codex 用量浮窗')
@@ -264,7 +266,7 @@ class ModelPanel(QDialog):
             g = QRect(host['x'], host['y'], host['width'], host['height'])
         screen = QApplication.screenAt(g.center()) or QApplication.primaryScreen()
         area = screen.availableGeometry().adjusted(8, 8, -8, -8)
-        self.resize(min(628, area.width()), min(676, area.height()))
+        self.resize(min(842, area.width()), min(676, area.height()))
         x = g.left() - self.width() - 10
         if x < area.left():
             x = g.right() + 10
@@ -393,6 +395,7 @@ class ModelPanel(QDialog):
         self.ui.set(self.result_title, '本地计分')
         self.ui.set(self.result_msg, '数字已编辑，点击「本地计分」重新计算。')
         self.sample_source = None
+        self.sample_origin.hide()
         self.follow_samples = False
         self.raw_btn.hide()
         self.ui.set(self.sample_title, '自填样本 · 不写入历史')
@@ -415,10 +418,35 @@ class ModelPanel(QDialog):
             QApplication.clipboard().setText(value)
             self.ui.set(copies[index], '已复制')
 
+    def chat_name(self, probe):
+        thread = probe.source.thread
+        if thread == '额度守护':
+            return self.ui(thread)
+        return self.chat_names.get(thread) or ('#' + thread[-8:] if thread else '—')
+
+    def show_origin(self, widget, probe):
+        # 对话标题仅来自本机目录。保留用户原文，不能跟随当前窗口换成另一条对话。
+        if not probe:
+            widget.hide()
+            return
+        title = self.chat_name(probe)
+        thread = probe.source.thread
+        model = probe.target or '—'
+        picked = probe.decision_model or '—'
+        if widget is self.bank_origin and probe.bank_score and 'model' in probe.bank_score:
+            picked = probe.bank_score['model']
+        caption = (self.ui('触发对话') + '  ' + title + '   ·   ' + self.ui('请求模型') + '  ' + model
+                   + '   ·   ' + self.ui('指纹首选') + '  ' + picked)
+        if widget.text() != caption:
+            widget.setText(caption)
+        widget.setToolTip(title + '\n' + thread)
+        widget.show()
+
     def show_samples(self, probe, *, follow, raw=False):
         self.sample_source = probe
         self.follow_samples = follow
         self.sample_thread = self.host.thread
+        self.show_origin(self.sample_origin, probe)
         slots = probe.samples if probe else None
         self.raw_btn.setVisible(bool(slots and any(s['raw'] for s in slots)))
         self.ui.set(self.raw_btn, '看计分数字' if raw else '看原始数字')
@@ -859,10 +887,13 @@ class ModelPanel(QDialog):
         table.setRootIsDecorated(False)
         table.itemClicked.connect(self.select_record)
         table.setToolTip('点击已完成的记录查看该批数字')
-        table.setHeaderLabels(['完成时间', '对话', '触发方式', '档位', '首选 / 状态', '有效', '置信度', '判定'])
-        table.header().setStretchLastSection(False)
-        table.header().setSectionResizeMode(1, QHeaderView.Stretch)
-        for index, width in enumerate((74, 52, 68, 68, 103, 48, 57, 114)):
+        table.setHeaderLabels(['完成时间', '触发对话', '触发方式', '档位', '指纹首选', '有效', '置信度', '判定', '请求模型'])
+        table.header().moveSection(8, 4)
+        table.headerItem().setToolTip(8, '触发时指定的模型 ID')
+        table.headerItem().setToolTip(4, '指纹库排名第一的候选，未出分时显示状态')
+        table.header().setStretchLastSection(True)
+        table.setHorizontalScrollMode(QTreeWidget.ScrollPerPixel)
+        for index, width in enumerate((82, 130, 68, 63, 111, 43, 57, 114, 113)):
             table.setColumnWidth(index, width)
         table.headerItem().setToolTip(5, '新版每批 3 次，显示有效组数 / 3。旧版单组排名和缺失数据单独标记。')
         table.headerItem().setToolTip(6, '第一候选的库内校准概率，缺失时显示 —')
@@ -934,7 +965,21 @@ class ModelPanel(QDialog):
         items = [p for p in (latest, self.pending_probe, running) if p]
         items.extend(auto.queue)
         items.extend(p for p in auto.history if p is not latest)
-        names = {s['id']: s.get('name') for s in self.host.sessions} if items else {}
+        # 同名对话追加短 ID，找不到目录项的历史记录也保留可辨认的标识。
+        threads = {p.source.thread for p in items}
+        names = {}
+        if threads:
+            for session in self.host.sessions:
+                ident = session['id']
+                if ident in threads:
+                    value = session.get('name') or ''
+                    if value and value != ident[:18]:
+                        names[ident] = ' '.join(value.split())
+        counts = Counter(names.values())
+        self.chat_names = {ident: f'{name} · {ident[-8:]}' if counts[name] > 1 else name
+                           for ident, name in names.items()}
+        self.show_origin(self.sample_origin, self.sample_source)
+        self.show_origin(self.bank_origin, self.bank_source)
         summary = f'{len(items)} 条' if items else '暂无抽检记录'
         if latest:
             summary += ' · 本对话历史抽检' if self.host.loading or self.host.error else ' · 首行对应浮窗'
@@ -950,17 +995,18 @@ class ModelPanel(QDialog):
         for status in (self.auto_status, self.probe_status):
             self.ui.set(status, auto.history_error or summary)
         rows = [(probe_time(p.finished_at) if p.finished_at else '—', p.finished_at, p is latest,
-                 names.get(p.source.thread) or p.source.thread[-8:], p.reason,
+                 self.chat_name(p), p.reason,
                  effort_text(p.source.effort), p.decision_model if p.reviewed else p.status, p.samples_text,
                  f"{p.bank_score['percent']:.1f}%" if p.reviewed else p.confidence_text,
-                 p.verdict, p.signal, '抽检模型 · ' + (p.target or '—') + '\n' + p.explanation) for p in items]
+                 p.verdict, p.signal, p.source.thread, p.target, '抽检模型 · ' + (p.target or '—') + '\n' + p.explanation) for p in items]
         if self.last_rows == rows:
             return
         for table in (self.auto_table, self.probe_records):
             table.setVisible(bool(rows))
             table.clear()
-            for stamp, at, pinned, name, reason, effort, status, used, confidence, verdict, signal, detail in rows:
-                item = QTreeWidgetItem([stamp, name, *map(self.ui, (reason, effort, status, used, confidence, verdict))])
+            for stamp, at, pinned, name, reason, effort, status, used, confidence, verdict, signal, thread, target, detail in rows:
+                item = QTreeWidgetItem([stamp, name, *map(self.ui, (reason, effort, status, used, confidence, verdict)), target or '—'])
+                item.setToolTip(8, target or '—')
                 if reason == REVIEW:
                     item.setText(2, self.ui('复核'))
                     item.setToolTip(2, self.ui(REVIEW))
@@ -972,7 +1018,7 @@ class ModelPanel(QDialog):
                     item.setFont(0, font)
                     item.setForeground(0, QColor(self.palette_data['accent']))
                 item.setToolTip(0, self.ui(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(at)) if at else '等待完成'))
-                item.setToolTip(1, name)
+                item.setToolTip(1, name + '\n' + thread)
                 item.setToolTip(3, self.ui('请求推理档位 · ' + effort))
                 for column in (4, 5, 6, 7):
                     item.setToolTip(column, self.ui(status + ('\n' + detail if detail else '')))
@@ -994,10 +1040,14 @@ class ModelPanel(QDialog):
         self.bank_history = QTreeWidget()
         self.bank_history.setRootIsDecorated(False)
         self.bank_history.setToolTip('选择一条记录查看原始数字及两边的结果。')
-        self.bank_history.setHeaderLabels(['完成时间', '档位', 'ModelBank 首选', '置信度', 'Dubias 首选 / 状态', '置信度'])
-        self.bank_history.header().setStretchLastSection(False)
-        self.bank_history.header().setSectionResizeMode(2, QHeaderView.Stretch)
-        for col, width in ((0,90),(1,62),(3,63),(4,144),(5,63)):
+        self.bank_history.setHeaderLabels(['完成时间', '档位', 'ModelBank 首选', '置信度', 'Dubias 首选 / 状态', '置信度',
+                                          '触发对话', '请求模型'])
+        self.bank_history.header().moveSection(6, 1)
+        self.bank_history.header().moveSection(7, 3)
+        self.bank_history.header().setStretchLastSection(True)
+        self.bank_history.setHorizontalScrollMode(QTreeWidget.ScrollPerPixel)
+        self.bank_history.setColumnWidth(6, 145)
+        for col, width in ((0,82),(1,63),(2,122),(3,58),(4,128),(5,58),(7,115)):
             self.bank_history.setColumnWidth(col, width)
         self.bank_history.itemClicked.connect(self.bank_selection)
         line.addWidget(self.bank_history)
@@ -1033,6 +1083,10 @@ class ModelPanel(QDialog):
         self.bank_info = label('手动样本', 'section')
         self.bank_clear = button('清空输入', self.clear_bank_inputs)
         line.addLayout(horizontal(self.bank_info, None, self.bank_clear))
+        self.bank_origin = label('', 'field', True)
+        self.bank_origin.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.bank_origin.hide()
+        line.addWidget(self.bank_origin)
         self.bank_inputs, self.bank_copies, self.bank_labels = self.sample_fields(line, bank=True)
         self.bank_score = button('本地计分', self.score_bank)
         self.bank_hint = label('Dubias 计分 · 不发请求', 'sub')
@@ -1152,7 +1206,7 @@ class ModelPanel(QDialog):
 
     def refresh_bank_history(self, select=None):
         rows = [p for p in self.host.auto_probe.history if p.reason in BANK_REASONS]
-        key = tuple(p.finished_at for p in rows)
+        key = tuple((p.finished_at, self.chat_name(p)) for p in rows)
         if key == self.bank_key and select is None:
             return
         first = self.bank_key is None
@@ -1166,7 +1220,9 @@ class ModelPanel(QDialog):
             winner = p.bank_score['model'] if scored else ('未出分' if p.bank_score else '手动回填')
             confidence = f"{p.bank_score['percent']:.1f}%" if scored else '—'
             item = QTreeWidgetItem([probe_time(p.finished_at), effort_text(p.source.effort), self.ui(winner),
-                                    confidence, self.ui(p.status), p.confidence_text])
+                                    confidence, self.ui(p.status), p.confidence_text, self.chat_name(p), p.target or '—'])
+            item.setToolTip(6, self.chat_name(p) + '\n' + p.source.thread)
+            item.setToolTip(7, p.target or '—')
             item.setData(0, Qt.UserRole, p.finished_at)
             item.setToolTip(2, self.ui('抽检模型 · ' + p.target + '\n' + winner + '  ' + confidence))
             item.setToolTip(4, self.ui(p.explanation))
@@ -1175,7 +1231,7 @@ class ModelPanel(QDialog):
             select = next((p for p in rows if p.source.thread == self.host.thread), None)
         if select is not None:
             self.show_bank_record(select)
-        elif self.bank_source and self.bank_source.finished_at not in key:
+        elif self.bank_source and self.bank_source not in rows:
             self.clear_bank_inputs()
 
     def bank_selection(self, item, column):
@@ -1193,6 +1249,7 @@ class ModelPanel(QDialog):
         self.bank_confirm.setChecked(False)
         self.bank_questions.clear()
         self.bank_source = p
+        self.show_origin(self.bank_origin, p)
         reply = p.bank_reply
         for i, edit in enumerate(self.bank_inputs):
             value = reply['answers'][i] if reply else (p.samples[i]['text'] if p.samples else '')
@@ -1220,6 +1277,7 @@ class ModelPanel(QDialog):
 
     def clear_bank_inputs(self):
         self.bank_source = None
+        self.bank_origin.hide()
         self.bank_history.clearSelection()
         for edit in self.bank_inputs:
             edit.blockSignals(True)
@@ -1234,6 +1292,7 @@ class ModelPanel(QDialog):
         self.ui.set(self.bank_summary, '')
         if self.bank_source and not self.bank_source.bank_reply:
             self.bank_source = None
+            self.bank_origin.hide()
             self.ui.set(self.bank_info, '手动样本')
             self.ui.set(self.bank_status, '自填样本只用于本地复测。')
         self.update_counts(self.bank_inputs, self.bank_copies, self.bank_labels)
@@ -1336,6 +1395,10 @@ class ModelPanel(QDialog):
         self.raw_btn.hide()
         self.raw_btn.setToolTip('原始数字仅供核对。复测仍使用去除越界值并按题目长度截取后的计分数字。')
         line.addLayout(horizontal(self.sample_title, None, self.raw_btn, self.latest_btn))
+        self.sample_origin = label('', 'field', True)
+        self.sample_origin.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.sample_origin.hide()
+        line.addWidget(self.sample_origin)
         self.inputs, self.copy_buttons, self.sample_labels = self.sample_fields(line)
         self.score_btn = button('本地计分', lambda: self.run_probe(True))
         self.clear_btn = button('清空输入', self.clear_samples)
