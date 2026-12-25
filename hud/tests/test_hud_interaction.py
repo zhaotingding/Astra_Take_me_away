@@ -206,6 +206,61 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertTrue(contains('#26bd76'))
         self.assertTrue(dialog.swatches['#26bd76'].isChecked())
 
+    def test_wrench_colors_and_rate_mode_are_independent_and_persisted(self):
+        from PySide6.QtGui import QColor
+        w=self.w
+        self.expand()
+        w.show_display_options()
+        dialog=w.display_dialog
+        self.assertTrue(dialog.wrench_swatches['#26bd76'].isChecked())
+        self.assertTrue(dialog.rate_buttons['model'].isChecked())
+        w.performance=dict(kind='completed_turn',turn_id='tt',tokens_per_second=20,
+                           model_tokens_per_second=50,output_tokens=200)
+        QTest.mouseClick(dialog.rate_buttons['total'],Qt.LeftButton)
+        self.assertEqual(w.rate,20)
+        QTest.mouseClick(dialog.wrench_swatches['#399cff'],Qt.LeftButton)
+        self.assertTrue(dialog.swatches['#26bd76'].isChecked())
+        with patch('qt_dialogs.QColorDialog.getColor',return_value=QColor('#fa21bc')):
+            QTest.mouseClick(dialog.wrench_custom,Qt.LeftButton)
+        saved=read_preferences(w.preferences_path)['display']
+        self.assertEqual((saved['wrench_color'],saved['rate_mode']),('#fa21bc','total'))
+        QTest.mouseClick(dialog.rate_buttons['model'],Qt.LeftButton)
+        self.assertEqual(w.rate,50)
+        self.assertEqual(w.performance['tokens_per_second'],20)
+        dialog.reset()
+        self.assertTrue(dialog.wrench_swatches['#26bd76'].isChecked())
+        self.assertTrue(dialog.rate_buttons['model'].isChecked())
+
+    def test_wrench_repaints_only_its_box_and_stops_on_resume(self):
+        w = self.w
+        w._init_demo_data()
+        w._apply_demo_state('running')
+        w.performance.update(output_tokens=200,tokens_per_second=20,model_tokens_per_second=50)
+        timing=w.performance['timing']
+        timing.update(tool_count=2, tool_names=['exec'], tool_elapsed_ms=6000, tool_wait=True,
+                      elapsed_ms=10000, model_ms=4000, tool_ms=6000)
+        w.select_rate()
+        for view in ('expanded','compact','floating'):
+            w.set_view_mode(view)
+            w.panel_open=False
+            w.draw()
+            self.finish_animation()
+            w.grab()
+            self.assertTrue(w._wrench_timer.isActive())
+            self.assertIn('×2',w._paint_snapshot['header']['status_label'])
+            self.assertEqual(w._paint_snapshot['turn']['speed_value'],'50.0')
+            self.assertTrue(any('20.00 tok/s' in tip and '50.00 tok/s' in tip
+                                for _,_,tip in w._hit_regions))
+            with patch.object(w,'update') as repaint:
+                w._on_wrench_tick()
+                box,=repaint.call_args.args
+                self.assertLessEqual(box.width(),22*w.render_scale)
+        timing.update(tool_count=0, tool_wait=False)
+        w.draw()
+        w.grab()
+        self.assertFalse(w._wrench_timer.isActive())
+        self.assertIsNone(w._wrench_box)
+
     def test_clock_gap_tracks_elapsed_fraction_inside_one_visible_segment(self):
         import math
         from PySide6.QtCore import QRectF

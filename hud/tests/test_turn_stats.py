@@ -49,6 +49,56 @@ class TurnStatsTests(unittest.TestCase):
         self.assertIsNone(turn_metrics(self.t)['tool_ms'])
         self.assertIsNone(turn_metrics(self.t)['model_ms'])
 
+    def test_parallel_waits_exclude_concurrent_model_intervals_and_change_trend_basis(self):
+        from hud_model import recent_turn_history
+        ms = self.t.turns['t1'].start*1000
+        for action, ident, at in [('function_call','a',2),('function_call','b',4),
+                                  ('function_call_output','a',6),('function_call_output','b',8)]:
+            self.t.consume(obj('response_item',dict(type=action,call_id=ident),at))
+        self.t.consume(raw(a=amount(o=200)))
+        self.t.consume(end())
+        self.assertEqual(self.t.completed_performance('t1')['tokens_per_second'],20)
+        self.assertEqual(recent_turn_history(self.t)[0][0]['rate'],50)
+        self.assertEqual(recent_turn_history(self.t,rate_mode='total')[0][0]['rate'],20)
+        # 迟到的推理事件与工具重叠 1 秒，须补回模型时间并使曲线缓存失效。
+        self.t.consume(obj('event_msg',dict(type='item_completed',item=dict(type='Reasoning'),
+            started_at_ms=ms+3000,completed_at_ms=ms+4000),4))
+        self.assertEqual(turn_metrics(self.t)['tool_ms'],5000)
+        self.assertEqual(recent_turn_history(self.t)[0][0]['rate'],40)
+
+    def test_live_wait_freezes_model_rate_and_resumes_without_cross_turn_leak(self):
+        from rate_filter import StableRate
+        from turn_stats import model_rate
+        start_at = self.t.turns['t1'].start
+        self.t.consume(obj('response_item',dict(type='function_call',call_id='a',name='exec'),2))
+        row = self.t.turns['t1']
+        row.elapsed_anchor = None
+        for elapsed in (3, 300, 3600):
+            stats = row.clock.values(row,start_at+elapsed)
+            self.assertTrue(stats['tool_wait'])
+            self.assertEqual(stats['tool_names'],['exec'])
+            self.assertEqual(model_rate(100,stats),50)
+        filt=StableRate()
+        running='recorded_lower_bound'
+        self.assertEqual(filt.update('a',48,running,now=1,output=100),48)
+        self.assertEqual(filt.update('a',50,running,now=8,hold=True,output=100),48)
+        self.assertEqual(filt.update('a',50,running,now=9,hold=True,output=101),50)
+        self.assertIsNone(filt.update('b',None,running,now=10,hold=True,output=0))
+        self.t.consume(obj('response_item',dict(type='function_call_output',call_id='a'),7))
+        self.assertFalse(row.clock.values(row,start_at+9)['tool_wait'])
+        self.assertEqual(model_rate(100,row.clock.values(row,start_at+9)),25)
+
+    def test_zero_or_invalid_model_time_falls_back_to_total(self):
+        from hud_model import recent_turn_history
+        self.t.consume(raw(a=amount(o=200)))
+        self.t.consume(obj('response_item',dict(type='function_call',call_id='a'),0))
+        self.t.consume(end())
+        for finished in (False,True):
+            if finished:
+                self.t.consume(obj('response_item',dict(type='function_call_output',call_id='a'),10))
+            point=recent_turn_history(self.t)[0][0]
+            self.assertEqual((point['basis'],point['rate']),('total',20))
+
     def test_mean_of_last_ten_excludes_running_and_invalid(self):
         for i in range(12):
             self.t.consume(start(str(i), i*3))

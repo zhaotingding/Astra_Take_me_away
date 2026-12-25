@@ -286,6 +286,10 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._pulse_timer = QTimer(self)
         self._pulse_timer.setInterval(45)
         self._pulse_timer.timeout.connect(self._on_pulse_tick)
+        self._wrench_box = None
+        self._wrench_timer = QTimer(self)
+        self._wrench_timer.setInterval(66)
+        self._wrench_timer.timeout.connect(self._on_wrench_tick)
 
         # 新窗口帧和日志读取结果直接唤醒主线程，空闲时不加快轮询。
         self._route_ready.connect(self._drain_routes, Qt.QueuedConnection)
@@ -412,6 +416,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._strip_paint_key = None
         self.update_composer_dots(False)
         self._sync_pulse_timer(False)
+        self._wrench_timer.stop()
 
     def _ui_pos(self):
         p = self.pos()
@@ -904,6 +909,13 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             # Only the status dot animates. Keep the rest of the toolbar and card still.
             self.update(self._pulse_rect())
 
+    def _on_wrench_tick(self):
+        if not (self.visible and self.app_active and self._wrench_box and self._paint_snapshot['turn'].get('tool_active')):
+            self._wrench_timer.stop()
+            return
+        b, s = self._wrench_box, self.render_scale
+        self.update(QRectF(b.x()*s,b.y()*s,b.width()*s,b.height()*s).toAlignedRect())
+
     def _ui_composer_dots(self):
         strip = self.composer_strip
         if self.visible and strip and self._display_state == 'pill':
@@ -942,6 +954,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         else:
             self._idle_frame = None
         self._paint_snapshot = snap
+        if not snap['turn'].get('tool_active'):
+            self._wrench_timer.stop()
         if self._morph_anim.state() == QVariantAnimation.Stopped and self._press_pos is None and not self._menu_open and self.selector is None:
             if target != self._display_state:
                 self._morph_to_state(target, snap)
@@ -961,7 +975,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             key = (self.composer_strip.logical_width, self.render_scale, self.composer_background,
                    self.update_available and self.update_available['version'],
                    tuple(self.display_options['mini']), badge, bool((badge or self.update_available) and waiting),
-                   speed, pace,
+                   speed, pace, snap['turn'].get('tool_active'), snap['turn'].get('basis'),
                    pace_ink(self.composer_background, snap['lowest_quota']) if pace else None)
             if key == self._strip_paint_key:
                 return
@@ -1412,6 +1426,19 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._draw_status_dot(p, x, y, self._tone_color(theme, snap['header']['status_tone']),
                                   snap['header']['pulse'])
             return
+        b = self._wrench_box
+        if b and snap['turn'].get('tool_active') and self._morph_anim.state() == QVariantAnimation.Stopped:
+            dirty = QRectF(b.x()*scale,b.y()*scale,b.width()*scale,b.height()*scale).toAlignedRect()
+            if dirty.contains(event.rect()):
+                if self.composer_strip and self._display_state == 'pill':
+                    bg = QColor(self.composer_background)
+                    bg.setAlpha(1)
+                    p.fillRect(b,bg)
+                else:
+                    self._draw_card_shell(p,w,h,14,theme)
+                self._paint_wrench(p,b.left(),b.center().y(),b.width(),theme)
+                return
+        self._wrench_box = None
         self._hit_regions.clear()
         # During morph animation, smoothly cross-clip/paint the target or pill cleanly
         if self.composer_strip and self._display_state == 'pill':
@@ -1424,6 +1451,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         else:
             self._paint_expanded(p, w, h, snap, theme)
 
+        if self._wrench_box and self.visible and self.app_active and not self._wrench_timer.isActive():
+            self._wrench_timer.start()
         probe = self._latest_probe() if self._display_state == 'compact' else None
         if probe and probe.signal in ('mismatch', 'retry', 'uncertain'):
             signal = probe.lamp
@@ -1468,6 +1497,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._expand_timer,
             self._collapse_timer,
             self._pulse_timer,
+            self._wrench_timer,
             self._pump_timer,
             self._tick_timer,
             self._poll_timer,

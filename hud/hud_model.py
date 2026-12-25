@@ -285,9 +285,12 @@ def display_options(raw=None):
         options[group] = keys if len(keys) < len(modules) else []
     limit = raw.get('limit')
     options['limit'] = limit if type(limit) is int and 0 < limit < len(DISPLAY_GROUPS['full']) else 0
-    color = raw.get('trend_color')
-    if isinstance(color, str) and (color == 'theme' or re.fullmatch('#[0-9a-fA-F]{6}', color)):
-        options['trend_color'] = color.lower()
+    for key in ('trend_color','wrench_color'):
+        color = raw.get(key)
+        if isinstance(color, str) and (color == 'theme' or re.fullmatch('#[0-9a-fA-F]{6}', color)):
+            options[key] = color.lower()
+    if raw.get('rate_mode') == 'total':
+        options['rate_mode'] = 'total'
     phrases = raw.get('phrases')
     options['phrases'] = {
         key: text.strip()[:PHRASE_LIMIT] for key, text in phrases.items()
@@ -296,8 +299,8 @@ def display_options(raw=None):
     return options
 
 
-def trend_color(options, theme):
-    color = options.get('trend_color')
+def trend_color(options, theme, key='trend_color'):
+    color = options.get(key)
     if color == 'theme':
         return theme['accent']
     return color or (GREEN if theme['dark'] else GREEN_LIGHT)
@@ -346,7 +349,7 @@ def quota_color(gap, dark=True):
     return mix(*colors, fraction)
 
 
-def recent_turn_history(tail, limit=10):
+def recent_turn_history(tail, limit=10, rate_mode='model'):
     """Extract verified completed-turn throughput history without fabricating gaps."""
     turns = getattr(tail, 'turns', None)
     completed_fn = getattr(tail, 'completed_performance', None)
@@ -354,7 +357,7 @@ def recent_turn_history(tail, limit=10):
         return [], 0
     revision = getattr(tail, 'recent_revision', None)
     cached = getattr(tail, 'trend_cache', None)
-    if revision is not None and cached and cached[:2] == (revision, limit):
+    if revision is not None and cached and cached[:2] == (revision, (limit, rate_mode)):
         return [point.copy() for point in cached[2]], cached[3]
     completed = [
         (ident, row)
@@ -373,19 +376,23 @@ def recent_turn_history(tail, limit=10):
     for number, (ident, row) in enumerate(completed[-limit:], max(1, total_completed-limit+1)):
         perf = completed_fn(ident)
         rate = perf.get('tokens_per_second') if isinstance(perf, dict) else None
+        adjusted = rate_mode == 'model' and isinstance(perf, dict) and perf.get('model_tokens_per_second') is not None
+        if adjusted:
+            rate = perf['model_tokens_per_second']
         valid = isinstance(rate, (int, float)) and not isinstance(rate, bool) and math.isfinite(rate) and rate >= 0
         points.append(
             dict(
                 turn_id=ident,
                 number=number, end=row.get('end'),
                 rate=float(rate) if valid else None,
+                basis='model' if adjusted else 'total',
                 output_tokens=perf.get('output_tokens', 0) if isinstance(perf, dict) else 0,
                 duration_ms=perf.get('duration_ms') if isinstance(perf, dict) else None,
                 valid=valid,
             )
         )
     if revision is not None:
-        tail.trend_cache = (revision, limit, tuple(point.copy() for point in points), total_completed)
+        tail.trend_cache = (revision, (limit, rate_mode), tuple(point.copy() for point in points), total_completed)
     return points, total_completed
 
 
@@ -485,6 +492,7 @@ def build_hud_snapshot(
     windows=None,
     quota_caption='等待快照',
     pace_phrases=None,
+    rate_mode='model',
     cost=None,
     now_wall=None,
     now_mono=None,
@@ -500,12 +508,20 @@ def build_hud_snapshot(
     status_code, status_label, status_tone = classify_status(
         error, notice, loading, feedback, tail, rate, perf_kind
     )
-    pulse = bool(loading or active)
+    timing = perf.get('timing', {}) if not loading else {}
+    working = active and timing.get('tool_count', 0) and status_code in ('running', 'waiting')
+    if working:
+        count = timing['tool_count']
+        status_code, status_tone = 'tool', 'warn'
+        status_label = '工具执行中' + (f' ×{count}' if count > 1 else '')
+    pulse = bool(loading or (active and not working))
 
     chat_title = resolve_chat_title(thread, sessions or [], follow=follow, limit=None)
     model_name = clean_model_name(getattr(tail, 'model', '')) if (tail and not loading) else ''
 
     speed_value = format_speed_readout(rate, loading, perf_kind)
+    if working:
+        speed_value = speed_value.removeprefix('~')
     provisional = perf_kind == 'recorded_lower_bound'
 
     duration_ms = None if loading else perf.get('duration_ms')
@@ -538,7 +554,7 @@ def build_hud_snapshot(
     else:
         reasoning_badge = '0'
 
-    sparkline, completed_turns = recent_turn_history(tail) if (tail and not loading) else ([], 0)
+    sparkline, completed_turns = recent_turn_history(tail, rate_mode=rate_mode) if (tail and not loading) else ([], 0)
 
     # Session cumulative totals (strictly scoped to the entire conversation!)
     totals = (getattr(tail, 'totals', None) or {}) if (tail and not loading) else {}
@@ -654,7 +670,12 @@ def build_hud_snapshot(
             speed_unit='tok/s',
             duration_ms=duration_ms,
             duration_text=duration_text,
-            timing=perf.get('timing', {}) if not loading else {},
+            timing=timing,
+            tool_active=bool(working),
+            total_rate=perf.get('tokens_per_second') if not loading else None,
+            model_rate=perf.get('model_tokens_per_second') if not loading else None,
+            basis=perf.get('display_basis','model'),
+            fallback=rate_mode == 'model' and perf.get('display_basis') == 'total' and rate is not None and not loading,
             output_tokens=turn_output,
             output_text=compact_tokens(turn_output),
             reasoning_tokens=turn_reasoning,

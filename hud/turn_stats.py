@@ -12,7 +12,10 @@ class TurnClock:
     def __init__(self):
         self.ttft = self.first_seen = None
         self.calls = {}
+        self.names = {}
         self.spans = set()
+        self.model_spans = set()
+        self.started = {}
         self.observed = False
 
     def first(self, at):
@@ -23,15 +26,29 @@ class TurnClock:
         item = payload.get('item') or {}
         kind = item.get('type')
         begin, end = payload.get('started_at_ms'), payload.get('completed_at_ms')
-        if kind in ('Reasoning', 'AgentMessage'):
+        key = item.get('id') or payload.get('item_id')
+        model = kind in ('Reasoning', 'AgentMessage')
+        tool = kind in ('CommandExecution', 'FileChange', 'McpToolCall', 'ImageView', 'Extension',
+                        'WebSearch', 'CollabAgentToolCall')
+        if key and (model or tool):
+            if payload.get('type') == 'item_started':
+                if valid_ms(begin):
+                    self.started[key] = (begin, kind, model)
+                    self.observed = True
+                return
+            opened = self.started.pop(key, None)
+            if opened and begin is None:
+                begin = opened[0]
+        if model:
             self.observed = True
             self.first(begin)
-        elif kind in ('CommandExecution', 'FileChange', 'McpToolCall', 'ImageView', 'Extension',
-                      'WebSearch', 'CollabAgentToolCall') and valid_ms(begin) and valid_ms(end) and end >= begin:
+            if valid_ms(begin) and valid_ms(end) and end >= begin:
+                self.model_spans.add((begin, end))
+        elif tool and valid_ms(begin) and valid_ms(end) and end >= begin:
             self.observed = True
             self.spans.add((begin, end))
 
-    def call(self, kind, call_id, at, created):
+    def call(self, kind, call_id, at, created, name=None):
         if not at or not call_id:
             return
         self.observed = True
@@ -40,6 +57,8 @@ class TurnClock:
             pair[1] = at * 1000
         else:
             pair[0] = at * 1000
+            if isinstance(name, str) and name.isascii() and name.replace('_','').isalnum():
+                self.names[call_id] = name[:40]
             if valid_ms(created) and created <= at:
                 self.first(created * 1000)
 
@@ -56,7 +75,7 @@ class TurnClock:
             if offset >= 0 and (total is None or offset <= total):
                 ttft = offset
         out = dict(elapsed_ms=total, ttft_ms=ttft, approximate=self.ttft is None,
-                   tool_ms=None, model_ms=None)
+                   tool_ms=None, model_ms=None, tool_count=0, tool_wait=False)
         if start is None or total is None or row['completion_conflict'] or not self.observed:
             return out
 
@@ -64,20 +83,54 @@ class TurnClock:
         start *= 1000
         finish = start + total
         spans = list(self.spans)
-        for a, b in self.calls.values():
+        running = []
+        for ident, (a, b) in self.calls.items():
             if a is None or (b is None and row['complete']) or (b is not None and b < a):
                 return out
             spans.append((a, finish if b is None else b))
+            if b is None and a <= finish:
+                running.append((a, self.names.get(ident, '')))
+        if row['complete'] and self.started:
+            return out
+        other = [(a, kind) for a, kind, model in self.started.values() if not model and a <= finish]
+        spans.extend((a,finish) for a,_ in other)
+        # 同一个工具可能同时发出调用记录和执行事件，优先按调用 ID 统计。
+        active = running or other
+        generating = [a for a, _, model in self.started.values() if model and a <= finish]
+        if active:
+            out.update(tool_count=len(active), tool_wait=not generating,
+                       tool_elapsed_ms=round(finish-min(a for a,_ in active)),
+                       tool_names=list(dict.fromkeys(n for _,n in active if n))[:3])
+        # 同时扫描工具与模型事件端点。只扣有工具在执行且没有模型生成的区间。
+        edges = []
+        def add(a, b, is_model):
+            a, b = max(start,a), min(finish,b)
+            if a < b:
+                edges.extend(((a,is_model,1),(b,is_model,-1)))
+        for a,b in spans:
+            add(a,b,False)
+        if edges:
+            for a,b in self.model_spans:
+                add(a,b,True)
+            for a in generating:
+                add(a,finish,True)
         cursor = start
+        counts = [0, 0]
         tools = 0
-        for a, b in sorted(spans):
-            right = min(finish, b)
-            tools += max(0, right - max(cursor, a))
-            cursor = max(cursor, right)
+        for tick, model, delta in sorted(edges):
+            if counts[0] and not counts[1]:
+                tools += tick - cursor
+            counts[model] += delta
+            cursor = tick
         out['tool_ms'] = round(tools)
         # 这是非工具耗时，包含联网、调度和等待，无法独立测量后台推理时间。
         out['model_ms'] = total - out['tool_ms']
         return out
+
+
+def model_rate(output, timing):
+    ms = timing.get('model_ms')
+    return output * 1000 / ms if ms and ms > 0 else None
 
 
 def turn_metrics(tail):

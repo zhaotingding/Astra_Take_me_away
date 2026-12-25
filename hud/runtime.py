@@ -36,7 +36,7 @@ from skins import (
     write_preferences,
 )
 from telemetry import SessionTelemetry
-from turn_stats import turn_metrics
+from turn_stats import turn_metrics, model_rate
 from widget_control import WidgetRequests, instance_name
 from transparent import (
     DEFAULT_BG,
@@ -867,7 +867,10 @@ class RuntimeEngine:
             self.performance = self.tail.performance()
             self.recent = self.tail.recent_average()
             if isinstance(self.tail, SessionTelemetry):
-                self.performance['timing'] = turn_metrics(self.tail)
+                timing = turn_metrics(self.tail)
+                self.performance['timing'] = timing
+                if self.performance['tokens_per_second'] is not None:
+                    self.performance['model_tokens_per_second'] = model_rate(self.performance['output_tokens'], timing)
                 self.performance['context_window'] = self.tail.window_usage
                 self.performance['context_mix'] = self.tail.context_mix.snapshot
                 self.performance['compactions'] = len(self.tail.compactions)
@@ -879,15 +882,25 @@ class RuntimeEngine:
                     self.watch_key = key
         finally:
             lock.release()
-        kind = self.performance['kind']
+        self.select_rate()
+
+    def select_rate(self):
+        # 保留官方整轮吞吐，测速选择只影响显示，不改变用量或费用。
+        perf = self.performance
+        kind = perf.get('kind', 'unavailable')
+        model = perf.get('model_tokens_per_second')
+        adjusted = self.display_options.get('rate_mode') != 'total' and model is not None
+        perf['display_basis'] = 'model' if adjusted else 'total'
+        raw = model if adjusted else perf.get('tokens_per_second')
+        timing = perf.get('timing', {})
+        if timing.get('tool_wait') and not perf.get('output_tokens'):
+            raw = None
         self.rate = self.rate_filter.update(
-            (self.thread, self.performance['turn_id'], self.epoch),
-            self.performance['tokens_per_second'],
-            kind,
-        )
+            (self.thread, perf.get('turn_id'), self.epoch, adjusted), raw, kind,
+            hold=adjusted and timing.get('tool_wait'), output=perf.get('output_tokens'))
         self.status = {
-            'recorded_lower_bound': '平滑吞吐估计 · 含工具和等待',
-            'completed_turn': '完成轮次吞吐 · 正式耗时已校准',
+            'recorded_lower_bound': '模型均速估算 · 扣除工具等待' if adjusted else '平滑吞吐估计 · 含工具和等待',
+            'completed_turn': '模型均速估算 · 扣除工具等待' if adjusted else '完成轮次吞吐 · 正式耗时已校准',
             'unavailable': '等待有效用量与耗时 · 未知不填零',
         }[kind]
 
@@ -1206,6 +1219,7 @@ class RuntimeEngine:
             windows=self.windows,
             quota_caption=self.quota_caption,
             pace_phrases=self.display_options['phrases'],
+            rate_mode=self.display_options.get('rate_mode','model'),
             cost=self.cost if self.tail else None,
         )
         snap['mix_pending'] = bool(self.tail and getattr(self.tail, 'mix_pending', False))

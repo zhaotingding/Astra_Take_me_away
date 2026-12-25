@@ -545,26 +545,20 @@ class DisplayDialog(_ScrollableSettings):
         heading('精简速率卡')
         choices('card', DISPLAY_GROUPS['card'])
         body.addSpacing(6)
+        modes = heading('测速方式')
+        self.rate_buttons = {}
+        for key, title in [('model', '模型均速 ≈'), ('total', '综合吞吐')]:
+            btn = QPushButton(title)
+            btn.setAutoDefault(False)
+            btn.setCheckable(True)
+            btn.clicked.connect(lambda checked, k=key: self.choose_rate(k))
+            self.rate_buttons[key] = btn
+            modes.addWidget(btn)
+        body.addWidget(QLabel('模型均速扣除可识别的工具等待，综合吞吐按整轮时间计算。'))
         heading('速率曲线颜色', '折线、渐变和速率读数同步变化')
-        palette = QHBoxLayout()
-        self.swatches = {}
-        for name, color in (('跟随主题', ''), ('蓝色', '#399cff'), ('青色', '#08b8b0'),
-                            ('绿色（默认）', GREEN), ('橙色', '#f58b26'), ('粉色', '#ff4b8c'), ('紫色', '#9972ff')):
-            chip = QPushButton()
-            chip.setAccessibleName(name)
-            chip.setToolTip(name)
-            chip.setAutoDefault(False)
-            chip.setCursor(Qt.PointingHandCursor)
-            chip.setCheckable(True)
-            chip.setFixedSize(78 if not color else 24, 24)
-            chip.clicked.connect(lambda checked=False, c=color: self.choose_trend(c))
-            self.swatches[color] = chip
-            palette.addWidget(chip)
-        self.custom_color = QPushButton('自选…')
-        self.custom_color.setAutoDefault(False)
-        self.custom_color.clicked.connect(self.pick_trend)
-        palette.addWidget(self.custom_color)
-        body.addLayout(palette)
+        self.swatches, self.custom_color = self.color_row(body, 'trend_color', '速率曲线颜色')
+        heading('扳手动画颜色', '工具执行时显示')
+        self.wrench_swatches, self.wrench_custom = self.color_row(body, 'wrench_color', '扳手动画颜色')
         body.addSpacing(4)
         heading('额度提示词', f'每档最多 {PHRASE_LIMIT} 字，留空恢复默认')
         body.addWidget(QLabel('差值 = 剩余额度占比 − 剩余时间占比（百分点）'))
@@ -623,22 +617,47 @@ class DisplayDialog(_ScrollableSettings):
         for dot, gap in self.dots:
             dot.setStyleSheet(f"background:{quota_color(gap, t['dark'])};border-radius:5px")
 
-    def choose_trend(self, color):
-        self.hud.display_options['trend_color'] = color or 'theme'
+    def choose_rate(self, key):
+        self.hud.display_options['rate_mode'] = key
+        self.hud.select_rate()
         self.apply()
 
-    def pick_trend(self):
-        start = trend_color(self.hud.display_options, self.hud._active_theme())
-        color = QColorDialog.getColor(QColor(start), self, self.ui('速率曲线颜色'))
-        if color.isValid():
-            self.choose_trend(color.name())
+    def color_row(self, body, key, title):
+        def choose(color):
+            self.hud.display_options[key] = color or 'theme'
+            self.apply()
 
-    def sync(self):
-        options = self.hud.display_options
-        current = options.get('trend_color', GREEN)
+        def pick():
+            start = trend_color(self.hud.display_options, self.hud._active_theme(), key)
+            color = QColorDialog.getColor(QColor(start), self, self.ui(title))
+            if color.isValid():
+                choose(color.name())
+
+        palette = QHBoxLayout()
+        swatches = {}
+        for name, color in (('跟随主题', ''), ('蓝色', '#399cff'), ('青色', '#08b8b0'),
+                            ('绿色（默认）', GREEN), ('橙色', '#f58b26'), ('粉色', '#ff4b8c'), ('紫色', '#9972ff')):
+            chip = QPushButton()
+            chip.setAccessibleName(name)
+            chip.setToolTip(name)
+            chip.setAutoDefault(False)
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.setCheckable(True)
+            chip.setFixedSize(78 if not color else 24, 24)
+            chip.clicked.connect(lambda checked=False, c=color: choose(c))
+            swatches[color] = chip
+            palette.addWidget(chip)
+        custom = QPushButton('自选…')
+        custom.setAutoDefault(False)
+        custom.clicked.connect(pick)
+        palette.addWidget(custom)
+        body.addLayout(palette)
+        return swatches, custom
+
+    def sync_colors(self, current, swatches, custom):
         if current == 'theme':
             current = ''
-        for color, chip in self.swatches.items():
+        for color, chip in swatches.items():
             chip.setChecked(color == current)
             if color:
                 chip.setStyleSheet(f'QPushButton {{background:{color};padding:0;min-height:0;'
@@ -647,7 +666,14 @@ class DisplayDialog(_ScrollableSettings):
             else:
                 self.ui.set(chip, '跟随主题')
                 chip.setStyleSheet('QPushButton {min-height:0;padding:1px;}')
-        self.ui.set(self.custom_color, current.upper() if current not in self.swatches else '自选…')
+        self.ui.set(custom, current.upper() if current not in swatches else '自选…')
+
+    def sync(self):
+        options = self.hud.display_options
+        self.sync_colors(options.get('trend_color', GREEN), self.swatches, self.custom_color)
+        self.sync_colors(options.get('wrench_color', GREEN), self.wrench_swatches, self.wrench_custom)
+        for key, btn in self.rate_buttons.items():
+            btn.setChecked(options.get('rate_mode','model') == key)
         for (group, key), button in self.buttons.items():
             visible = key not in options[group]
             last = visible and len(options[group]) == len(DISPLAY_GROUPS[group])-1
@@ -686,6 +712,7 @@ class DisplayDialog(_ScrollableSettings):
 
     def reset(self):
         self.hud.display_options = display_options()
+        self.hud.select_rate()
         self.apply()
 
     def unlimit(self):

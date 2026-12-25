@@ -16,7 +16,7 @@ from heapq import nlargest
 from catalog import foreign_rollout_name
 from astra_watch import QUESTION_PATTERN, capture_answer, provider_id, turn_model
 from costs import price_identity
-from turn_stats import TurnClock, context_snapshot
+from turn_stats import TurnClock, context_snapshot, model_rate
 from context_mix import ContextMix, count_item
 
 FIELDS = (
@@ -452,7 +452,7 @@ class SessionTelemetry:
                             if item.get('type') in ('UserMessage', 'userMessage', 'user_message', 'AgentMessage'):
                                 _trim_media(item)
                             else:
-                                payload['item'] = {'type': item.get('type')}
+                                payload['item'] = {'type': item.get('type'), 'id': item.get('id')}
                         del item
                     del line
                     if typ == 'session_meta':
@@ -536,7 +536,10 @@ class SessionTelemetry:
             meta = p.get('internal_chat_message_metadata_passthrough') or {}
             turn = p.get('turn_id') or meta.get('turn_id') or context_turn or self.turn
             if turn:
-                self._turn(turn).clock.call(p['type'], p.get('call_id'), at, meta.get('create_time'))
+                row = self._turn(turn)
+                row.clock.call(p['type'], p.get('call_id'), at, meta.get('create_time'), p.get('name'))
+                if row.complete:
+                    self._touch(row)
             return
         if p.get('role') == 'user':
             content = p.get('content') or []
@@ -597,10 +600,15 @@ class SessionTelemetry:
                 parts.append(dict(type='input_image'))
             self._remember_question(p, parts, at, context_turn)
             return
-        if kind == 'item_completed':
+        if kind in ('item_started', 'item_completed'):
             item = p.get('item') or {}
             if ident != 'unknown':
-                self._turn(ident).clock.item(p)
+                row = self._turn(ident)
+                row.clock.item(p)
+                if row.complete:
+                    self._touch(row)
+            if kind == 'item_started':
+                return
             if item.get('type') in ('UserMessage', 'userMessage', 'user_message'):
                 self._remember_question(p, item.get('content') or [], at, context_turn)
             elif item.get('type') == 'AgentMessage' and item.get('phase') == 'final_answer':
@@ -934,6 +942,7 @@ class SessionTelemetry:
             kind='completed_turn',
             duration_ms=row.duration_ms,
         )
+        result['model_tokens_per_second'] = model_rate(output, row.clock.values(row, row.end))
         row.performance_cache = dict(result)
         return result
 
