@@ -1,6 +1,6 @@
 # Astra Take Me Away
 
-**Windows x64** · Codex Desktop · v1.2.7
+**Windows x64** · Codex Desktop · v1.2.8
 
 ---
 
