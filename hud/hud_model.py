@@ -514,6 +514,8 @@ def build_hud_snapshot(
         count = timing['tool_count']
         status_code, status_tone = 'tool', 'warn'
         status_label = '工具执行中' + (f' ×{count}' if count > 1 else '')
+    elif status_code == 'running' and rate_mode == 'model' and perf.get('sample_age_ms', 0) >= 5000:
+        status_label = '等待用量'
     pulse = bool(loading or (active and not working))
 
     chat_title = resolve_chat_title(thread, sessions or [], follow=follow, limit=None)
@@ -674,6 +676,7 @@ def build_hud_snapshot(
             tool_active=bool(working),
             total_rate=perf.get('tokens_per_second') if not loading else None,
             model_rate=perf.get('model_tokens_per_second') if not loading else None,
+            sample_age_ms=perf.get('sample_age_ms') if not loading else None,
             basis=perf.get('display_basis','model'),
             fallback=rate_mode == 'model' and perf.get('display_basis') == 'total' and rate is not None and not loading,
             output_tokens=turn_output,

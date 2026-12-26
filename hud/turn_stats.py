@@ -62,10 +62,12 @@ class TurnClock:
             if valid_ms(created) and created <= at:
                 self.first(created * 1000)
 
-    def values(self, row, now):
+    def values(self, row, now, *, elapsed_ms=None):
         start = row['start']
         total = row['duration_ms']
-        if not row['complete'] and start is not None:
+        if elapsed_ms is not None:
+            total = elapsed_ms
+        elif not row['complete'] and start is not None:
             anchor = row['elapsed_anchor']
             elapsed = anchor[0]+time.monotonic()-anchor[1] if anchor else now-start
             total = max(0, round(elapsed*1000))

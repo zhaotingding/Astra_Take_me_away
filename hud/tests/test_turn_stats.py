@@ -88,6 +88,46 @@ class TurnStatsTests(unittest.TestCase):
         self.assertFalse(row.clock.values(row,start_at+9)['tool_wait'])
         self.assertEqual(model_rate(100,row.clock.values(row,start_at+9)),25)
 
+    def test_thinking_holds_last_output_sample_but_new_usage_can_lower_the_rate(self):
+        from runtime import RuntimeEngine
+        from rate_filter import StableRate
+        w = RuntimeEngine()
+        w.thread, w.epoch, w.rate_filter, w.display_options = 's1', 1, StableRate(), {}
+        base = self.t.turns['t1'].start
+        def display(seconds, mode='model'):
+            w.performance = self.t.performance(now=base+seconds)
+            w.display_options['rate_mode'] = mode
+            w.select_rate()
+            return w.rate
+        self.t.consume(obj('response_item', dict(type='function_call', call_id='one'), 2))
+        self.t.consume(obj('response_item', dict(type='function_call_output', call_id='one'), 4))
+        self.t.consume(raw(s=10,a=amount(o=400)))
+        self.assertEqual(display(10),50)
+        self.t.consume(obj('response_item',dict(type='function_call',call_id='two'),12))
+        self.t.consume(obj('response_item',dict(type='function_call_output',call_id='two'),17))
+        self.t.consume(raw(s=18,a=amount(o=400)))  # 同一 response_id 的镜像
+        self.assertEqual(display(20),50)
+        self.assertEqual(display(40,'total'),10)
+        w.rate_filter = StableRate()  # 中途重开
+        self.assertEqual(display(40),50)
+        self.t.consume(raw(rid='r2',s=47,a=amount(o=400)))
+        self.assertEqual(display(49),20)
+        self.t.consume(end(ms=57000,s=57))
+        self.assertEqual(display(58),16)
+        self.t.consume(start('t2',58))
+        self.assertIsNone(display(60))
+
+    def test_delayed_snapshot_without_tool_timing_uses_last_output_boundary(self):
+        from test_telemetry import snap
+        self.t.consume(snap(a=amount(o=20),s=2))
+        self.t.consume(snap(a=amount(o=20),s=22))
+        base=self.t.turns['t1'].start
+        perf=self.t.performance(now=base+40)
+        self.assertEqual(perf['tokens_per_second'],.5)
+        self.assertEqual(perf['sample_tokens_per_second'],10)
+        self.assertIsNone(perf['model_tokens_per_second'])
+        self.assertEqual(perf['sample_age_ms'],38000)
+
     def test_zero_or_invalid_model_time_falls_back_to_total(self):
         from hud_model import recent_turn_history
         self.t.consume(raw(a=amount(o=200)))

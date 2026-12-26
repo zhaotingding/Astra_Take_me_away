@@ -322,6 +322,8 @@ class HUDPainting:
         def speed(value):
             return f'{value:.2f} tok/s' if value is not None else '—'
         lines = [f"模型均速 ≈  {speed(turn.get('model_rate'))}", f"综合吞吐  {speed(turn.get('total_rate'))}"]
+        if turn.get('sample_age_ms') is not None:
+            lines.append(f"距上次输出记录  {short_duration(turn['sample_age_ms'])}")
         if turn.get('output_tokens') is not None:
             lines.append(f"输出 Token  {turn['output_tokens']:,}")
         if timing.get('elapsed_ms'):

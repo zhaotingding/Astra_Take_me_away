@@ -129,6 +129,7 @@ class TurnRecord:
     fallback_observed: bool = False
     reported_usage: dict | None = None
     reported_at: float | None = None
+    last_output_at: float | None = None
     rejected_usage: bool = False
     requests: set = field(default_factory=set)
     request_times: list = field(default_factory=list)
@@ -743,6 +744,8 @@ class SessionTelemetry:
                 delta['reasoning_output_tokens'] = last['reasoning_output_tokens']
                 has_reasoning = True
             row.price_fallback.append((delta, at, model, tier, effort, has_reasoning))
+            if not row.requests and delta['output_tokens'] and at is not None:
+                row.last_output_at = at
             if model:
                 self.price_models.add(model)
             for k in FIELDS:
@@ -754,6 +757,7 @@ class SessionTelemetry:
     def _on_usage_record(self, obj, p, at, context_turn):
         ident = p.get('turn_id') or context_turn or self.turn or 'unknown'
         row = self._turn(ident)
+        previous_output = self.turn_usage(ident)['output_tokens']
         rid = p.get('response_id')
         rid = rid if isinstance(rid, str) and rid else None
         # 仅接收用量记录明示的指纹，不在消息正文、工具输出或模型名中搜索。
@@ -846,6 +850,9 @@ class SessionTelemetry:
                 self._touch(row)
             row.reported_usage = reported
             row.reported_at = at or 0
+        # 镜像、重复上报和仅输入变化都不能延长已有输出的测速时间。
+        if at is not None and self.turn_usage(ident)['output_tokens'] != previous_output:
+            row.last_output_at = max(row.last_output_at or at, at)
         total = usage(p.get('thread_token_usage'))
         if total is not None and (self.request_checkpoint is None or (at or 0) >= self.request_checkpoint.at):
             checkpoint = RequestCheckpoint(at or 0, total, values)
@@ -895,6 +902,14 @@ class SessionTelemetry:
                 kind='recorded_lower_bound',
                 duration_ms=round(seconds * 1000),
             )
+            # 思考、长回复期间用量会延迟落盘。分子、分母和工具区间取同一采样边界。
+            if row.last_output_at is not None and row.start < row.last_output_at <= row.start + seconds + 5:
+                sample_ms = round((row.last_output_at - row.start) * 1000)
+                if sample_ms > 0:
+                    timing = row.clock.values(row, now, elapsed_ms=sample_ms)
+                    result.update(sample_age_ms=max(0, result['duration_ms'] - sample_ms),
+                                  sample_tokens_per_second=output * 1000 / sample_ms,
+                                  model_tokens_per_second=model_rate(output, timing))
         else:
             return self.completed_performance(ident)
         return result

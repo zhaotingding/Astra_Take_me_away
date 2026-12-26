@@ -482,6 +482,8 @@ EN = {
     "仍含网络及调度时间": "Includes network and scheduling",
     "工具计时不完整，显示综合吞吐": "Incomplete tool timing. Showing overall rate.",
     "等待工具，保留最近读数": "Waiting for tools. Last reading held.",
+    "等待用量": "Awaiting usage",
+    "距上次输出记录": "Time since last output record",
     "综合": "Total",
     "折线、渐变和速率读数同步变化": "Line, fill and speed value",
     "蓝色": "Blue",

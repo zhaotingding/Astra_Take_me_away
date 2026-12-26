@@ -231,6 +231,28 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertTrue(dialog.wrench_swatches['#26bd76'].isChecked())
         self.assertTrue(dialog.rate_buttons['model'].isChecked())
 
+    def test_no_new_output_holds_the_display_until_real_completion(self):
+        w = self.w
+        w._init_demo_data()
+        w._apply_demo_state('running')
+        self.expand()
+        w.performance.update(turn_id='thinking', output_tokens=676, tokens_per_second=6.6,
+                             model_tokens_per_second=14.551, sample_age_ms=55000)
+        w.select_rate()
+        w.draw()
+        w.grab()
+        snap = w._paint_snapshot
+        self.assertEqual(snap['header']['status_label'],'等待用量')
+        self.assertEqual(snap['turn']['speed_value'],'~14.6')
+        self.assertTrue(any('距上次输出记录' in tip for _,_,tip in w._hit_regions))
+        w.set_language('en')
+        self.assertEqual(w.hud_snapshot()['header']['status_label'],'Awaiting usage')
+        w.tail.active = False
+        w.performance = dict(kind='completed_turn',turn_id='thinking',output_tokens=2887,
+                             model_tokens_per_second=29.196,tokens_per_second=27.89,duration_ms=103530)
+        w.select_rate()
+        self.assertEqual(w.hud_snapshot()['turn']['speed_value'],'29.2')
+
     def test_wrench_repaints_only_its_box_and_stops_on_resume(self):
         w = self.w
         w._init_demo_data()

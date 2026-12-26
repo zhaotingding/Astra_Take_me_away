@@ -36,7 +36,7 @@ from skins import (
     write_preferences,
 )
 from telemetry import SessionTelemetry
-from turn_stats import turn_metrics, model_rate
+from turn_stats import turn_metrics
 from widget_control import WidgetRequests, instance_name
 from transparent import (
     DEFAULT_BG,
@@ -867,10 +867,7 @@ class RuntimeEngine:
             self.performance = self.tail.performance()
             self.recent = self.tail.recent_average()
             if isinstance(self.tail, SessionTelemetry):
-                timing = turn_metrics(self.tail)
-                self.performance['timing'] = timing
-                if self.performance['tokens_per_second'] is not None:
-                    self.performance['model_tokens_per_second'] = model_rate(self.performance['output_tokens'], timing)
+                self.performance['timing'] = turn_metrics(self.tail)
                 self.performance['context_window'] = self.tail.window_usage
                 self.performance['context_mix'] = self.tail.context_mix.snapshot
                 self.performance['compactions'] = len(self.tail.compactions)
@@ -889,15 +886,20 @@ class RuntimeEngine:
         perf = self.performance
         kind = perf.get('kind', 'unavailable')
         model = perf.get('model_tokens_per_second')
-        adjusted = self.display_options.get('rate_mode') != 'total' and model is not None
+        use_model = self.display_options.get('rate_mode') != 'total'
+        adjusted = use_model and model is not None
         perf['display_basis'] = 'model' if adjusted else 'total'
         raw = model if adjusted else perf.get('tokens_per_second')
         timing = perf.get('timing', {})
-        if timing.get('tool_wait') and not perf.get('output_tokens'):
+        # 只有显式选择综合吞吐时，才在两笔用量之间继续按整轮时间重算。
+        sampled = use_model and kind == 'recorded_lower_bound'
+        if sampled and not adjusted:
+            raw = perf.get('sample_tokens_per_second')
+        if (sampled or timing.get('tool_wait')) and not perf.get('output_tokens'):
             raw = None
         self.rate = self.rate_filter.update(
-            (self.thread, perf.get('turn_id'), self.epoch, adjusted), raw, kind,
-            hold=adjusted and timing.get('tool_wait'), output=perf.get('output_tokens'))
+            (self.thread, perf.get('turn_id'), self.epoch, use_model, adjusted), raw, kind,
+            hold=sampled, output=perf.get('output_tokens'))
         self.status = {
             'recorded_lower_bound': '模型均速估算 · 扣除工具等待' if adjusted else '平滑吞吐估计 · 含工具和等待',
             'completed_turn': '模型均速估算 · 扣除工具等待' if adjusted else '完成轮次吞吐 · 正式耗时已校准',
@@ -1253,7 +1255,8 @@ class RuntimeEngine:
             'throughput': self.performance,
             'exact_turn_output': self.tail.observed_output if self.tail else None,
             'display_rate': self.rate if not self.loading else None,
-            'display_rate_smoothed': self.performance.get('kind') == 'recorded_lower_bound',
+            'display_rate_smoothed': (self.performance.get('kind') == 'recorded_lower_bound'
+                                      and self.display_options.get('rate_mode') == 'total'),
             'recent_two_turn_average': self.recent,
             'displayed_recent_average': None,
             'session_snapshot': self.tail.totals if self.tail else None,
