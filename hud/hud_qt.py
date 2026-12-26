@@ -623,8 +623,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if breakdown is None:
             breakdown = self._cost_detail(cost, width)
         timing = bool(snap['turn']['timing'])
-        trend = bool(snap['turn']['sparkline'] or snap['turn'].get('live_points')
-                     or (not self.loading and snap['turn']['active'] and timing))
+        trend = bool(snap['turn']['sparkline'] or (not self.loading and snap['turn']['active'] and timing))
         context = bool(snap.get('context_window') or timing)
         note_height = text_height(self._font(9.5), cost['note'], width-34, 14) if cost['note'] else 0
         # 切换时仅保留模块占位，绝不沿用旧会话的数值、曲线和交互区域。
@@ -977,7 +976,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             key = (self.composer_strip.logical_width, self.render_scale, self.composer_background,
                    self.update_available and self.update_available['version'],
                    tuple(self.display_options['mini']), badge, bool((badge or self.update_available) and waiting),
-                   speed, pace, snap['turn'].get('tool_active'), snap['turn'].get('first_wait'), snap['turn'].get('basis'),
+                   speed, pace, snap['turn'].get('tool_active'), snap['turn'].get('first_wait'),
+                   snap['turn'].get('dragon'), snap['turn'].get('basis'),
                    pace_ink(self.composer_background, snap['lowest_quota']) if pace else None)
             if key == self._strip_paint_key:
                 return
@@ -1279,19 +1279,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self.settings_dialog.check()
 
     def _trigger_action(self, action):
-        if action in ('chart-live','chart-history'):
-            mode = action.split('-')[1]
-            if mode == 'history' and len(self._paint_snapshot['turn']['sparkline']) < 2:
-                return
-            if self.display_options.get('trend_mode') == mode:
-                self.display_options.pop('trend_mode')
-            else:
-                self.display_options['trend_mode'] = mode
-            if self.display_dialog:
-                self.display_dialog.sync()
-            self.save_preferences()
-            self.draw()
-        elif action == 'update-notice':
+        if action == 'update-notice':
             self._tooltip.hide()
             self.show_settings()
         elif action == 'version':
@@ -1465,8 +1453,16 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         else:
             self._paint_expanded(p, w, h, snap, theme)
 
-        if self._activity_box and self.visible and self.app_active and not self._activity_timer.isActive():
-            self._activity_timer.start()
+        if self._activity_box and self.visible and self.app_active:
+            # 首包小头像每秒约 6 帧。工具扳手和呼吸环保持原来的刷新频率。
+            portrait = snap['turn'].get('first_wait') and self.display_options.get('wait_style','dragon') == 'dragon'
+            interval = 160 if portrait else 66
+            if self._activity_timer.interval() != interval:
+                self._activity_timer.setInterval(interval)
+            if not self._activity_timer.isActive():
+                self._activity_timer.start()
+        else:
+            self._activity_timer.stop()
         probe = self._latest_probe() if self._display_state == 'compact' else None
         if probe and probe.signal in ('mismatch', 'retry', 'uncertain'):
             signal = probe.lamp

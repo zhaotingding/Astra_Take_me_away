@@ -291,12 +291,12 @@ def display_options(raw=None):
             options[key] = color.lower()
     if raw.get('rate_mode') == 'total':
         options['rate_mode'] = 'total'
-    if raw.get('trend_mode') in ('live','history'):
-        options['trend_mode'] = raw['trend_mode']
-    if type(raw.get('trend_seconds')) is int and raw['trend_seconds'] in (30,60,120,300):
-        options['trend_seconds'] = raw['trend_seconds']
-    if raw.get('mark_tools') is False:
-        options['mark_tools'] = False
+    if raw.get('wait_style') in ('ring','timer'):
+        options['wait_style'] = raw['wait_style']
+    if raw.get('dragon_motion') is False:
+        options['dragon_motion'] = False
+    if isinstance(raw.get('dragon_ink'), str) and re.fullmatch('#[0-9a-fA-F]{6}', raw['dragon_ink']):
+        options['dragon_ink'] = raw['dragon_ink'].lower()
     phrases = raw.get('phrases')
     options['phrases'] = {
         key: text.strip()[:PHRASE_LIMIT] for key, text in phrases.items()
@@ -481,6 +481,21 @@ def classify_status(error, notice, loading, feedback, tail, rate, performance_ki
     return 'calibrated', '已校准', 'ok'
 
 
+def dragon_expression(first_wait, elapsed_ms, status, finished_at, now):
+    """等待时间只决定表情，只有实际的异常或完成事件才触发对应提示。"""
+    if first_wait:
+        if elapsed_ms < 3000:
+            return 'listen'
+        if elapsed_ms < 10000:
+            return 'think'
+        return 'puzzle' if elapsed_ms < 30000 else 'sleepy'
+    if status in ('error', 'timeout'):
+        return 'surprise'
+    if status == 'calibrated' and finished_at is not None and 0 <= now - finished_at < 3:
+        return 'cheer'
+    return ''
+
+
 def build_hud_snapshot(
     *,
     thread=None,
@@ -499,8 +514,6 @@ def build_hud_snapshot(
     quota_caption='等待快照',
     pace_phrases=None,
     rate_mode='model',
-    trend_mode='auto',
-    trend_seconds=60,
     cost=None,
     now_wall=None,
     now_mono=None,
@@ -530,6 +543,10 @@ def build_hud_snapshot(
     elif status_code == 'running' and rate_mode == 'model' and perf.get('sample_age_ms', 0) >= 5000:
         status_label = '等待用量'
     pulse = bool(loading or (active and not working and not first_wait))
+    finished_at = None
+    if perf_kind == 'completed_turn' and not active and not loading and getattr(tail,'session',None) == thread:
+        finished_at = (getattr(tail,'turns',{}).get(perf.get('turn_id')) or {}).get('end')
+    expression = dragon_expression(first_wait, timing.get('elapsed_ms'), status_code, finished_at, now_wall)
 
     chat_title = resolve_chat_title(thread, sessions or [], follow=follow, limit=None)
     model_name = clean_model_name(getattr(tail, 'model', '')) if (tail and not loading) else ''
@@ -570,13 +587,17 @@ def build_hud_snapshot(
         reasoning_badge = '0'
 
     sparkline, completed_turns = recent_turn_history(tail, rate_mode=rate_mode) if (tail and not loading) else ([], 0)
-    live = []
-    show_live = False
-    if tail and not loading and not error and getattr(tail, 'session', thread) == thread:
-        trace = getattr(tail, 'live_trend', None)
-        show_live = (trend_mode == 'live' or len(sparkline) < 2 or (active and trend_mode == 'auto'))
-        if show_live and not first_wait and trace and trace.turn == getattr(tail,'turn',None):
-            live = trace.series(trend_seconds,rate_mode)
+    # 已结束的轮次来自历史缓存。本轮只临时追加一个点，完成后由正式记录接替。
+    ident = perf.get('turn_id')
+    if (active and not loading and not error and perf_kind == 'recorded_lower_bound'
+            and ident and ident == getattr(tail, 'turn', None) and getattr(tail, 'session', thread) == thread
+            and not any(point['turn_id'] == ident for point in sparkline)):
+        current = perf.get('sample_tokens_per_second') if rate_mode == 'total' else rate
+        if current is not None and math.isfinite(current) and current >= 0 and perf.get('output_tokens'):
+            sparkline = sparkline[-9:]
+            sparkline.append(dict(turn_id=ident, number=completed_turns+1, end=None,
+                                  rate=current, basis=perf.get('display_basis', rate_mode),
+                                  output_tokens=perf['output_tokens'], valid=True, provisional=True))
 
     # Session cumulative totals (strictly scoped to the entire conversation!)
     totals = (getattr(tail, 'totals', None) or {}) if (tail and not loading) else {}
@@ -695,11 +716,9 @@ def build_hud_snapshot(
             timing=timing,
             tool_active=bool(working),
             first_wait=first_wait,
+            dragon=expression,
             wait_text=(f"{timing['elapsed_ms']/1000:.1f}s" if timing['elapsed_ms'] < 60000
                        else short_duration(timing['elapsed_ms'])) if first_wait else '',
-            show_live=show_live,
-            live_points=live,
-            trend_seconds=trend_seconds,
             total_rate=perf.get('tokens_per_second') if not loading else None,
             model_rate=perf.get('model_tokens_per_second') if not loading else None,
             timed_output=perf.get('timed_output') if not loading else None,

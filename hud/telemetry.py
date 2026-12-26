@@ -16,7 +16,7 @@ from heapq import nlargest
 from catalog import foreign_rollout_name
 from astra_watch import QUESTION_PATTERN, capture_answer, provider_id, turn_model
 from costs import price_identity
-from turn_stats import LiveTrend, TurnClock, context_snapshot, model_rate
+from turn_stats import TurnClock, context_snapshot, model_rate
 from context_mix import ContextMix, count_item
 
 FIELDS = (
@@ -203,7 +203,6 @@ class SessionTelemetry:
         self.changed = False
         self.requests = {}
         self.turns = {}
-        self.live_trend = LiveTrend()
         self.snapshots = set()
         self.rejected_records = 0
         self.last_completed = None

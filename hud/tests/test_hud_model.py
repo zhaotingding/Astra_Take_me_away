@@ -223,6 +223,28 @@ class HUDModelTests(unittest.TestCase):
         self.assertEqual([p['rate'] for p in points], [10.0] * 10)
         self.assertEqual(build_hud_snapshot(tail=t)['turn']['sparkline'], points)
 
+    def test_current_point_replaces_itself_without_displacing_extra_completed_turns(self):
+        t = SessionTelemetry('unused','s1')
+        for i in range(10):
+            for event in (start(str(i),i*3), raw('r'+str(i),str(i),'s1',i*3+1,amount(o=20)),
+                          end(str(i),2000,i*3+2)):
+                t.consume(event)
+        t.consume(start('current',30))
+        t.consume(raw('active','current','s1',32,amount(o=100)))
+        for seconds in (3,20,300):
+            perf=t.performance(now=t.turns['current'].start+seconds)
+            snap=build_hud_snapshot(tail=t,thread='s1',performance=perf,
+                                    rate=perf['tokens_per_second'],rate_mode='total')['turn']
+            self.assertEqual(snap['completed_turns'],10)
+            self.assertEqual([x['number'] for x in snap['sparkline']], list(range(2,12)))
+            self.assertEqual(snap['sparkline'][-1]['rate'],50)
+            self.assertEqual(recent_turn_history(t)[0][0]['number'],1)
+        t.consume(end('current',10000,40))
+        points,count=recent_turn_history(t)
+        self.assertEqual(count,11)
+        self.assertEqual([x['number'] for x in points],list(range(2,12)))
+        self.assertEqual(points[-1]['rate'],10)
+
     def test_trend_cache_invalidates_on_late_usage_conflict(self):
         from unittest.mock import patch
         from turn_stats import turn_metrics

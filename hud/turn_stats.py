@@ -1,5 +1,4 @@
 """由本地轮次、工具调用和最后一笔用量记录构建浮窗统计。"""
-from collections import deque
 from heapq import nlargest
 import math
 import time
@@ -68,7 +67,7 @@ class TurnClock:
                 if created < at:
                     self.output_spans.add((created * 1000, at * 1000))
 
-    def output_windows(self, row, trace=None):
+    def output_windows(self, row):
         """按用量记录划分请求。只配对已结束的生成事件，排除请求前的排队与工具等待。"""
         if row.start is None or not row.output_samples:
             return 0, 0
@@ -76,7 +75,6 @@ class TurnClock:
         cursor = 0
         previous = row.start * 1000
         tokens = duration = 0
-        total = 0
         for at, output in sorted(row.output_samples):
             boundary = at * 1000
             left = right = None
@@ -92,10 +90,6 @@ class TurnClock:
             if output and has_output and round(right-left) > 1:
                 tokens += output
                 duration += round(right-left)
-            total += output
-            if trace is not None and output and at > row.start:
-                rate = tokens * 1000 / duration if duration else None
-                trace.add(round((at-row.start)*1000), total, rate, total/(at-row.start), False)
             previous = boundary
         return tokens, duration
 
@@ -165,63 +159,6 @@ class TurnClock:
         # 这是非工具耗时，包含联网、调度和等待，无法独立测量后台推理时间。
         out['model_ms'] = total - out['tool_ms']
         return out
-
-
-class LiveTrend:
-    """每个已加载的对话只保留当前轮，按秒合并，最多五分钟。"""
-    def __init__(self):
-        self.turn = None
-        self.points = deque(maxlen=301)
-        self.cache = None
-
-    def add(self, ms, output, model, total, tool):
-        second = ms // 1000
-        point = (second, output, model, total, tool)
-        if self.points and self.points[-1] == point:
-            return
-        self.cache = None
-        while self.points and self.points[-1][0] >= second:
-            self.points.pop()
-        self.points.append(point)
-
-    def observe(self, row, perf):
-        ident = perf.get('turn_id')
-        timing = perf.get('timing', {})
-        ms = timing.get('elapsed_ms')
-        if self.turn != ident:
-            self.turn = ident
-            self.points.clear()
-            self.cache = None
-        if row is None or ms is None or not ident:
-            return
-        if not self.points and perf.get('tokens_per_second') is not None:
-            # 在长对话中途打开或重启时，用已有请求还原真实采样点。
-            row.clock.output_windows(row, self)
-        total = perf.get('tokens_per_second')
-        if total is None and not self.points:
-            return
-        model = perf.get('model_tokens_per_second')
-        if model is None:
-            model = perf.get('sample_tokens_per_second', total)
-        self.add(ms, perf.get('output_tokens', 0), model, total, bool(timing.get('tool_wait')))
-
-    def series(self, seconds, mode):
-        if not self.points:
-            return []
-        if self.cache and self.cache[:2] == (seconds, mode):
-            return self.cache[2]
-        cutoff = self.points[-1][0] - seconds
-        values = []
-        previous = None
-        for second, output, model, total, tool in self.points:
-            if second < cutoff:
-                continue
-            rate = total if mode == 'total' else model
-            held = mode == 'model' and previous == (output, rate) and rate is not None
-            values.append(dict(second=second, rate=rate, valid=rate is not None, held=held, tool=tool))
-            previous = (output, rate) if rate is not None else None
-        self.cache = (seconds, mode, values)
-        return values
 
 
 def model_rate(output, timing):

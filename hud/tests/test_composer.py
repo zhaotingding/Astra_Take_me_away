@@ -202,6 +202,41 @@ class ComposerWindowTests(unittest.TestCase):
                 self.close_qt_window(app, w)
 
     @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
+    def test_tool_and_estimate_share_one_strip_position(self):
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtWidgets import QApplication
+        from hud_qt import QtHUDWindow
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            w=QtHUDWindow(home=root/'home',data=root/'data',start_services=False)
+            try:
+                w.set_view_mode('auto')
+                w.follow=w.loading=False
+                for gap in (440,155):
+                    w.accept_frames(self.frame(gap))
+                    strip=w.composer_strip
+                    coords=[]
+                    class Capture(QPainter):
+                        def drawText(self,*args):
+                            if '63.9' in args[-1]:
+                                coords.append((args[0].x(), self.font().pixelSize(),args[-1]))
+                            return super().drawText(*args)
+                    for tool in (False,True):
+                        speed='63.9' if tool else '~63.9'
+                        snap=dict(turn=dict(speed_value=speed,provisional=True,tool_active=tool,
+                                            timing=dict(tool_names=[],tool_count=1,tool_elapsed_ms=600)),
+                                  composer=(speed+' tok/s','正常用',False),lowest_quota=dict(pace_gap=0))
+                        image=QImage(*strip.size,QImage.Format_RGB32)
+                        with Capture(image) as p:
+                            w._paint_composer_strip(p,*strip.size,snap)
+                    self.assertEqual(len(coords),2)
+                    self.assertEqual(*coords)
+                    self.assertLessEqual(w._activity_box.right(),coords[0][0])
+            finally:
+                self.close_qt_window(app,w)
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
     def test_small_fingerprint_labels_fit_and_repaint_when_only_grade_changes(self):
         from auto_probe import Probe, Turn
         from astra_watch import TARGET

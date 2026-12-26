@@ -231,7 +231,7 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertTrue(dialog.wrench_swatches['#26bd76'].isChecked())
         self.assertTrue(dialog.rate_buttons['model'].isChecked())
 
-    def test_first_token_ring_across_views_and_first_turn_live_chart(self):
+    def test_first_token_across_views_and_one_point_per_turn(self):
         from telemetry import SessionTelemetry
         from composer import ComposerStrip
         from datetime import datetime, timezone
@@ -256,7 +256,7 @@ class HUDInteractionTests(unittest.TestCase):
             turn=w._paint_snapshot['turn']
             self.assertTrue(turn['first_wait'])
             self.assertTrue(turn['wait_text'].endswith('s'))
-            self.assertFalse(turn['live_points'])
+            self.assertFalse(turn['sparkline'])
             self.assertTrue(w._activity_timer.isActive())
             self.assertIsNotNone(w._activity_box)
             if mode=='auto':
@@ -282,53 +282,48 @@ class HUDInteractionTests(unittest.TestCase):
             turn=w._paint_snapshot['turn']
             self.assertFalse(turn['first_wait'])
             self.assertFalse(w._activity_timer.isActive())
-            self.assertTrue(turn['show_live'])
-            self.assertEqual(len(turn['live_points']),i)
+            self.assertEqual(len(turn['sparkline']),1)
+            self.assertEqual(turn['sparkline'][0]['output_tokens'],100*i)
+            self.assertTrue(turn['sparkline'][0]['provisional'])
             self.assertEqual(turn['completed_turns'],0)
-            self.assertIsNotNone(self.hit('trend-'+str(i-1)))
+            self.assertIsNotNone(self.hit('trend-0'))
+            self.assertFalse(any(k in ('trend-1','chart-live','chart-history') for _,k,_ in w._hit_regions))
         send('event_msg',dict(type='task_complete',turn_id='first',duration_ms=3200),3.2)
         w.sync_performance()
         turn=w.hud_snapshot()['turn']
         self.assertEqual(turn['completed_turns'],1)
-        self.assertTrue(turn['show_live'] and turn['live_points'])
+        self.assertEqual(len(turn['sparkline']),1)
+        self.assertFalse(turn['sparkline'][0].get('provisional'))
+        self.assertEqual(turn['sparkline'][0]['rate'],62.5)
         send('event_msg',dict(type='task_started',turn_id='second'),4)
         w.sync_performance()
-        self.assertFalse(w.hud_snapshot()['turn']['live_points'])
+        self.assertEqual(w.hud_snapshot()['turn']['sparkline'],turn['sparkline'])
+        send('token_usage_record',dict(thread_id='one',turn_id='second',response_id='3',
+             usage=dict(input_tokens=30,output_tokens=120,total_tokens=150)),5)
+        w.sync_performance()
+        points=w.hud_snapshot()['turn']['sparkline']
+        self.assertEqual([pt['number'] for pt in points],[1,2])
+        self.assertEqual(points[0], turn['sparkline'][0])
+        self.assertTrue(points[1]['provisional'])
         w.loading=True
         self.assertFalse(w.hud_snapshot()['turn']['first_wait'])
 
-    def test_chart_choices_and_pulse_color_persist_and_reset(self):
+    def test_marker_colors_persist_and_reset(self):
         from PySide6.QtGui import QColor
         w=self.w
         w._init_demo_data()
         w.set_view_mode('expanded')
         self.finish_animation()
-        self.assertFalse(w.hud_snapshot()['turn']['show_live'])
-        def click(action):
-            pos=self.hit(action)
-            self.mouse(QEvent.MouseButtonPress,pos)
-            self.mouse(QEvent.MouseButtonRelease,pos)
-        click('chart-live')
-        self.assertTrue(w.hud_snapshot()['turn']['show_live'])
-        click('chart-history')
-        self.assertFalse(w.hud_snapshot()['turn']['show_live'])
         w.show_display_options()
         d=w.display_dialog
         self.assertTrue(d.ring_swatches['#26bd76'].isChecked())
-        self.assertTrue(d.trend_buttons['history'].isChecked())
-        self.assertTrue(d.range_buttons[60].isChecked())
-        QTest.mouseClick(d.trend_buttons['live'],Qt.LeftButton)
-        QTest.mouseClick(d.range_buttons[120],Qt.LeftButton)
-        QTest.mouseClick(d.mark_tools,Qt.LeftButton)
         with patch('qt_dialogs.QColorDialog.getColor',return_value=QColor('#aabbcc')):
             QTest.mouseClick(d.ring_custom,Qt.LeftButton)
         saved=read_preferences(w.preferences_path)['display']
-        self.assertEqual((saved['trend_mode'],saved['trend_seconds'],saved['mark_tools'],saved['ring_color']),
-                         ('live',120,False,'#aabbcc'))
+        self.assertEqual(saved['ring_color'],'#aabbcc')
         self.assertTrue(d.wrench_swatches['#26bd76'].isChecked())
         self.assertTrue(d.swatches['#26bd76'].isChecked())
         d.reset()
-        self.assertTrue(d.trend_buttons['auto'].isChecked() and d.mark_tools.isChecked())
         self.assertTrue(d.ring_swatches['#26bd76'].isChecked())
 
     def test_no_new_output_holds_the_display_until_real_completion(self):
@@ -352,6 +347,82 @@ class HUDInteractionTests(unittest.TestCase):
                              model_tokens_per_second=29.196,tokens_per_second=27.89,duration_ms=103530)
         w.select_rate()
         self.assertEqual(w.hud_snapshot()['turn']['speed_value'],'29.2')
+
+    def test_dragon_expressions_follow_wait_time_and_actual_outcomes(self):
+        from hud_model import dragon_expression
+        for ms, expected in [(0,'listen'),(2999,'listen'),(3000,'think'),(9999,'think'),
+                             (10000,'puzzle'),(29999,'puzzle'),(30000,'sleepy'),(120000,'sleepy')]:
+            self.assertEqual(dragon_expression(True,ms,'waiting',None,100),expected)
+        for status in ('error','timeout'):
+            self.assertEqual(dragon_expression(False,None,status,None,100),'surprise')
+        self.assertEqual(dragon_expression(False,None,'calibrated',99,100),'cheer')
+        self.assertEqual(dragon_expression(False,None,'calibrated',97,100),'')
+        self.assertEqual(dragon_expression(False,None,'tool',99,100),'')
+        self.assertEqual(dragon_expression(False,None,'running',99,100),'')
+
+    def test_wait_styles_motion_and_persisted_dragon_palette(self):
+        from PySide6.QtGui import QColor
+        w = self.w
+        w._init_demo_data()
+        w._apply_demo_state('running')
+        w.rate = None
+        w.performance.update(kind='unavailable', output_tokens=0)
+        w.performance['timing'].update(ttft_ms=None,elapsed_ms=7400)
+        self.expand()
+        w.show_display_options()
+        dialog = w.display_dialog
+        self.assertTrue(dialog.wait_buttons['dragon'].isChecked())
+        w.grab()
+        self.assertTrue(w._activity_timer.isActive())
+        self.assertEqual(w._activity_timer.interval(),160)
+        QTest.mouseClick(dialog.dragon_motion,Qt.LeftButton)
+        w.grab()
+        self.assertFalse(w._activity_timer.isActive())
+        self.assertIsNone(w._activity_box)
+        with patch('qt_dialogs.QColorDialog.getColor',return_value=QColor('#3b1799')):
+            QTest.mouseClick(dialog.dragon_ink,Qt.LeftButton)
+        for style in ('timer','ring','dragon'):
+            QTest.mouseClick(dialog.wait_buttons[style],Qt.LeftButton)
+            w.grab()
+            self.assertEqual(w._activity_box is not None,style=='ring')
+            self.assertEqual(w._paint_snapshot['turn']['wait_text'],'7.4s')
+        saved=read_preferences(w.preferences_path)['display']
+        self.assertEqual(saved['dragon_ink'],'#3b1799')
+        self.assertFalse(saved['dragon_motion'])
+        QTest.mouseClick(dialog.wait_buttons['timer'],Qt.LeftButton)
+        self.assertEqual(read_preferences(w.preferences_path)['display']['wait_style'],'timer')
+        dialog.reset()
+        self.assertTrue(dialog.wait_buttons['dragon'].isChecked())
+        self.assertTrue(dialog.dragon_motion.isChecked())
+
+    def test_speed_marker_shares_one_slot_without_moving_digits(self):
+        w = self.w
+        w._init_demo_data()
+        w._apply_demo_state('running')
+        w.rate = 63.9
+        w.set_skin('transparent')
+        for mode in ('expanded', 'compact', 'floating'):
+            w.set_view_mode(mode)
+            w.panel_open = False
+            self.finish_animation()
+            readings = []
+            for tool in (False, True):
+                w.performance['timing'].update(tool_wait=tool, tool_count=int(tool),
+                                               tool_names=['exec'],tool_elapsed_ms=500)
+                w.draw()
+                calls = []
+                class Recorder(QPainter):
+                    def drawText(self, *args):
+                        if args[-1] in ('63.9', '63.9 tok/s', 'tok/s', '~63.9', '~63.9 tok/s'):
+                            calls.append((args[-1],args[0].left(),self.font().pixelSize()))
+                        return super().drawText(*args)
+                with patch('hud_qt.QPainter', Recorder):
+                    w.grab()
+                self.assertTrue(calls)
+                readings.append(calls)
+                if tool:
+                    self.assertLessEqual(w._activity_box.right(),calls[0][1])
+            self.assertEqual(*readings)
 
     def test_wrench_repaints_only_its_box_and_stops_on_resume(self):
         w = self.w

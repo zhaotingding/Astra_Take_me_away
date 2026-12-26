@@ -347,12 +347,155 @@ class HUDPainting:
             lines.append('仍含网络及调度时间')
         return '\n'.join(lines)
 
+    def _paint_speed_marker(self, p, x, y, size, theme, turn, ink):
+        # 字号和数字坐标只取决于数值。波浪号、扳手共用左侧的固定方格。
+        if turn.get('tool_active'):
+            self._paint_wrench(p, x, y, size, theme)
+        elif turn.get('dragon') and self.display_options.get('wait_style','dragon') == 'dragon':
+            self._paint_dragon(p, QRectF(x,y-size/2,size,size),theme,turn['dragon'])
+        elif turn['speed_value'].startswith('~'):
+            p.save()
+            p.translate(x, y)
+            p.scale(size/20, size/20)
+            path = QPainterPath(QPointF(2, 1.4))
+            path.cubicTo(7, -7, 13, 7, 18, -1.4)
+            p.setPen(QPen(QColor(ink), 2.8, Qt.SolidLine, Qt.RoundCap))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+            p.restore()
+
+    def _paint_dragon(self, p, box, theme, mood):
+        """绘制同一张圆脸，只切换眼口、手势和头顶符号。小图保留轮廓和眼神。"""
+        tiny = box.width() < 30
+        animate = self.display_options.get('dragon_motion', True) and mood not in ('cheer', 'surprise')
+        t = time.monotonic() if animate else 0
+        ink = QColor(self.display_options.get('dragon_ink', '#28243d'))
+        mark = QColor(trend_color(self.display_options, theme, 'ring_color'))
+        lilac, skin = QColor('#ccc2ff'), QColor('#fff3e6')
+        weight = 2.35 if tiny else 1.45
+
+        def pen(color, width):
+            return QPen(color, width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+
+        def shape(fill, start, *segments):
+            path = QPainterPath(QPointF(*start))
+            for segment in segments:
+                if len(segment) == 2:
+                    path.lineTo(*segment)
+                else:
+                    path.quadTo(*segment)
+            p.setBrush(fill)
+            p.drawPath(path)
+
+        def oval(color, x, y, rx, ry):
+            p.setBrush(color)
+            p.drawEllipse(QPointF(x, y), rx, ry)
+
+        p.save()
+        p.setClipRect(box, Qt.IntersectClip)
+        p.translate(box.left(), box.top())
+        p.scale(box.width()/48, box.height()/48)
+        p.save()
+        p.translate(23, 26)
+        tilt = {'listen': 3, 'think': -4, 'puzzle': -10, 'sleepy': 5}.get(mood, 0)
+        p.rotate(tilt + 2.5*math.sin(2*t))
+        p.translate(-23, -26 + (1 if mood == 'sleepy' else 0))
+
+        # 银白蓬发、向内卷的小角、两侧耳尖。用同一套坐标画各档尺寸。
+        hair = QLinearGradient(0, 12, 0, 45)
+        hair.setColorAt(0, QColor('#fffefe'))
+        hair.setColorAt(1, QColor('#d4cbff'))
+        outline = pen(ink, weight)
+        p.setPen(outline)
+        shape(hair, (23, 8), (4, 8, 4, 26), (4, 36, 1, 39), (4, 41, 9, 40),
+              (7, 44), (15, 45, 23, 43), (31, 45, 39, 44), (37, 40),
+              (42, 41, 45, 39), (42, 35, 42, 26), (42, 8, 23, 8))
+        for flip in (False, True):
+            p.save()
+            if flip:
+                p.translate(46, 0)
+                p.scale(-1, 1)
+            shape(lilac, (9, 20), (1, 14, 8, 5), (8, 11, 16, 13), (9, 20))
+            if not tiny:
+                p.drawLine(QPointF(6, 13), QPointF(10, 11))
+                shape(skin, (9, 29), (1, 25), (2, 33, 10, 34))
+            p.restore()
+        oval(skin, 23, 28, 16.5, 14)
+        shape(hair, (6, 30), (1, 11, 20, 9), (40, 6, 40, 29), (35, 25, 31, 18),
+              (32, 21, 31, 23), (25, 22, 22, 16), (22, 21, 17, 23),
+              (18, 19), (12, 24, 10, 23), (9, 28, 6, 30))
+        if not tiny:
+            p.setPen(pen(lilac, 1.7))
+            p.drawLine(QPointF(11, 17), QPointF(15, 14))
+            p.drawLine(QPointF(28, 13), QPointF(32, 15))
+
+        # 分开绘制瞳孔和高光。闭眼时只画弧线，保留小尺寸表情的可读性。
+        blink = animate and t % 3.35 < .23
+        look = 1.1*math.sin(t*1.5) if mood in ('think', 'puzzle') else 0
+        for x in (15.5, 30.5):
+            p.setPen(Qt.NoPen)
+            oval(QColor('#ffa5aa'), x-3 if x<23 else x+3, 34.5, 3, 1.6)
+            if mood in ('cheer', 'sleepy') or blink:
+                p.setPen(pen(ink, weight+.7))
+                shape(Qt.NoBrush, (x-3.5,29), (x,22 if mood=='cheer' else 34,x+3.5,29))
+            else:
+                cx = x+look
+                oval(ink,cx,28.5,4.5,5.4)
+                oval(QColor('#926be6'),cx,29.7,3.3,3.65)
+                if not tiny:
+                    oval(QColor('#decaff'),cx,31.5,2.3,1.25)
+                oval(Qt.white,cx-1,26.6,1.55,1.55)
+        p.setPen(pen(ink, weight))
+        if mood in ('surprise','cheer'):
+            oval(QColor('#ff899a'),23,35,2.6,2 if mood=='cheer' else 2.8)
+        elif mood == 'listen':
+            shape(Qt.NoBrush,(20,34),(21,36,23,34),(25,36,26,34))
+        else:
+            shape(Qt.NoBrush,(21,35),(23,33,25,35))
+        if not tiny:
+            if mood in ('think','puzzle'):
+                shape(skin,(17,43),(17,38,21,38),(25,36),(28,36,26,39),(22,43))
+                p.setBrush(lilac)
+                p.drawRoundedRect(QRectF(15,41,10,4),2,2)
+            elif mood in ('cheer','listen'):
+                for x in (12,34):
+                    oval(skin,x,36 if mood=='cheer' else 41,3.8,3.8)
+        p.restore()
+
+        p.setPen(pen(mark,3.2))
+        if mood == 'puzzle':
+            shape(Qt.NoBrush,(36,5),(38,1,42,3),(47,6,41,9),(40,10,40,12))
+            p.drawPoint(QPointF(40,16))
+        elif mood == 'surprise':
+            p.drawLine(QPointF(23,2),QPointF(23,7))
+            p.drawPoint(QPointF(23,11))
+        elif mood == 'sleepy':
+            shape(Qt.NoBrush,(33,3),(41,3),(33,11),(41,11))
+        elif mood == 'cheer':
+            p.setPen(Qt.NoPen)
+            shape(QColor('#ffc547'),(23,0),(25,4),(30,5),(25,7),(23,11),(21,7),(16,5),(21,4))
+        else:
+            p.setPen(Qt.NoPen)
+            for i in range(3):
+                a = .5+.5*math.sin(t*4.5-i*1.6) if animate else 1
+                oval(_qcolor(mark,90+165*a),16+7*i,5-2*a,2.3,2.3)
+        p.restore()
+
     def _paint_activity(self, p, x, y, size, theme, turn):
         if not turn.get('first_wait'):
             self._paint_wrench(p, x, y, size, theme)
             return
-        # 圆环与扳手互斥，同用局部刷新定时器，计时数字由原有的秒级采样刷新。
-        self._activity_box = QRectF(x, y-size/2, size, size)
+        # 等待图标与扳手共用局部刷新计时器，纯计时模式不产生动画帧。
+        style = self.display_options.get('wait_style','dragon')
+        if style == 'timer':
+            return
+        box = QRectF(x, y-size/2, size, size)
+        if style == 'dragon':
+            if self.display_options.get('dragon_motion', True):
+                self._activity_box = box
+            self._paint_dragon(p,box,theme,turn.get('dragon') or 'think')
+            return
+        self._activity_box = box
         ink = trend_color(self.display_options, theme, 'ring_color')
         pulse = (1-math.cos(time.monotonic()*math.tau/1.8)) / 2
         p.save()
@@ -417,8 +560,15 @@ class HUDPainting:
         turn = snap.get('turn', {})
         if speed and not waiting and turn.get('fallback'):
             speed = speed.replace(' tok/s', ' ' + self.ui('综合'))
-        activity = turn.get('tool_active') or turn.get('first_wait')
-        icon = (15 if narrow else 19) if speed and activity and not waiting else 0
+        activity = (turn.get('tool_active') or turn.get('first_wait') or turn.get('provisional')
+                    or turn.get('dragon') or turn.get('speed_numeric') is not None)
+        icon = 0
+        if speed and activity and (not waiting or turn.get('dragon') == 'surprise'):
+            if turn.get('first_wait'):
+                icon = 0 if self.display_options.get('wait_style')=='timer' else (20 if narrow else 24)
+            else:
+                icon = 13 if narrow else 16
+            speed = speed.removeprefix('~')
         left += icon
         font = _inline_speed_font()
         pace_width = 0
@@ -452,7 +602,10 @@ class HUDPainting:
             self._paint_small_probe(p, badge, x-left+1, h/2, narrow)
         if speed:
             if icon:
-                self._paint_activity(p, x-icon, h/2, icon, self._active_theme(), turn)
+                if turn.get('first_wait'):
+                    self._paint_activity(p, x-icon, h/2, icon, self._active_theme(), turn)
+                else:
+                    self._paint_speed_marker(p,x-icon,h/2,icon-1,self._active_theme(),turn,primary)
             if turn:
                 self._hit_regions.append((QRectF(x-icon,0,speed_width+icon,h),'expand-pill',self._rate_tip(turn)))
             p.drawText(QPointF(x, (h+metrics.ascent()-metrics.descent())/2), speed)
@@ -474,16 +627,18 @@ class HUDPainting:
         hidden = self.display_options['mini']
         badge = None if 'fingerprint' in hidden else self._small_probe_badge()
         left = self._paint_small_probe(p, badge, 30, cy) + 5 if badge else 30
-        speed = snap['turn']['speed_value']
+        speed = snap['turn']['speed_value'].removeprefix('~')
         active = snap['turn'].get('tool_active') and 'speed' not in hidden
         unit = self.ui('综合') if snap['turn'].get('fallback') else 'tok/s'
         ink = theme['muted'] if active else theme['fg']
         start = left
         if snap['turn'].get('first_wait') and 'speed' not in hidden:
-            self._paint_activity(p,left,cy,21,theme,snap['turn'])
-            left += 23
-        elif active:
-            self._paint_wrench(p, left, cy, 17, theme)
+            if self.display_options.get('wait_style')!='timer':
+                self._paint_activity(p,left,cy,27,theme,snap['turn'])
+                left += 30
+        elif 'speed' not in hidden and (active or snap['turn'].get('provisional') or snap['turn'].get('dragon')
+                                       or snap['turn'].get('speed_numeric') is not None):
+            self._paint_speed_marker(p, left, cy, 17, theme, snap['turn'], ink)
             left += 18
         if 'speed' in hidden:
             sep_x = left
@@ -566,18 +721,18 @@ class HUDPainting:
         hidden = self.display_options['card']
         # Hero Speed + Status/Duration badge
         if 'speed' not in hidden and snap['turn'].get('first_wait'):
-            self._paint_activity(p,13,55,28,theme,snap['turn'])
+            self._paint_activity(p,12,56,36,theme,snap['turn'])
+            left = 16 if self.display_options.get('wait_style')=='timer' else 52
             p.setPen(QColor(theme['fg']))
             p.setFont(self._fit_font(snap['turn']['wait_text'],104,24,bold=True,mono=True))
-            p.drawText(QRectF(45,37,104,36),Qt.AlignVCenter | Qt.AlignLeft,snap['turn']['wait_text'])
+            p.drawText(QRectF(left,37,104,36),Qt.AlignVCenter | Qt.AlignLeft,snap['turn']['wait_text'])
             self._hit_regions.append((QRectF(12,37,137,36),'rate-info',self._rate_tip(snap['turn'])))
         elif 'speed' not in hidden:
-            speed = snap['turn']['speed_value']
+            speed = snap['turn']['speed_value'].removeprefix('~')
             active = snap['turn'].get('tool_active')
             ink = theme['muted'] if active else theme['fg']
-            left = 37 if active else 16
-            if active:
-                self._paint_wrench(p, 14, 55, 20, theme)
+            left = 37
+            self._paint_speed_marker(p, 14, 55, 20, theme, snap['turn'], ink)
             if theme.get('pixel_digits'):
                 step = min(4.2, (w - 130.0) / max(1, digit_cells(speed)))
                 end_x = self._draw_pixel_number(p, left, 42.0, speed, step, ink)
@@ -849,48 +1004,15 @@ class HUDPainting:
             x += fm.horizontalAdvance(part)+1
         p.restore()
 
-    def _paint_trend(self, p, box, turn, theme):
-        """本轮按秒定位，历史按轮次定位。两者共用坐标、颜色与悬停读数。"""
-        live = turn.get('show_live', False)
-        samples = turn['live_points'] if live else turn['sparkline']
-        seconds = turn.get('trend_seconds',60)
-        line_color = trend_color(self.display_options, theme)
+    def _paint_trend(self, p, box, samples, theme):
+        """按所选测速方式绘制已结束轮次，默认选中最新一轮。"""
         p.save()
         self._draw_rounded_box(p, box, 9, _qcolor(theme['tile'], theme['tile_alpha']),
                                _qcolor(theme['border'], 30), 0.8)
-        if self.loading and not samples:
+        if not samples:
             p.setFont(self._font(12))
             p.setPen(QColor(theme['muted']))
-            p.drawText(box, Qt.AlignCenter, self.ui('正在读取速度曲线…'))
-            p.restore()
-            return
-        # 保留两个切换入口，当前页再次点击恢复自动切换。
-        tabs = []
-        history = turn['sparkline']
-        can_switch = len(history) >= 2
-        tab_left = box.left()+7
-        for mode, width, selected in (('live',39,live),('history',58,not live)):
-            rect = QRectF(tab_left,box.top()+4,width,18)
-            tab_left += width+3
-            enabled = mode=='live' or can_switch
-            action = 'chart-'+mode
-            if selected or self._hover_target == action:
-                self._draw_rounded_box(p,rect,5,_qcolor(line_color,39 if selected else 19))
-            p.setFont(self._font(11.5,medium=True))
-            p.setPen(QColor(line_color if selected else theme['muted'] if enabled else theme['dim']))
-            if mode=='live' or live:
-                p.drawText(rect,Qt.AlignCenter,self.ui('实时' if mode=='live' else '近 10 轮'))
-            tip = '至少完成两轮后可查看历史' if not enabled else '再次点击当前视图恢复自动切换'
-            tabs.append((rect,action,tip))
-        if not samples:
-            self._hit_regions.extend(tabs)
-            p.setFont(self._font(11.5,medium=True))
-            p.setPen(QColor(theme['muted']))
-            p.drawText(box.adjusted(0,3,-10,-box.height()+23),Qt.AlignRight | Qt.AlignVCenter,f'{seconds}s')
-            p.setPen(QPen(_qcolor(line_color,85),1,Qt.DashLine))
-            p.drawLine(QPointF(box.left()+12,box.bottom()-17),QPointF(box.right()-12,box.bottom()-17))
-            p.setPen(QColor(theme['muted']))
-            p.drawText(box.adjusted(0,12,0,0),Qt.AlignCenter,self.ui('等待首笔有效用量' if turn['active'] else '本轮暂无有效测速'))
+            p.drawText(box, Qt.AlignCenter, self.ui('正在读取速度曲线…' if self.loading else '等待首笔有效用量'))
             p.restore()
             return
         peak = max((item['rate'] for item in samples if item['valid']), default=None)
@@ -899,47 +1021,38 @@ class HUDPainting:
         left = box.left() + 19 + QFontMetricsF(p.font()).horizontalAdvance(mid_label)
         right = box.right() - 11
         top, bottom = box.top() + 29, box.bottom() - 29
-        step = (right - left) / (seconds if live else max(1,len(samples)-1))
-        origin = max(0,samples[-1]['second']-seconds) if live else 0
-        xs = [left + step * (s['second']-origin if live else i) for i,s in enumerate(samples)]
+        step = (right - left) / max(1, len(samples) - 1)
+        first_x = left if len(samples) > 1 else (left + right)/2
         selected = len(samples) - 1
-        for i,x in enumerate(xs):
-            x0 = (xs[i-1]+x)/2 if i else box.left()
-            x1 = (xs[i+1]+x)/2 if i+1<len(xs) else box.right()
-            hit = QRectF(x0, box.top()+23, x1-x0, box.height()-23)
+        for i in range(len(samples)):
+            x = first_x + step*i
+            hit = QRectF(x-step/2, box.top(), step, box.height()).intersected(box)
             action = f'trend-{i}'
-            item = samples[i]
-            tip = '综合吞吐' if item.get('basis') == 'total' else '模型均速 ≈'
-            if live:
-                tip = '工具等待' if item['tool'] else '保留最近读数' if item['held'] else '本轮实时'
-            self._hit_regions.append((hit,action,tip if item['valid'] else '记录不完整'))
+            self._hit_regions.append((hit, action, ('综合吞吐' if samples[i].get('basis') == 'total' else '模型均速 ≈')
+                                      if samples[i]['valid'] else '记录不完整'))
             if self._hover_target == action:
                 selected = i
-        self._hit_regions.extend(tabs)
         row = samples[selected]
         count = len(samples)
+        stamp = time.strftime('%H:%M:%S', time.localtime(row['end'])) if row.get('end') else ''
+        if row.get('provisional'):
+            stamp = self.ui('本轮估算')
+        heading = f"近 {count} 轮    #{row.get('number', selected+1)}   {stamp}"
         p.setFont(self._font(12, medium=True))
         p.setPen(QColor(theme['muted']))
         header = box.adjusted(10, 4, -10, -box.height()+22)
-        if live:
-            note = self.ui('工具等待') if row['tool'] else f'Last {seconds}s' if self.ui.en else f'近 {seconds} 秒'
-            stamp = f"{row['second']//60:02d}:{row['second']%60:02d}"
-            detail = f"{note}  ·  +{stamp}"
-            space = header.width()-110
-        else:
-            stamp = time.strftime('%H:%M:%S', time.localtime(row['end'])) if row.get('end') else ''
-            heading = self.ui(f"近 {count} 轮    #{row.get('number', selected+1)}   {stamp}")
-            p.setPen(QColor(line_color))
-            p.drawText(header.adjusted(45,0,0,0), Qt.AlignLeft | Qt.AlignVCenter, heading)
-            p.setPen(QColor(theme['muted']))
-            detail = (f"输出 {compact_tokens(row.get('output_tokens'))} · {format_duration_ms(row.get('duration_ms'))}"
-                      if row['valid'] else '记录不完整')
-            detail = self.ui(detail)
-            space = header.width() - QFontMetricsF(p.font()).horizontalAdvance(heading) - 53
+        heading = self.ui(heading)
+        p.drawText(header, Qt.AlignLeft | Qt.AlignVCenter, heading)
+        detail = (f"输出 {compact_tokens(row.get('output_tokens'))} · {format_duration_ms(row.get('duration_ms'))}"
+                  if row['valid'] else '记录不完整')
+        if row.get('provisional'):
+            detail = f"输出 {compact_tokens(row['output_tokens'])}"
+        detail = self.ui(detail)
+        space = header.width() - QFontMetricsF(p.font()).horizontalAdvance(heading) - 8
         p.setFont(self._fit_font(detail, space, 12, medium=True))
         p.drawText(header, Qt.AlignRight | Qt.AlignVCenter,
                    QFontMetricsF(p.font()).elidedText(detail, Qt.ElideRight, max(1, space)))
-        cursor = xs[selected]
+        cursor = first_x + selected*step
         p.setFont(self._font(12, mono=True))
         p.setPen(QColor(theme['muted']))
         p.drawText(QRectF(box.left()+6, (top+bottom)/2-13, left-box.left()-14, 18),
@@ -950,35 +1063,19 @@ class HUDPainting:
         p.setPen(QPen(_qcolor(theme['muted'], 74), .9, Qt.DashLine))
         p.drawLine(QPointF(left, (top+bottom)/2), QPointF(right, (top+bottom)/2))
         p.drawLine(QPointF(cursor, top-3), QPointF(cursor, bottom+3))
+        line_color = trend_color(self.display_options, theme)
         # 按缺失点断开，每段内的平滑连接不超过相邻两个测量值。
         runs = []
-        marks = self.display_options.get('mark_tools',True)
-        waits = QPainterPath()
-        previous = None
         for idx, item in enumerate(samples):
             if not item['valid']:
-                previous = None
                 continue
-            dot = QPointF(xs[idx], bottom - (bottom-top)*item['rate']/(peak or 1))
-            if previous is None:
+            if not idx or not samples[idx-1]['valid']:
                 runs.append([])
-            elif live and marks and item['tool'] and item['held']:
-                if waits.isEmpty() or waits.currentPosition() != previous:
-                    waits.moveTo(previous)
-                waits.lineTo(dot)
-                if len(runs[-1]) == 1 and samples[idx-1]['held']:
-                    runs[-1] = []
-                else:
-                    runs.append([])
+            dot = QPointF(first_x + idx*step, bottom - (bottom-top)*item['rate']/(peak or 1))
             runs[-1].append((idx, dot))
-            previous = dot
         fade = QLinearGradient(0, top, 0, bottom)
         fade.setColorAt(0, _qcolor(line_color, 62))
         fade.setColorAt(1, _qcolor(line_color, 2))
-        if not waits.isEmpty():
-            p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(_qcolor(line_color,172),1.5,Qt.DashLine))
-            p.drawPath(waits)
         for run in runs:
             line = QPainterPath(run[0][1])
             for (_, a), (_, b) in zip(run, run[1:]):
@@ -997,8 +1094,6 @@ class HUDPainting:
                     p.setPen(QPen(QColor(line_color), 2))
                     p.setBrush(QColor(theme['surface']))
                     radius = 3.8
-                elif live and samples[idx]['held']:
-                    continue
                 else:
                     p.setPen(Qt.NoPen)
                     p.setBrush(QColor(line_color))
@@ -1205,34 +1300,31 @@ class HUDPainting:
         # 实时速度右侧平分给缓存命中率和已完成轮数。
         y = layout.speed.top
         turn, session = snap['turn'], snap['session']
-        speed = turn['speed_value']
+        speed = turn['speed_value'].removeprefix('~')
         active = turn.get('tool_active')
         ink = theme['muted'] if active else theme['fg']
         max_width = 129
+        digits_left, digits_width = pad+24, max_width-24
+        if not turn.get('first_wait'):
+            self._paint_speed_marker(p,pad,y+18,20,theme,turn,ink)
         if turn.get('first_wait'):
-            self._paint_activity(p,pad-2,y+22,36,theme,turn)
+            timer = self.display_options.get('wait_style')=='timer'
+            self._paint_activity(p,pad-2,y+22,48,theme,turn)
+            wait_left = pad if timer else pad+48
             p.setPen(QColor(theme['fg']))
-            p.setFont(self._fit_font(turn['wait_text'],91,30,bold=True,mono=True))
-            p.drawText(QRectF(pad+36,y,92,45),Qt.AlignVCenter | Qt.AlignLeft,turn['wait_text'])
+            p.setFont(self._fit_font(turn['wait_text'],pad+128-wait_left,38 if timer else 30,bold=True,mono=True))
+            p.drawText(QRectF(wait_left,y,pad+128-wait_left,45),Qt.AlignVCenter | Qt.AlignLeft,turn['wait_text'])
         elif theme.get('pixel_digits'):
-            step = min(5.4, max_width / max(1, digit_cells(speed)))
-            number_width = self._draw_pixel_number(p, pad, y + 19 - 3.5*step, speed, step, ink) - pad
+            step = min(5.4, digits_width / max(1, digit_cells(speed)))
+            self._draw_pixel_number(p, digits_left, y + 19 - 3.5*step, speed, step, ink)
         else:
-            font = QFont(self._font(46, bold=True, mono=True))
-            width = QFontMetricsF(font).horizontalAdvance(speed)
-            if width > max_width:
-                font.setPixelSize(max(16, math.floor(46 * max_width / width)))
-            p.setFont(font)
+            p.setFont(self._fit_font(speed,digits_width,46,bold=True,mono=True))
             p.setPen(QColor(ink))
-            number_width = QFontMetricsF(font).horizontalAdvance(speed)
-            p.drawText(QRectF(pad, y-6, max_width+3, 49), Qt.AlignVCenter | Qt.AlignLeft, speed)
+            p.drawText(QRectF(digits_left, y-6, digits_width+2, 49), Qt.AlignVCenter | Qt.AlignLeft, speed)
         p.setFont(self._font(13, mono=True))
         p.setPen(QColor(theme['muted']))
         if not turn.get('first_wait'):
-            center = pad + max(36, number_width/2)
-            if active:
-                self._paint_wrench(p, center-31, y+44, 17, theme)
-            p.drawText(QRectF(center-22+(10 if active else 0), y+36, 44, 16), Qt.AlignCenter, 'tok/s')
+            p.drawText(QRectF(digits_left, y+36, digits_width, 16), Qt.AlignCenter, 'tok/s')
         self._hit_regions.append((QRectF(pad,y-4,max_width,58),'rate-info',self._rate_tip(turn)))
 
         x = pad + max_width + 4
@@ -1280,7 +1372,7 @@ class HUDPainting:
 
         if layout.trend.height:
             box = QRectF(pad, layout.trend.top, w-2*pad, layout.trend.height)
-            self._paint_trend(p, box, snap['turn'], theme)
+            self._paint_trend(p, box, snap['turn']['sparkline'], theme)
         if layout.context.height:
             self._paint_context(p, QRectF(pad, layout.context.top, w-2*pad, layout.context.height),
                                 snap, theme, tile_fill, tile_border)

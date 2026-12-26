@@ -566,22 +566,23 @@ class DisplayDialog(_ScrollableSettings):
                 line.addWidget(btn)
                 buttons[value] = btn
             return buttons
-        self.trend_buttons = choice_row('速度曲线', 'trend_mode',
-            [('auto','自动切换'),('live','本轮实时'),('history','近 10 轮')])
-        self.range_buttons = choice_row('实时范围', 'trend_seconds', [(n,f'{n}s') for n in (30,60,120,300)])
-        self.mark_tools = QPushButton('标记工具等待')
-        self.mark_tools.setCheckable(True)
-        self.mark_tools.setAutoDefault(False)
-        self.mark_tools.clicked.connect(lambda checked: self.choose_chart('mark_tools',checked))
-        self.trend_buttons['history'].setToolTip('不足两轮时显示本轮实时曲线')
-        self.trend_buttons['auto'].setToolTip('生成时显示本轮，完成后显示近 10 轮')
-        heading('工具等待虚线').addWidget(self.mark_tools)
         heading('速率曲线颜色', '折线、渐变和速率读数同步变化')
         self.swatches, self.custom_color = self.color_row(body, 'trend_color', '速率曲线颜色')
         heading('扳手动画颜色', '工具执行时显示')
         self.wrench_swatches, self.wrench_custom = self.color_row(body, 'wrench_color', '扳手动画颜色')
-        heading('呼吸圆环颜色', '等待首包时显示')
-        self.ring_swatches, self.ring_custom = self.color_row(body, 'ring_color', '呼吸圆环颜色')
+        self.wait_buttons = choice_row('首包等待样式','wait_style',
+            [('dragon','龙娘思考'),('ring','呼吸圆环'),('timer','纯计时')])
+        dragon_row = heading('龙娘动画')
+        self.dragon_motion = QPushButton()
+        self.dragon_motion.setCheckable(True)
+        self.dragon_motion.clicked.connect(lambda checked: self.choose_chart('dragon_motion',checked))
+        self.dragon_ink = QPushButton()
+        self.dragon_ink.clicked.connect(self.pick_ink)
+        for button in (self.dragon_motion, self.dragon_ink):
+            button.setAutoDefault(False)
+            dragon_row.addWidget(button)
+        heading('思考点与圆环颜色', '等待首包时显示')
+        self.ring_swatches, self.ring_custom = self.color_row(body, 'ring_color', '思考点与圆环颜色')
         body.addSpacing(4)
         heading('额度提示词', f'每档最多 {PHRASE_LIMIT} 字，留空恢复默认')
         body.addWidget(QLabel('差值 = 剩余额度占比 − 剩余时间占比（百分点）'))
@@ -644,6 +645,12 @@ class DisplayDialog(_ScrollableSettings):
         self.hud.display_options[key] = value
         self.apply()
 
+    def pick_ink(self):
+        color = QColorDialog.getColor(QColor(self.hud.display_options.get('dragon_ink','#28243d')),
+                                      self,self.ui('线稿颜色'))
+        if color.isValid():
+            self.choose_chart('dragon_ink',color.name())
+
     def choose_rate(self, key):
         self.hud.display_options['rate_mode'] = key
         self.hud.select_rate()
@@ -700,12 +707,14 @@ class DisplayDialog(_ScrollableSettings):
         self.sync_colors(options.get('trend_color', GREEN), self.swatches, self.custom_color)
         self.sync_colors(options.get('wrench_color', GREEN), self.wrench_swatches, self.wrench_custom)
         self.sync_colors(options.get('ring_color', GREEN), self.ring_swatches, self.ring_custom)
-        for key, btn in self.trend_buttons.items():
-            btn.setChecked(options.get('trend_mode','auto') == key)
-        for key, btn in self.range_buttons.items():
-            btn.setChecked(options.get('trend_seconds',60) == key)
-        self.mark_tools.setChecked(options.get('mark_tools',True))
-        self.ui.set(self.mark_tools,'✓ 已开启' if self.mark_tools.isChecked() else '点击开启')
+        style = options.get('wait_style','dragon')
+        for key, btn in self.wait_buttons.items():
+            btn.setChecked(key == style)
+        self.dragon_motion.setEnabled(style=='dragon')
+        self.dragon_motion.setChecked(options.get('dragon_motion',True))
+        self.ui.set(self.dragon_motion,'✓ 已开启' if self.dragon_motion.isChecked() else '点击开启')
+        self.dragon_ink.setEnabled(style=='dragon')
+        self.ui.set(self.dragon_ink,'线稿颜色 ' + options.get('dragon_ink','#28243d').upper())
         for key, btn in self.rate_buttons.items():
             btn.setChecked(options.get('rate_mode','model') == key)
         for (group, key), button in self.buttons.items():
