@@ -1,41 +1,33 @@
+<p align="center">
+  <strong>Language / 语言：</strong>
+  <a href="#简体中文">简体中文</a> &nbsp;|&nbsp; <a href="#english">English</a>
+</p>
+
 # Astra Take Me Away
 
 **Windows x64** · Codex Desktop · v1.2.8
 
 ---
 
-<p align="center"><strong>Language / 语言</strong></p>
-<p align="center">
-  <a href="#english">English</a> &nbsp; | &nbsp; <a href="#简体中文">简体中文</a>
-</p>
-
----
-
 ## 简体中文
 
-在 Codex 对话旁查看生成速度、上下文占用、剩余额度和模型指纹。
+在 Codex 桌面版对话旁实时查看生成速度、上下文占用、剩余额度和模型指纹。
 
-本项目由 [zhaotingding](https://github.com/zhaotingding) 基于 [yydmw7 的 Codex TokenY1 统计浮窗](https://github.com/yydmw7/codex-tokeny1-meter) 二次开发。 [转载与署名](#转载与署名)
-
-[使用说明](使用说明.md) · [版本记录](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [反馈问题](https://github.com/zhaotingding/Astra_Take_me_away/issues)
+**目录导航：** [快速开始](#快速开始) · [界面预览](#界面预览)（[额度守护](#额度守护) · [面板自定义](#面板自定义) · [模型指纹](#模型指纹)）· [注意事项](#注意事项) · [转载与署名](#转载与署名) · [使用说明](使用说明.md) · [版本记录](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [反馈问题](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
 ### 快速开始
 
 > [!IMPORTANT]
-> **用梯子时，请开启 TUN 模式（虚拟网卡）。** 在代理软件里选好节点，打开 TUN 开关并保持连接。只开「系统代理」可能导致抽检超时。能直连可跳过。
+> **用梯子时，请开启 TUN 模式（虚拟网卡）。** 在代理软件里选好节点，打开 TUN 开关并保持连接。只开「系统代理」可能导致抽检超时；能直连可跳过。
 
-1. **[下载已发布的 Windows 安装包 · EXE](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest)**，在 **Assets** 里选择名称以 `-windows-x64.exe` 结尾的文件。
-2. **安装**　在浏览器按 `Ctrl + J` 找到 `.exe`，双击运行，按默认选项点「安装」→「完成」。
-3. **看浮窗**　打开并登录 Codex 桌面版，进入对话。生成回复时就能看到速度和用量。
-
-切换界面语言请点齿轮 → **Language / 语言**，默认跟随 Windows。
-
-**[自动抽检](使用说明.md#自动抽检)默认开启**，每次触发消耗额度或产生 API 费用，含补测和复核最多 12 次请求。只看统计请点 **模型指纹 → 指纹配置 → 全部关闭**。
+1. **[下载已发布的 Windows 安装包 · EXE](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest)**：在 **Assets** 里下载名称以 `-windows-x64.exe` 结尾的文件。
+2. **安装**：在浏览器按 `Ctrl + J` 找到 `.exe`，双击运行，按默认选项点「安装」→「完成」。
+3. **看浮窗**：打开并登录 Codex 桌面版，进入对话。生成回复时即可看到实时速度、额度与模型状态。
 
 <details>
 <summary>下载不了？看图找安装包</summary>
 
-打开 [最新发布页](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest)，往下找到 **Assets**，点小三角展开。只下载以 **`-windows-x64.exe`** 结尾的文件。无需注册 GitHub、下载源码或安装 Python。下图以旧版为例。
+打开 [最新发布页](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest)，往下找到 **Assets**，点小三角展开。只下载以 **`-windows-x64.exe`** 结尾的文件，无需注册 GitHub、下载源码或安装 Python（下图以旧版文件名示意）。
 
 ![GitHub 附件列表，蓝框标出 Windows 安装包](docs/images/github-assets-v1.2.4.png)
 
@@ -44,79 +36,127 @@
 <details>
 <summary>找不到 TUN 开关，或者看不到浮窗？</summary>
 
-- **找 TUN**　到代理软件的首页或设置里找「TUN 模式」或「虚拟网卡」。[Clash Verge Rev 图解](https://www.clashverge.dev/guide/quickstart.html)
-- **检查连接**　先确认 Codex 桌面版能正常回复。若浏览器能上网但抽检超时，检查 TUN 是否已开启、节点是否可用。
-- **只看到设置窗口？**　升级至 v1.2.6 后无需修改 PowerShell 策略。双击桌面快捷方式，按「设置与更新」中的连接提示操作，遇到采集故障可点「重试采集」。已收起时点 Codex 输入栏的速率条展开。
+- **找 TUN**：到代理软件的首页或设置里打开「TUN 模式」或「虚拟网卡」。[Clash Verge Rev 图解](https://www.clashverge.dev/guide/quickstart.html)
+- **检查连接**：先确认 Codex 桌面版能正常回复；若浏览器能上网但抽检超时，请检查 TUN 是否已开启且节点可用。
+- **只看到设置窗口？**：双击桌面快捷方式，按「设置与更新」中的连接提示操作，遇到采集故障可点「重试采集」。浮窗收起时，单击 Codex 输入栏统计条即可展开。
 
 </details>
 
-## 界面预览
+### 界面预览
 
-右键浮窗 → **视图模式**，选择适合你的大小。以下均为演示数据。 [查看高清原图](docs/images/astra-views-v1.2.4.png)
+右键浮窗 → **视图模式**，可随时切换四种尺寸与六套外观主题。以下均为演示数据。
 
-[额度守护](#额度守护) · [面板自定义](#面板自定义) · [模型指纹](#模型指纹演示)
+![完整面板、精简速率卡、独立悬浮胶囊和输入栏统计条](docs/images/astra-views-zh.png)
 
-[![完整面板、精简速率卡、独立悬浮胶囊和输入栏统计条](docs/images/astra-views-v1.2.4.webp)](docs/images/astra-views-v1.2.4.png)
+#### 额度守护
 
-### 额度守护
+点击浮窗额度区的 **额度守护**，可为 5 小时和 7 天周期分别设置重置后的自动动作，再点 **保存设置** 生效。[了解额度与重置规则](使用说明.md#额度与重置)
 
-点 **闪电盾牌**，为 5 小时和 7 天分别设置重置后的动作，再点 **保存设置**。默认关闭，发送 HELLO 和独立抽检都会消耗额度。[了解规则](使用说明.md#额度与重置)
+![额度守护演示：从浮窗打开守护窗口、设置周期动作与轮询间隔并保存](docs/images/astra-quota-guard-zh.gif)
 
-![额度守护演示，选择周期、重置动作和轮询间隔并保存](docs/images/astra-quota-guard-v1.2.4.gif)
+#### 面板自定义
 
-### 面板自定义
+点浮窗右上角 **齿轮 → 面板设置 → 自定义显示与额度提示词…**，勾选显示模块、切换速率曲线主题色或修改五档额度提示词。设置自动保存，升级后保留。
 
-点 **齿轮 → 面板设置 → 自定义显示与额度提示词**，勾选模块、换曲线颜色、改五档提示词。设置自动保存，升级后保留。
+![面板自定义演示：右侧浮窗与胶囊随左侧面板设置实时变化](docs/images/astra-customize-zh.gif)
 
-![面板自定义演示，右侧浮窗随左侧设置实时变化](docs/images/astra-customize-v1.2.4.gif)
+#### 模型指纹
 
-### 模型指纹演示
+在完整面板顶部卡片右下角点击 **数字指纹 ›**（点击卡片左侧灯泡可直接进入配置，收起为小窗时可单击展开或右键选择 **数字指纹与配置…**），即可弹出模型指纹页：在 **Dubias** 回看抽检记录与三组数字样本，切换到 **[ModelBank](使用说明.md#modelbank-交叉复测)** 对照同一批回复的双库评分，或切到 **指纹配置** 调整与关闭自动抽检。
 
-点 **数字指纹** 回看 Dubias 样本，或用 [ModelBank](使用说明.md#modelbank-交叉复测) 手动对照双库评分（需 Edge 或 Chrome）。默认跟随对话模型，可在「指纹配置」固定型号。Dubias 存疑或不一致时默认用 ModelBank 原题复核，失败组重试一次，额外请求 3 至 6 次，可关闭。指纹排名仅供参考，无法证明后台模型身份。
+![模型指纹演示：从主浮窗点击「数字指纹 ›」打开指纹页、对照 ModelBank 双库评分与配置自动抽检](docs/images/astra-fingerprint-zh.gif)
 
-<p align="center">
-  <a href="docs/images/astra-fingerprint-v1.2.4.gif"><img src="docs/images/astra-fingerprint-v1.2.4.gif" width="560" alt="回看 Dubias 样本、对照 ModelBank 结果和配置自动抽检"></a>
-</p>
+### 注意事项
+
+- **自动抽检默认开启且消耗额度**：[自动抽检](使用说明.md#自动抽检)默认覆盖每日首轮、新对话首轮及 20% 随机轮次。每次触发会消耗订阅额度或产生 API 费用（含被拒换语言补测与存疑/不一致时的 ModelBank 原题复核，单次触发最多 12 次请求，绝不发送聊天正文）。若只需免费查看速度与额度统计，请点浮窗顶部 **数字指纹 › → 指纹配置 → 全部关闭**。
+- **额度守护默认关闭**：开启任一周期后，额度重置时自动发送 `HELLO` 或执行独立抽检同样会消耗额度；停用时将两个周期设回「关闭」并保存即可。
+- **ModelBank 检测环境**：一键取题与双库对照需本机已安装 Microsoft Edge 或 Google Chrome。抽检默认跟随当前对话模型，也可在「指纹配置」固定目标型号；自动复核可在「指纹配置」单独关闭。
+- **指纹判定边界**：数字指纹排名仅反映独立采样在候选库内的相对相似度，仅供参考，无法证明后台实际服务当前对话的模型身份或推理算力。
+
+### 转载与署名
+
+本项目由 [zhaotingding](https://github.com/zhaotingding) 基于 [yydmw7 的 Codex TokenY1 统计浮窗](https://github.com/yydmw7/codex-tokeny1-meter) 二次开发。转载或分发本项目源码及其衍生版本时，请完整保留 [MIT 版权与许可声明](hud/LICENSE)，并在项目主页或发布说明中同时注明两位作者及项目链接：
+
+> 原作 — [Codex TokenY1 统计浮窗](https://github.com/yydmw7/codex-tokeny1-meter) by **yydmw7**（[v0.20.0](https://github.com/yydmw7/codex-tokeny1-meter/tree/v0.20.0/plugins/codex-usage-meter)）<br>
+> 二次开发 — [Astra Take Me Away](https://github.com/zhaotingding/Astra_Take_me_away) by **zhaotingding**
+
+数字指纹库采用 [Dubias / lmfpd](https://github.com/Ikaleio/dubias)，分发时请保留其[许可声明](dubias/LICENSE.lmfpd)。感谢 [@tjut-zjb](https://github.com/zhaotingding/Astra_Take_me_away/pull/1) 修复微软商店版 CLI 定位问题。
+
+相关链接：[AntTrail · 蚁径](https://github.com/zhaotingding/anttrail) · [协作规范](AGENTS.md) · [开发与发布](installer/RELEASE.md) · [第三方组件](installer/THIRD-PARTY.md)
 
 ---
 
 ## English
 
-Monitor speed, context usage, quota and model fingerprints beside Codex Desktop on Windows x64.
+Monitor live generation speed, context window usage, remaining quota, and model fingerprints right beside Codex Desktop on Windows x64.
 
-[zhaotingding](https://github.com/zhaotingding) built Astra Take Me Away on [Codex TokenY1 by yydmw7](https://github.com/yydmw7/codex-tokeny1-meter). [Attribution](#转载与署名)
+**Contents:** [Quick Start](#quick-start) · [UI Preview](#ui-preview) ([Quota Guard](#quota-guard) · [Panel Customization](#panel-customization) · [Model Fingerprints](#model-fingerprints)) · [Notes](#notes) · [Attribution & License](#attribution--license) · [User Guide (ZH)](使用说明.md) · [Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
-### Quick start
+### Quick Start
 
-If you use a proxy, enable **TUN (virtual network adapter)** in your proxy app and leave it on. A system proxy alone may miss probe requests. Skip this if you have direct access.
+> [!IMPORTANT]
+> **Using a proxy? Enable TUN mode (virtual network adapter).** Select a working node, turn on the TUN switch in your proxy client, and keep it connected. System proxy mode alone may cause probe requests to time out. Skip this if you connect directly.
 
-1. [Download the Windows installer](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest) from **Assets**. Choose the file ending in `-windows-x64.exe`.
-2. Double-click the file. Keep the defaults, then choose **安装** (Install) and **完成** (Finish).
-3. Sign in to Codex Desktop and open a chat. If only Settings opens, check the capture status and click **重试采集** (Retry capture) if needed.
+1. **[Download the published Windows installer · EXE](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest)**: Under **Assets**, download the file ending in `-windows-x64.exe`.
+2. **Install**: Press `Ctrl + J` in your browser to locate the `.exe`, double-click it, and keep the default options (**安装 / Install** → **完成 / Finish**).
+3. **View the HUD**: Open and sign in to Codex Desktop, then enter a chat. Live token speed, quota, and fingerprint status appear automatically as replies stream.
 
-To change the interface language, open **Settings → Language / 语言**. Astra follows Windows by default.
+<details>
+<summary>Having trouble downloading? Find the installer in Assets</summary>
 
-**Automatic probes are on by default** and use quota or API credits for up to 12 requests per trigger, including retries and a recheck. For monitoring only, select **模型指纹 → 指纹配置 → 全部关闭** (Fingerprints → Probe settings → Turn all off). Quota Guard is separate and off by default.
+Open the [latest release page](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest), scroll down to **Assets**, and expand the triangle if needed. Download only the file ending in **`-windows-x64.exe`** — no GitHub account, source clone, or Python setup is required (older version filename shown as an example below).
 
-### Features
+![GitHub release Assets list highlighting the Windows x64 EXE installer](docs/images/github-assets-v1.2.4.png)
 
-- **Quota Guard** can send HELLO or run a probe after a 5-hour or weekly reset. Both actions use quota.
-- **Panel settings** let you hide modules, change the chart color and customize quota hints.
-- **Fingerprints** compare three samples using Dubias or, for manual checks, ModelBank and Dubias together. Probes follow the chat model unless pinned. An uncertain or mismatched Dubias result can trigger 3 extra ModelBank calls, up to 6 if failed prompts retry once. Disable rechecks in Probe settings. Rankings cannot prove which model served your chat.
+</details>
 
-[简体中文](#简体中文) · [Four views](docs/images/astra-views-v1.2.4.webp) · [Quota Guard](docs/images/astra-quota-guard-v1.2.4.gif) · [Customize the HUD](docs/images/astra-customize-v1.2.4.gif) · [Fingerprint checks](docs/images/astra-fingerprint-v1.2.4.gif)
+<details>
+<summary>Can't find the TUN switch, or the HUD isn't showing?</summary>
 
----
+- **Enable TUN**: Look for **TUN Mode** or **Virtual Network Adapter** on the home screen or settings page of your proxy app. [Clash Verge Rev Quickstart](https://www.clashverge.dev/guide/quickstart.html)
+- **Check connectivity**: Make sure Codex Desktop itself can reply normally. If your browser works fine but probes time out, verify that TUN is turned on and your node is reachable.
+- **Only the Settings window opened?**: Double-click the desktop shortcut and check the capture status message under Settings & Updates; click **Retry capture** (`重试采集`) if needed. When the HUD is collapsed, click the compact strip on the Codex input bar to expand it.
 
-[AntTrail · 蚁径](https://github.com/zhaotingding/anttrail) · [协作规范](AGENTS.md) · [开发与发布](installer/RELEASE.md) · [第三方组件](installer/THIRD-PARTY.md)
+</details>
 
-## 转载与署名
+### UI Preview
 
-转载或分发本项目源码及其衍生版本时，请完整保留 [MIT 版权与许可声明](hud/LICENSE)。也请在项目主页或发布说明中同时注明两位作者及项目链接，可直接使用以下署名。
+Right-click the HUD → **View mode** to switch between four sizes and six built-in themes anytime. All screenshots below display demo data.
 
-When redistributing the source or a derivative, retain the [MIT copyright and permission notices](hud/LICENSE). Please also credit both projects and authors in your README or release notes.
+![Full panel, Compact card, Floating pill, and Input strip in English UI](docs/images/astra-views-en.png)
 
-> 原作 · Original — [Codex TokenY1 统计浮窗](https://github.com/yydmw7/codex-tokeny1-meter) by **yydmw7**（[v0.20.0](https://github.com/yydmw7/codex-tokeny1-meter/tree/v0.20.0/plugins/codex-usage-meter)）<br>
-> 二次开发 · Derived project — [Astra Take Me Away](https://github.com/zhaotingding/Astra_Take_me_away) by **zhaotingding**
+#### Quota Guard
 
-数字指纹库采用 [Dubias / lmfpd](https://github.com/Ikaleio/dubias)，分发时请保留其[许可声明](dubias/LICENSE.lmfpd)。感谢 [@tjut-zjb](https://github.com/zhaotingding/Astra_Take_me_away/pull/1) 修复微软商店版 CLI 定位问题。
+Click **Guard** in the HUD quota section, set an automatic post-reset action independently for the 5-hour and 7-day windows, and click **Save**.
+
+![Quota Guard walkthrough in English UI: opening Guard from the HUD, choosing reset actions and polling interval, and saving](docs/images/astra-quota-guard-en.gif)
+
+#### Panel Customization
+
+Click the top-right **Gear → Panel settings → Customize panels and quota hints…** to show or hide modules, change the speed chart accent color, or edit the five quota pace messages. Settings save automatically and persist across updates.
+
+![Panel customization walkthrough in English UI: live HUD and floating pill updating alongside Panel settings](docs/images/astra-customize-en.gif)
+
+#### Model Fingerprints
+
+Click **Probes ›** at the bottom-right of the top card on the full HUD (clicking the bulb on the left jumps straight to settings; when collapsed, click to expand or right-click and select **Fingerprints and settings…**) to open the **Fingerprints** window: inspect **Dubias** probe history and the three number samples, switch to **ModelBank** to compare dual-library scores on the same batch, or open **Probe settings** to configure or turn off automatic probes.
+
+![Model Fingerprints walkthrough in English UI: clicking Probes on the main HUD, comparing Dubias and ModelBank, and configuring Probe settings](docs/images/astra-fingerprint-en.gif)
+
+### Notes
+
+- **Automatic probes are on by default and consume quota**: Automatic probes trigger on the first message of each local day, the first turn of new chats, and a 20% random chance per turn. Each trigger uses subscription quota or API credits for up to 12 requests (including language retries for rejected prompts and an automatic ModelBank recheck when Dubias results are uncertain or mismatched; your chat text is never sent). For free speed and quota monitoring only, click **Probes › → Probe settings → Turn all off**.
+- **Quota Guard is off by default**: Once enabled for a reset window, sending `HELLO` or running a standalone probe after a reset also consumes quota. To stop it, set both windows back to **Off** and click **Save**.
+- **ModelBank browser requirement**: One-click ModelBank prompt fetching and dual-library scoring require Microsoft Edge or Google Chrome on Windows. Probes follow the active chat model by default unless pinned in **Probe settings**; automatic ModelBank rechecks can also be toggled off there.
+- **Scope of fingerprint rankings**: Fingerprint rankings only measure relative similarity against candidate profiles on standalone samples. They are for reference only and cannot prove which backend model or compute tier served your chat.
+
+### Attribution & License
+
+Astra Take Me Away is developed by [zhaotingding](https://github.com/zhaotingding) based on [Codex TokenY1 by yydmw7](https://github.com/yydmw7/codex-tokeny1-meter). When redistributing the source code or any derivative work, retain the full [MIT copyright and permission notices](hud/LICENSE) and credit both authors and repositories in your README or release notes:
+
+> Original — [Codex TokenY1 Usage Meter](https://github.com/yydmw7/codex-tokeny1-meter) by **yydmw7** ([v0.20.0](https://github.com/yydmw7/codex-tokeny1-meter/tree/v0.20.0/plugins/codex-usage-meter))<br>
+> Derived project — [Astra Take Me Away](https://github.com/zhaotingding/Astra_Take_me_away) by **zhaotingding**
+
+Model fingerprint detection uses [Dubias / lmfpd](https://github.com/Ikaleio/dubias); retain its [license notice](dubias/LICENSE.lmfpd) when redistributing. Thanks to [@tjut-zjb](https://github.com/zhaotingding/Astra_Take_me_away/pull/1) for fixing Microsoft Store CLI path resolution.
+
+Related links: [AntTrail](https://github.com/zhaotingding/anttrail) · [Collaboration Rules](AGENTS.md) · [Development & Release Guide](installer/RELEASE.md) · [Third-Party Notices](installer/THIRD-PARTY.md)

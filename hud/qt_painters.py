@@ -1355,7 +1355,7 @@ class HUDPainting:
             average = f"近 {timing.get('average_count') or 10} 轮均时"
             entries = [('本轮用时', timing.get('elapsed_ms', turn['duration_ms'])),
                        (average, timing.get('average_ms')),
-                       ('模型用时 ≈', timing.get('model_ms')),
+                       ('模型用时', timing.get('model_ms')),
                        ('工具用时', timing.get('tool_ms'))]
             cell_w = box.width()/4
             for i, (name, duration) in enumerate(entries):

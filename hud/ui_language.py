@@ -218,7 +218,7 @@ EN = {
     "≈ 为首个可观测模型事件估算，完成后优先用官方记录": "≈ uses the first observed model event. The final reading uses recorded time to first token.",
     "缓存命中": "Cache hit",
     "本轮用时": "This turn",
-    "模型用时 ≈": "Model ≈",
+    "模型用时": "Model",
     "工具用时": "Tools",
     "均时取近 10 轮有效样本 · 模型用时≈本轮减工具（含网络等待）· 并行工具按重叠时间去重": "Average of up to 10 valid turns. Model time includes network waits. Overlapping tool calls count once.",
     "额度守护": "Guard",
