@@ -283,17 +283,17 @@ class HUDPainting:
             return self.ui('可重试'), '#ffdb53', False
         return self.ui('模型存疑'), '#ffdb53', False
 
-    def _badge_width(self, text, narrow):
-        # 宽栏按最长标签留位，切换判定或额度档位时速度不左右跳。
+    def _badge_width(self, narrow):
+        # 两种宽度都按最长判定留位。
         fm = QFontMetricsF(self._font(9 if narrow else 11, bold=True))
         widest = max(fm.horizontalAdvance(self.ui(t)) for t in ('模型不一致', '疑似不一致', '模型存疑'))
-        return math.ceil(fm.horizontalAdvance(text) if narrow else widest) + (4 if narrow else 7)
+        return math.ceil(widest) + (4 if narrow else 7)
 
     def _paint_small_probe(self, p, badge, left, cy, narrow=False):
         text, color, dark = badge
         p.save()
         p.setFont(self._font(9 if narrow else 11, bold=True))
-        width = self._badge_width(text, narrow)
+        width = self._badge_width(narrow)
         rect = QRectF(left, cy-8.5, width, 17)
         self._draw_rounded_box(p, rect, 5, QColor(color))
         p.setPen(QColor('#ffffff' if dark else '#15191e'))
@@ -556,7 +556,7 @@ class HUDPainting:
             if narrow and waiting:
                 badge = None
         gap = 3 if narrow else 4
-        left = 1 + self._badge_width(badge[0], narrow) + gap if badge else 1
+        left = 1 + self._badge_width(narrow) + gap if badge else 1
         turn = snap.get('turn', {})
         if speed and not waiting and turn.get('fallback'):
             speed = speed.replace(' tok/s', ' ' + self.ui('综合'))
@@ -569,23 +569,27 @@ class HUDPainting:
             else:
                 icon = 13 if narrow else 16
             speed = speed.removeprefix('~')
-        left += icon
+        # 有读数时预留符号位；提示词在固定起点绘制，位数变化只影响速度列。
+        if speed and activity:
+            left += max(icon, 13 if narrow else 16)
         font = _inline_speed_font()
+        speed_slot = QFontMetricsF(font).horizontalAdvance('88.8 tok/s') if speed else 0
         pace_width = 0
-        if pace:
-            space = right - left - QFontMetricsF(font).horizontalAdvance(speed) - gap
+        if pace or (speed and not narrow and 'pace' not in hidden):
+            space = max(0, right - left - speed_slot - gap)
+            if not badge:
+                space = min(75 if not speed else 64, space)
             for size in (13, 12, 11, 10):
                 pace_font = self._font(size)
                 pace_width = QFontMetricsF(pace_font).horizontalAdvance(pace)
                 if pace_width <= space:
                     break
-            small = _inline_speed_font()
-            small.setPixelSize(10)
-            room = right - left - gap - QFontMetricsF(small).horizontalAdvance(speed)
-            if pace_width > room:
-                pace = QFontMetricsF(pace_font).elidedText(pace, Qt.ElideRight, max(0, int(room)))
+            if pace_width > space:
+                pace = QFontMetricsF(pace_font).elidedText(pace, Qt.ElideRight, int(space))
                 pace_width = QFontMetricsF(pace_font).horizontalAdvance(pace)
-            right -= pace_width + gap
+            right -= space + gap
+        if not badge:
+            left = max(left, right - speed_slot)
         available = right-left
         while font.pixelSize() > 10 and QFontMetricsF(font).horizontalAdvance(speed) > available:
             font.setPixelSize(font.pixelSize()-1)
@@ -597,9 +601,9 @@ class HUDPainting:
         p.setFont(font)
         p.setPen(QColor(secondary if icon and turn.get('tool_active') else primary))
         speed_width = metrics.horizontalAdvance(speed)
-        x = left if badge and not hidden else max(left, right - speed_width)
+        x = left
         if badge:
-            self._paint_small_probe(p, badge, x-left+1, h/2, narrow)
+            self._paint_small_probe(p, badge, 1, h/2, narrow)
         if speed:
             if icon:
                 if turn.get('first_wait'):
@@ -612,7 +616,7 @@ class HUDPainting:
         if pace:
             p.setFont(pace_font)
             p.setPen(QColor(pace_ink(self.composer_background, snap['lowest_quota'])))
-            p.drawText(QRectF(x+speed_width+gap, 0, pace_width+1, h), Qt.AlignVCenter | Qt.AlignLeft, pace)
+            p.drawText(QRectF(right+gap, 0, pace_width+1, h), Qt.AlignVCenter | Qt.AlignLeft, pace)
         if waiting:
             p.setFont(self._font(12))
             p.setPen(QColor(secondary))
@@ -626,55 +630,58 @@ class HUDPainting:
                               snap['header']['pulse'])
         hidden = self.display_options['mini']
         badge = None if 'fingerprint' in hidden else self._small_probe_badge()
-        left = self._paint_small_probe(p, badge, 30, cy) + 5 if badge else 30
+        left = 30
+        if 'fingerprint' not in hidden:
+            if badge:
+                self._paint_small_probe(p, badge, left, cy)
+            left += self._badge_width(False) + 5
         speed = snap['turn']['speed_value'].removeprefix('~')
         active = snap['turn'].get('tool_active') and 'speed' not in hidden
         unit = self.ui('综合') if snap['turn'].get('fallback') else 'tok/s'
         ink = theme['muted'] if active else theme['fg']
         start = left
+        # 分隔线与右侧提示固定，左侧的计时、速度和工具共用一格。
+        sep_x = left if 'speed' in hidden else w - (32 if 'pace' in hidden else 86)
         if snap['turn'].get('first_wait') and 'speed' not in hidden:
             if self.display_options.get('wait_style')!='timer':
                 self._paint_activity(p,left,cy,27,theme,snap['turn'])
                 left += 30
-        elif 'speed' not in hidden and (active or snap['turn'].get('provisional') or snap['turn'].get('dragon')
-                                       or snap['turn'].get('speed_numeric') is not None):
+        elif 'speed' not in hidden:
             self._paint_speed_marker(p, left, cy, 17, theme, snap['turn'], ink)
             left += 18
-        if 'speed' in hidden:
-            sep_x = left
-        elif snap['turn'].get('first_wait'):
-            p.setFont(self._font(14,medium=True,mono=True))
-            p.setPen(QColor(theme['fg']))
-            text = snap['turn']['wait_text']
-            p.drawText(QRectF(left,0,74,h), Qt.AlignVCenter | Qt.AlignLeft, text)
-            sep_x = left+QFontMetricsF(p.font()).horizontalAdvance(text)+6
-        elif theme.get('pixel_digits'):
-            step = min(2.4, 57 / max(1, digit_cells(speed)))
-            end_x = self._draw_pixel_number(p, left, cy - 7 * step / 2.0, speed, step, ink)
-            p.setFont(self._font(10, mono=True))
-            p.setPen(QColor(theme['muted']))
-            p.drawText(QRectF(end_x+3, 0, 33, h), Qt.AlignVCenter | Qt.AlignLeft, unit)
-            sep_x = end_x + 36
-        else:
-            text = speed + ' ' + unit
-            font = _inline_speed_font()
-            reserve = 30 if 'pace' in hidden and not snap['pill_secondary'].get('action') else 88
-            while font.pixelSize() > 10 and QFontMetricsF(font).horizontalAdvance(text) > w-left-reserve:
-                font.setPixelSize(font.pixelSize()-1)
-            p.setFont(font)
-            p.setPen(QColor(ink))
-            width = QFontMetricsF(font).horizontalAdvance(text)
-            p.drawText(QRectF(left, 0, width+1, h), Qt.AlignVCenter | Qt.AlignLeft, text)
-            sep_x = left + width + 7
         if 'speed' not in hidden:
+            space = sep_x - left - 3
+            if snap['turn'].get('first_wait'):
+                text = snap['turn']['wait_text']
+                p.setFont(self._fit_font(text, space, 14, medium=True, mono=True))
+                p.setPen(QColor(theme['fg']))
+                p.drawText(QRectF(left,0,space,h), Qt.AlignVCenter | Qt.AlignLeft, text)
+            elif theme.get('pixel_digits'):
+                step = min(2.4, (space-30) / max(1, digit_cells(speed)))
+                self._draw_pixel_number(p, left, cy - 7 * step / 2.0, speed, step, ink)
+                p.setFont(self._fit_font(unit,28,10,mono=True))
+                p.setPen(QColor(theme['muted']))
+                p.drawText(QRectF(sep_x-31, 0, 28, h), Qt.AlignVCenter | Qt.AlignLeft, unit)
+            else:
+                text = speed + ' ' + unit
+                font = _inline_speed_font()
+                while font.pixelSize() > 9 and QFontMetricsF(font).horizontalAdvance(text) > space:
+                    font.setPixelSize(font.pixelSize()-1)
+                p.setFont(font)
+                p.setPen(QColor(ink))
+                p.drawText(QRectF(left, 0, space+1, h), Qt.AlignVCenter | Qt.AlignLeft, text)
             self._hit_regions.append((QRectF(start,0,sep_x-start,h),'expand-pill',self._rate_tip(snap['turn'])))
         sec = snap['pill_secondary']
         quota = snap['lowest_quota']
-        if 'pace' in hidden and not sec.get('action'):
+        if 'pace' in hidden and sec.get('action'):
+            self._hit_regions.append((QRectF(10, 8, 18, h-16), sec['action'], sec['text']))
+            sec = None
+        elif 'pace' in hidden:
             sec = None
         elif quota and quota['pace_label'] and not sec.get('action'):
             sec = dict(text=quota['pace_label'], pace_gap=quota['pace_gap'], tone='quota')
         if sec is None and 'speed' in hidden and not badge:
+            sep_x = 30
             sec = dict(text=self.ui('待抽检'), tone='muted')
         if sec:
             if sep_x > 30:
@@ -731,19 +738,16 @@ class HUDPainting:
             speed = snap['turn']['speed_value'].removeprefix('~')
             active = snap['turn'].get('tool_active')
             ink = theme['muted'] if active else theme['fg']
-            left = 37
+            left, sx = 37, 124
             self._paint_speed_marker(p, 14, 55, 20, theme, snap['turn'], ink)
             if theme.get('pixel_digits'):
-                step = min(4.2, (w - 130.0) / max(1, digit_cells(speed)))
-                end_x = self._draw_pixel_number(p, left, 42.0, speed, step, ink)
-                sx = end_x + 4.0
+                step = min(4.2, (sx-left-4) / max(1, digit_cells(speed)))
+                self._draw_pixel_number(p, left, 56-3.5*step, speed, step, ink)
             else:
-                p.setFont(self._font(28, bold=True, mono=True))
-                fm = QFontMetricsF(p.font())
+                p.setFont(self._fit_font(speed, sx-left-4, 28, bold=True, mono=True))
                 p.setPen(QColor(ink))
-                p.drawText(QRectF(left, 38.0, 150.0, 34.0), Qt.AlignVCenter | Qt.AlignLeft, speed)
-                sx = left + fm.horizontalAdvance(speed) + 4.0
-            self._hit_regions.append((QRectF(12,38,sx+35,36),'rate-info',self._rate_tip(snap['turn'])))
+                p.drawText(QRectF(left, 38.0, sx-left-4, 34.0), Qt.AlignVCenter | Qt.AlignLeft, speed)
+            self._hit_regions.append((QRectF(12,38,158,36),'rate-info',self._rate_tip(snap['turn'])))
             p.setFont(self._font(11.5, mono=True))
             p.setPen(QColor(theme['muted']))
             unit = self.ui('综合') if snap['turn'].get('fallback') else 'tok/s'
@@ -755,12 +759,11 @@ class HUDPainting:
             badge_txt = f"{snap['header']['status_label']}" + (f' · {dur}' if dur != '—' else '')
             if snap['turn'].get('tool_active') or snap['turn'].get('first_wait'):
                 badge_txt = snap['header']['status_label']
-            p.setFont(self._font(10.5, medium=True))
-            bw = QFontMetricsF(p.font()).horizontalAdvance(badge_txt) + 14.0
-            brect = QRectF(w - 16.0 - bw, 46.0, bw, 20.0)
+            brect = QRectF(174, 46, w-190, 20)
+            p.setFont(self._fit_font(badge_txt, brect.width()-6, 11, medium=True))
             self._draw_rounded_box(p, brect, 10.0, _qcolor(dot_color, 34))
             p.setPen(QColor(dot_color))
-            p.drawText(brect, Qt.AlignCenter, badge_txt)
+            p.drawText(brect, Qt.AlignCenter, QFontMetricsF(p.font()).elidedText(badge_txt, Qt.ElideRight, brect.width()-6))
 
         # Bottom summary line: completed turns and quota.
         bottom_y = 42.0 if 'speed' in hidden and 'status' in hidden else 84.0
@@ -1175,8 +1178,9 @@ class HUDPainting:
         title, strength = self.ui(title), self.ui(strength)
         if not monitor.get('turn') or model in ('等待模型记录', '模型待核对', '模型未记录'):
             model = self.ui(model)
-        badge_font = self._fit_font(title, 102, 13, bold=True)
-        label_w = max(76, math.ceil(QFontMetricsF(badge_font).horizontalAdvance(title)) + 10)
+        # 判定、推理档位各有固定列。抽检开始和结束时灯、链接与模型名不移位。
+        label_w = 110
+        badge_font = self._fit_font(title, label_w-6, 13, bold=True)
         lamp_x = bar.right() - label_w - 27
         probe_box = QRectF(bar.right()-label_w-6, bar.top()+23, label_w, 21)
         self._hit_regions.append((probe_box, 'model-probe', '打开数字指纹面板，不会自动发起请求'))
@@ -1186,19 +1190,19 @@ class HUDPainting:
         # 先留出档位空间，长模型名从中间省略，悬停可核对完整 ID。
         left = bar.left() + 10
         available = lamp_x - left - 19
-        p.setFont(self._font(12, medium=True))
-        strength_w = min(available * .46, QFontMetricsF(p.font()).horizontalAdvance(strength) + 12) if strength else 0
-        p.setFont(self._fit_font(model, available-strength_w-8, 14, bold=True))
+        strength_w = 54 if self.ui.en else 66
+        name_w = available-strength_w-6 if strength else available
+        p.setFont(self._fit_font(model, name_w, 14, bold=True))
         fm = QFontMetricsF(p.font())
-        name = fm.elidedText(model, Qt.ElideMiddle, available-strength_w-7)
-        name_box = QRectF(left, bar.top()+3, fm.horizontalAdvance(name)+1, 19)
+        name = fm.elidedText(model, Qt.ElideMiddle, name_w)
+        name_box = QRectF(left, bar.top()+3, name_w, 19)
         p.setPen(QColor(theme['fg']))
         p.drawText(name_box, Qt.AlignLeft | Qt.AlignVCenter, name)
         if strength:
             tag = QRectF(name_box.right()+6, bar.top()+4, strength_w, 17)
             accent = theme['accent']
             self._draw_rounded_box(p, tag, 5, _qcolor(accent, 35))
-            p.setFont(self._font(12, medium=True))
+            p.setFont(self._fit_font(strength, strength_w-4, 12, medium=True))
             p.setPen(QColor(accent))
             p.drawText(tag, Qt.AlignCenter, QFontMetricsF(p.font()).elidedText(strength, Qt.ElideRight, strength_w-4))
         p.setFont(badge_font)
@@ -1208,7 +1212,7 @@ class HUDPainting:
             p.setPen(QColor('#091b19') if theme['dark'] else QColor('white'))
         else:
             p.setPen(QColor(ink))
-        p.drawText(badge, Qt.AlignCenter, title)
+        p.drawText(badge, Qt.AlignCenter, QFontMetricsF(p.font()).elidedText(title, Qt.ElideRight, label_w-4))
         self._paint_match_lamp(p, QPointF(lamp_x, bar.center().y()+1), signal, theme)
         signal_tip = '当前对话暂无新版三组抽检结果。旧版记录只在历史中显示。'
         if testing:
@@ -1258,41 +1262,36 @@ class HUDPainting:
         p.drawLine(QPointF(pad, y), QPointF(w - pad, y))
 
         y = layout.turn_heading.top
-        p.setFont(self._font(13, medium=True))
         p.setPen(QColor(theme['muted']))
         label = self.ui('综合吞吐' if snap['turn'].get('basis') == 'total' and not snap['turn'].get('first_wait')
                         else '模型速率')
         p.setFont(self._fit_font(label, 55, 13, medium=True))
         p.drawText(QRectF(pad, y, 56.0, 18.0), Qt.AlignVCenter | Qt.AlignLeft, label)
 
-        # 首 Token 延迟与速度档分别来自时序、计价记录。
+        # 四列只随面板宽度和语言排版，生成、等用量和并行工具切换时共享边界。
+        sw = 86 if self.ui.en else 74
+        srect = QRectF(w-pad-sw, y, sw, 18)
+        badge = QRectF(srect.left()-92, y, 88, 18)
+        first = QRectF(pad+58, y, badge.left()-pad-62, 18)
         timing = snap['turn']['timing']
         latency = short_duration(timing.get('ttft_ms'))
         prefix = '≈' if timing.get('approximate') and latency != '—' else ''
         status_pill = snap['header']['status_label']
-        p.setFont(self._font(12, medium=True))
-        sw = QFontMetricsF(p.font()).horizontalAdvance(status_pill) + 13
-        srect = QRectF(w-pad-sw, y, sw, 18)
+        p.setFont(self._fit_font(status_pill, sw-6, 12, medium=True))
         self._draw_rounded_box(p, srect, 9, _qcolor(dot_color, 34))
         p.setPen(QColor(dot_color))
-        p.drawText(srect, Qt.AlignCenter, status_pill)
+        p.drawText(srect, Qt.AlignCenter, QFontMetricsF(p.font()).elidedText(status_pill, Qt.ElideRight, sw-4))
         mode = snap['cost'].get('speed_mode')
         text, tip = speed_label(mode)
         text = self.ui(text)
         speed_ink = theme['accent'] if mode and mode['tier'] in ('fast','ultrafast') else theme['muted']
-        width = min(srect.left()-pad-166, QFontMetricsF(p.font()).horizontalAdvance(text)+14)
-        badge = QRectF(srect.left()-5-width, y, width, 18)
+        p.setFont(self._fit_font(text, badge.width()-6, 12, medium=True))
         self._draw_rounded_box(p, badge, 6, _qcolor(speed_ink, 28))
         p.setPen(QColor(speed_ink))
-        p.drawText(badge, Qt.AlignCenter, QFontMetricsF(p.font()).elidedText(text, Qt.ElideRight, width-6))
+        p.drawText(badge, Qt.AlignCenter, QFontMetricsF(p.font()).elidedText(text, Qt.ElideRight, badge.width()-6))
         self._hit_regions.append((badge, 'speed-mode', tip))
-        first = QRectF(pad+58, y, badge.left()-pad-62, 18)
-        first_text = self.ui(f'首 Token 延迟 {prefix}{latency}')
-        if snap['turn'].get('first_wait'):
-            first_text = ''
-        if QFontMetricsF(self._font(11)).horizontalAdvance(first_text) > first.width():
-            first_text = self.ui(f'首 Token {prefix}{latency}')
-        p.setFont(self._fit_font(first_text, first.width(), 12))
+        first_text = '' if snap['turn'].get('first_wait') else self.ui(f'首 Token {prefix}{latency}')
+        p.setFont(self._fit_font(first_text, first.width(), 11))
         p.setPen(QColor(theme['fg']))
         p.drawText(first, Qt.AlignVCenter, first_text)
         self._hit_regions.append((first, 'latency', '≈ 为首个可观测模型事件估算，完成后优先用官方记录'))
@@ -1461,11 +1460,11 @@ class HUDPainting:
                 p.setFont(self._font(12))
                 p.setPen(QColor(theme['fg']))
                 p.drawText(QRectF(left, y+1, 76, 18), Qt.AlignVCenter | Qt.AlignLeft, q['label'])
-                start = left + QFontMetricsF(p.font()).horizontalAdvance(q['label']) + 7
+                start = left + (57 if self.ui.en else 62)
                 if q['pace_label']:
                     # 长提示为倒计时和剩余百分比留位，悬停可读全文。
                     label = q['pace_label']
-                    limit = w - pad - start - 58 - 63
+                    limit = w - pad - start - 58 - 67
                     p.setFont(self._fit_font(label, limit, 11, medium=True))
                     fm = QFontMetricsF(p.font())
                     clipped = fm.elidedText(label, Qt.ElideRight, int(limit))
@@ -1479,8 +1478,7 @@ class HUDPainting:
                 remaining_font = self._fit_font(q['remaining_text'], 58, 13, medium=True, mono=True)
                 if q['reset_text']:
                     # 优先完整显示提示与额度。空间不足时沿用闹钟的紧凑时间格式。
-                    remaining_width = QFontMetricsF(remaining_font).horizontalAdvance(q['remaining_text'])
-                    space = w - pad - start - remaining_width - 8
+                    space = w - pad - start - 58 - 6
                     reset = q['reset_text']
                     if q['time_left_percent'] and QFontMetricsF(self._font(11)).horizontalAdvance(reset) > space:
                         tip += ' · ' + reset

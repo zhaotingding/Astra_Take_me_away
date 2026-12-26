@@ -424,6 +424,41 @@ class HUDInteractionTests(unittest.TestCase):
                     self.assertLessEqual(w._activity_box.right(),calls[0][1])
             self.assertEqual(*readings)
 
+    def test_speed_heading_and_status_keep_their_columns_across_updates(self):
+        w = self.w
+        w._init_demo_data()
+        w._apply_demo_state('running')
+        for lang in ('zh', 'en'):
+            w.set_language(lang)
+            for mode in ('expanded', 'compact'):
+                w.set_view_mode(mode)
+                self.finish_animation()
+                frames = []
+                for status, count, latency in [('生成中',0,3500),('等待用量',0,100000),
+                                               ('工具执行中 ×12',12,900),('已校准',0,4000)]:
+                    snap = w.hud_snapshot()
+                    snap['header']['status_label'] = w.ui(status)
+                    snap['turn']['tool_active'] = bool(count)
+                    snap['turn']['timing'].update(ttft_ms=latency,tool_count=count,approximate=True,
+                                                  tool_names=['exec'],tool_elapsed_ms=500)
+                    snap['cost']['speed_mode'] = dict(tier='fast', included='',payg='2') if count else None
+                    calls = []
+                    class Capture(QPainter):
+                        def drawText(self, *args):
+                            if args[-1].startswith(w.ui(status)):
+                                calls.append(args[0].getRect())
+                            return super().drawText(*args)
+                    with patch.object(w,'hud_snapshot',return_value=snap), patch('hud_qt.QPainter', Capture):
+                        w.draw()
+                        w.grab()
+                    self.assertTrue(calls, status)
+                    boxes = {action: rect.getRect() for rect,action,_ in w._hit_regions
+                             if action in ('speed-mode','latency','rate-info')}
+                    if mode == 'expanded':
+                        self.assertEqual(set(boxes),{'speed-mode','latency','rate-info'})
+                    frames.append((calls[-1],boxes))
+                self.assertTrue(all(frame == frames[0] for frame in frames),frames)
+
     def test_wrench_repaints_only_its_box_and_stops_on_resume(self):
         w = self.w
         w._init_demo_data()
