@@ -285,12 +285,18 @@ def display_options(raw=None):
         options[group] = keys if len(keys) < len(modules) else []
     limit = raw.get('limit')
     options['limit'] = limit if type(limit) is int and 0 < limit < len(DISPLAY_GROUPS['full']) else 0
-    for key in ('trend_color','wrench_color'):
+    for key in ('trend_color','wrench_color','ring_color'):
         color = raw.get(key)
         if isinstance(color, str) and (color == 'theme' or re.fullmatch('#[0-9a-fA-F]{6}', color)):
             options[key] = color.lower()
     if raw.get('rate_mode') == 'total':
         options['rate_mode'] = 'total'
+    if raw.get('trend_mode') in ('live','history'):
+        options['trend_mode'] = raw['trend_mode']
+    if type(raw.get('trend_seconds')) is int and raw['trend_seconds'] in (30,60,120,300):
+        options['trend_seconds'] = raw['trend_seconds']
+    if raw.get('mark_tools') is False:
+        options['mark_tools'] = False
     phrases = raw.get('phrases')
     options['phrases'] = {
         key: text.strip()[:PHRASE_LIMIT] for key, text in phrases.items()
@@ -493,6 +499,8 @@ def build_hud_snapshot(
     quota_caption='等待快照',
     pace_phrases=None,
     rate_mode='model',
+    trend_mode='auto',
+    trend_seconds=60,
     cost=None,
     now_wall=None,
     now_mono=None,
@@ -510,13 +518,18 @@ def build_hud_snapshot(
     )
     timing = perf.get('timing', {}) if not loading else {}
     working = active and timing.get('tool_count', 0) and status_code in ('running', 'waiting')
+    first_wait = (active and status_code == 'waiting' and not working and timing.get('ttft_ms') is None
+                  and timing.get('elapsed_ms') is not None and not perf.get('output_tokens')
+                  and getattr(tail, 'session', thread) == thread)
     if working:
         count = timing['tool_count']
         status_code, status_tone = 'tool', 'warn'
         status_label = '工具执行中' + (f' ×{count}' if count > 1 else '')
+    elif first_wait:
+        status_label = '等待首包'
     elif status_code == 'running' and rate_mode == 'model' and perf.get('sample_age_ms', 0) >= 5000:
         status_label = '等待用量'
-    pulse = bool(loading or (active and not working))
+    pulse = bool(loading or (active and not working and not first_wait))
 
     chat_title = resolve_chat_title(thread, sessions or [], follow=follow, limit=None)
     model_name = clean_model_name(getattr(tail, 'model', '')) if (tail and not loading) else ''
@@ -557,6 +570,13 @@ def build_hud_snapshot(
         reasoning_badge = '0'
 
     sparkline, completed_turns = recent_turn_history(tail, rate_mode=rate_mode) if (tail and not loading) else ([], 0)
+    live = []
+    show_live = False
+    if tail and not loading and not error and getattr(tail, 'session', thread) == thread:
+        trace = getattr(tail, 'live_trend', None)
+        show_live = (trend_mode == 'live' or len(sparkline) < 2 or (active and trend_mode == 'auto'))
+        if show_live and not first_wait and trace and trace.turn == getattr(tail,'turn',None):
+            live = trace.series(trend_seconds,rate_mode)
 
     # Session cumulative totals (strictly scoped to the entire conversation!)
     totals = (getattr(tail, 'totals', None) or {}) if (tail and not loading) else {}
@@ -674,6 +694,12 @@ def build_hud_snapshot(
             duration_text=duration_text,
             timing=timing,
             tool_active=bool(working),
+            first_wait=first_wait,
+            wait_text=(f"{timing['elapsed_ms']/1000:.1f}s" if timing['elapsed_ms'] < 60000
+                       else short_duration(timing['elapsed_ms'])) if first_wait else '',
+            show_live=show_live,
+            live_points=live,
+            trend_seconds=trend_seconds,
             total_rate=perf.get('tokens_per_second') if not loading else None,
             model_rate=perf.get('model_tokens_per_second') if not loading else None,
             timed_output=perf.get('timed_output') if not loading else None,

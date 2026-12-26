@@ -868,6 +868,7 @@ class RuntimeEngine:
             self.recent = self.tail.recent_average()
             if isinstance(self.tail, SessionTelemetry):
                 self.performance['timing'] = turn_metrics(self.tail)
+                self.tail.live_trend.observe(self.tail.turns.get(self.tail.turn), self.performance)
                 self.performance['context_window'] = self.tail.window_usage
                 self.performance['context_mix'] = self.tail.context_mix.snapshot
                 self.performance['compactions'] = len(self.tail.compactions)
@@ -1185,7 +1186,7 @@ class RuntimeEngine:
             return '读取中', pace, True
 
         speed = snap['turn']['speed_value']
-        label = speed + ' tok/s'
+        label = snap['turn'].get('wait_text') or speed + ' tok/s'
         if verified and (speed != '--' or pace):
             self.last_composer_reading = (self.thread, label)
         return label, pace, False
@@ -1222,6 +1223,8 @@ class RuntimeEngine:
             quota_caption=self.quota_caption,
             pace_phrases=self.display_options['phrases'],
             rate_mode=self.display_options.get('rate_mode','model'),
+            trend_mode=self.display_options.get('trend_mode','auto'),
+            trend_seconds=self.display_options.get('trend_seconds',60),
             cost=self.cost if self.tail else None,
         )
         snap['mix_pending'] = bool(self.tail and getattr(self.tail, 'mix_pending', False))

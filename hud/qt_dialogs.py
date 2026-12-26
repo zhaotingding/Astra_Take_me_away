@@ -555,10 +555,33 @@ class DisplayDialog(_ScrollableSettings):
             self.rate_buttons[key] = btn
             modes.addWidget(btn)
         body.addWidget(QLabel('模型均速扣除可识别的工具等待，综合吞吐按整轮时间计算。'))
+        def choice_row(title, key, options):
+            line = heading(title)
+            buttons = {}
+            for value, text in options:
+                btn = QPushButton(text)
+                btn.setAutoDefault(False)
+                btn.setCheckable(True)
+                btn.clicked.connect(lambda checked, v=value: self.choose_chart(key, v))
+                line.addWidget(btn)
+                buttons[value] = btn
+            return buttons
+        self.trend_buttons = choice_row('速度曲线', 'trend_mode',
+            [('auto','自动切换'),('live','本轮实时'),('history','近 10 轮')])
+        self.range_buttons = choice_row('实时范围', 'trend_seconds', [(n,f'{n}s') for n in (30,60,120,300)])
+        self.mark_tools = QPushButton('标记工具等待')
+        self.mark_tools.setCheckable(True)
+        self.mark_tools.setAutoDefault(False)
+        self.mark_tools.clicked.connect(lambda checked: self.choose_chart('mark_tools',checked))
+        self.trend_buttons['history'].setToolTip('不足两轮时显示本轮实时曲线')
+        self.trend_buttons['auto'].setToolTip('生成时显示本轮，完成后显示近 10 轮')
+        heading('工具等待虚线').addWidget(self.mark_tools)
         heading('速率曲线颜色', '折线、渐变和速率读数同步变化')
         self.swatches, self.custom_color = self.color_row(body, 'trend_color', '速率曲线颜色')
         heading('扳手动画颜色', '工具执行时显示')
         self.wrench_swatches, self.wrench_custom = self.color_row(body, 'wrench_color', '扳手动画颜色')
+        heading('呼吸圆环颜色', '等待首包时显示')
+        self.ring_swatches, self.ring_custom = self.color_row(body, 'ring_color', '呼吸圆环颜色')
         body.addSpacing(4)
         heading('额度提示词', f'每档最多 {PHRASE_LIMIT} 字，留空恢复默认')
         body.addWidget(QLabel('差值 = 剩余额度占比 − 剩余时间占比（百分点）'))
@@ -617,6 +640,10 @@ class DisplayDialog(_ScrollableSettings):
         for dot, gap in self.dots:
             dot.setStyleSheet(f"background:{quota_color(gap, t['dark'])};border-radius:5px")
 
+    def choose_chart(self, key, value):
+        self.hud.display_options[key] = value
+        self.apply()
+
     def choose_rate(self, key):
         self.hud.display_options['rate_mode'] = key
         self.hud.select_rate()
@@ -672,6 +699,13 @@ class DisplayDialog(_ScrollableSettings):
         options = self.hud.display_options
         self.sync_colors(options.get('trend_color', GREEN), self.swatches, self.custom_color)
         self.sync_colors(options.get('wrench_color', GREEN), self.wrench_swatches, self.wrench_custom)
+        self.sync_colors(options.get('ring_color', GREEN), self.ring_swatches, self.ring_custom)
+        for key, btn in self.trend_buttons.items():
+            btn.setChecked(options.get('trend_mode','auto') == key)
+        for key, btn in self.range_buttons.items():
+            btn.setChecked(options.get('trend_seconds',60) == key)
+        self.mark_tools.setChecked(options.get('mark_tools',True))
+        self.ui.set(self.mark_tools,'✓ 已开启' if self.mark_tools.isChecked() else '点击开启')
         for key, btn in self.rate_buttons.items():
             btn.setChecked(options.get('rate_mode','model') == key)
         for (group, key), button in self.buttons.items():

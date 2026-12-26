@@ -231,6 +231,106 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertTrue(dialog.wrench_swatches['#26bd76'].isChecked())
         self.assertTrue(dialog.rate_buttons['model'].isChecked())
 
+    def test_first_token_ring_across_views_and_first_turn_live_chart(self):
+        from telemetry import SessionTelemetry
+        from composer import ComposerStrip
+        from datetime import datetime, timezone
+        w = self.w
+        w.loading = w.follow = False
+        w.thread = w.load_target = 'one'
+        tail = SessionTelemetry(Path('unused'),'one')
+        base = time.time()-7.4
+        def send(kind,payload,seconds):
+            tail.consume(dict(type=kind,payload=payload,timestamp=datetime.fromtimestamp(
+                base+seconds,timezone.utc).isoformat()))
+        send('event_msg',dict(type='task_started',turn_id='first'),0)
+        w.accept_tail(tail)
+        for mode in ('expanded','compact','floating','auto'):
+            w.set_view_mode(mode)
+            w.panel_open=False
+            if mode=='auto':
+                w.composer_strip=ComposerStrip.fit(dict(x=0,y=0,width=500,height=100,composer_slot=(20,60,174,88)))
+            w.draw()
+            self.finish_animation()
+            w.grab()
+            turn=w._paint_snapshot['turn']
+            self.assertTrue(turn['first_wait'])
+            self.assertTrue(turn['wait_text'].endswith('s'))
+            self.assertFalse(turn['live_points'])
+            self.assertTrue(w._activity_timer.isActive())
+            self.assertIsNotNone(w._activity_box)
+            if mode=='auto':
+                self.assertEqual(w._paint_snapshot['composer'][0],turn['wait_text'])
+            if mode=='expanded':
+                self.assertGreater(w._expanded_parts(w._paint_snapshot)[0].trend.height,0)
+                with patch('qt_painters.time.monotonic',return_value=1.8):
+                    dim = w.grab().toImage()
+                with patch('qt_painters.time.monotonic',return_value=2.7):
+                    bright = w.grab().toImage()
+                self.assertNotEqual(dim,bright)
+                self.assertEqual(w._paint_snapshot['turn']['wait_text'],turn['wait_text'])
+        w.composer_strip=None
+        w.set_view_mode('expanded')
+        self.finish_animation()
+        for i in (1,2):
+            send('token_usage_record',dict(thread_id='one',turn_id='first',response_id=str(i),
+                 usage=dict(input_tokens=30,output_tokens=100,total_tokens=130)), i+1)
+            tail.turns['first'].elapsed_anchor = (i+1,time.monotonic())
+            w.sync_performance()
+            w.draw()
+            w.grab()
+            turn=w._paint_snapshot['turn']
+            self.assertFalse(turn['first_wait'])
+            self.assertFalse(w._activity_timer.isActive())
+            self.assertTrue(turn['show_live'])
+            self.assertEqual(len(turn['live_points']),i)
+            self.assertEqual(turn['completed_turns'],0)
+            self.assertIsNotNone(self.hit('trend-'+str(i-1)))
+        send('event_msg',dict(type='task_complete',turn_id='first',duration_ms=3200),3.2)
+        w.sync_performance()
+        turn=w.hud_snapshot()['turn']
+        self.assertEqual(turn['completed_turns'],1)
+        self.assertTrue(turn['show_live'] and turn['live_points'])
+        send('event_msg',dict(type='task_started',turn_id='second'),4)
+        w.sync_performance()
+        self.assertFalse(w.hud_snapshot()['turn']['live_points'])
+        w.loading=True
+        self.assertFalse(w.hud_snapshot()['turn']['first_wait'])
+
+    def test_chart_choices_and_pulse_color_persist_and_reset(self):
+        from PySide6.QtGui import QColor
+        w=self.w
+        w._init_demo_data()
+        w.set_view_mode('expanded')
+        self.finish_animation()
+        self.assertFalse(w.hud_snapshot()['turn']['show_live'])
+        def click(action):
+            pos=self.hit(action)
+            self.mouse(QEvent.MouseButtonPress,pos)
+            self.mouse(QEvent.MouseButtonRelease,pos)
+        click('chart-live')
+        self.assertTrue(w.hud_snapshot()['turn']['show_live'])
+        click('chart-history')
+        self.assertFalse(w.hud_snapshot()['turn']['show_live'])
+        w.show_display_options()
+        d=w.display_dialog
+        self.assertTrue(d.ring_swatches['#26bd76'].isChecked())
+        self.assertTrue(d.trend_buttons['history'].isChecked())
+        self.assertTrue(d.range_buttons[60].isChecked())
+        QTest.mouseClick(d.trend_buttons['live'],Qt.LeftButton)
+        QTest.mouseClick(d.range_buttons[120],Qt.LeftButton)
+        QTest.mouseClick(d.mark_tools,Qt.LeftButton)
+        with patch('qt_dialogs.QColorDialog.getColor',return_value=QColor('#aabbcc')):
+            QTest.mouseClick(d.ring_custom,Qt.LeftButton)
+        saved=read_preferences(w.preferences_path)['display']
+        self.assertEqual((saved['trend_mode'],saved['trend_seconds'],saved['mark_tools'],saved['ring_color']),
+                         ('live',120,False,'#aabbcc'))
+        self.assertTrue(d.wrench_swatches['#26bd76'].isChecked())
+        self.assertTrue(d.swatches['#26bd76'].isChecked())
+        d.reset()
+        self.assertTrue(d.trend_buttons['auto'].isChecked() and d.mark_tools.isChecked())
+        self.assertTrue(d.ring_swatches['#26bd76'].isChecked())
+
     def test_no_new_output_holds_the_display_until_real_completion(self):
         w = self.w
         w._init_demo_data()
@@ -268,20 +368,20 @@ class HUDInteractionTests(unittest.TestCase):
             w.draw()
             self.finish_animation()
             w.grab()
-            self.assertTrue(w._wrench_timer.isActive())
+            self.assertTrue(w._activity_timer.isActive())
             self.assertIn('×2',w._paint_snapshot['header']['status_label'])
             self.assertEqual(w._paint_snapshot['turn']['speed_value'],'50.0')
             self.assertTrue(any('20.00 tok/s' in tip and '50.00 tok/s' in tip
                                 for _,_,tip in w._hit_regions))
             with patch.object(w,'update') as repaint:
-                w._on_wrench_tick()
+                w._on_activity_tick()
                 box,=repaint.call_args.args
                 self.assertLessEqual(box.width(),22*w.render_scale)
         timing.update(tool_count=0, tool_wait=False)
         w.draw()
         w.grab()
-        self.assertFalse(w._wrench_timer.isActive())
-        self.assertIsNone(w._wrench_box)
+        self.assertFalse(w._activity_timer.isActive())
+        self.assertIsNone(w._activity_box)
 
     def test_clock_gap_tracks_elapsed_fraction_inside_one_visible_segment(self):
         import math

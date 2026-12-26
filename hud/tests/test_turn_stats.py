@@ -20,6 +20,52 @@ class TurnStatsTests(unittest.TestCase):
         self.t = SessionTelemetry('unused', 's1')
         self.t.consume(start())
 
+    def test_first_turn_live_trace_rolls_and_resets_without_fabricating_gaps(self):
+        from hud_model import display_options
+        t = self.t
+        trace = t.live_trend
+        row = t.turns['t1']
+        def poll(second, output, rate=None, tool=False):
+            trace.observe(row, dict(turn_id='t1', output_tokens=output, model_tokens_per_second=rate,
+                                    tokens_per_second=output/second if output else None,
+                                    timing=dict(elapsed_ms=second*1000, tool_wait=tool)))
+        poll(2,0)
+        self.assertEqual(trace.series(60,'model'),[])
+        poll(3,120,40)
+        poll(3,121,40.3)
+        poll(4,121,40.3,True)
+        poll(5,0)
+        poll(6,200,44)
+        pts = trace.series(60,'model')
+        self.assertEqual([p['rate'] for p in pts], [40.3,40.3,None,44])
+        self.assertTrue(pts[1]['held'] and pts[1]['tool'])
+        self.assertFalse(pts[2]['valid'])
+        self.assertEqual(trace.series(60,'total')[1]['rate'],121/4)
+        for second in range(7,420):
+            poll(second,second*50,50)
+        self.assertEqual(len(trace.points),301)
+        for span in (30,60,120,300):
+            points=trace.series(span,'model')
+            self.assertEqual((points[0]['second'],points[-1]['second']),(419-span,419))
+        trace.observe(row,dict(turn_id='t2'))
+        self.assertFalse(trace.points)
+        self.assertNotIn('trend_seconds', display_options({'trend_seconds': '30'}))
+        self.assertNotIn('ring_color', display_options({'ring_color':'invalid'}))
+
+    def test_reopen_single_completed_turn_restores_measured_points(self):
+        t = self.t
+        row = t.turns['t1']
+        ms = round(row.start*1000)
+        for second, amount_out in [(7,100),(11,120)]:
+            t.consume(obj('event_msg',dict(type='item_completed',item=dict(type='AgentMessage'),
+                           started_at_ms=ms+(second-2)*1000,completed_at_ms=ms+second*1000),second))
+            t.consume(raw('r'+str(second),s=second,a=amount(o=amount_out)))
+        t.consume(end(ms=11000,s=11))
+        perf = t.performance()
+        perf['timing'] = turn_metrics(t)
+        t.live_trend.observe(row,perf)
+        self.assertEqual([p['rate'] for p in t.live_trend.series(60,'model')],[50,55])
+
     def test_call_spans_and_nested_events_count_once(self):
         events = [start(), obj('response_item', dict(type='custom_tool_call', call_id='cmd'), 1),
                   obj('response_item', dict(type='function_call', call_id='mcp'), 3),
