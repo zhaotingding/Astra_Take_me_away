@@ -676,6 +676,8 @@ def build_hud_snapshot(
             tool_active=bool(working),
             total_rate=perf.get('tokens_per_second') if not loading else None,
             model_rate=perf.get('model_tokens_per_second') if not loading else None,
+            timed_output=perf.get('timed_output') if not loading else None,
+            generation_ms=perf.get('generation_ms') if not loading else None,
             sample_age_ms=perf.get('sample_age_ms') if not loading else None,
             basis=perf.get('display_basis','model'),
             fallback=rate_mode == 'model' and perf.get('display_basis') == 'total' and rate is not None and not loading,

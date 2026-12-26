@@ -128,6 +128,34 @@ class TurnStatsTests(unittest.TestCase):
         self.assertIsNone(perf['model_tokens_per_second'])
         self.assertEqual(perf['sample_age_ms'],38000)
 
+    def test_generation_windows_exclude_initial_and_followup_waits(self):
+        from hud_model import recent_turn_history
+        start_at = self.t.turns['t1'].start
+        def window(a,b,kind='AgentMessage'):
+            self.t.consume(obj('event_msg',dict(type='item_completed',item=dict(type=kind),
+                started_at_ms=round((start_at+a)*1000),completed_at_ms=round((start_at+b)*1000)),b))
+        window(26,28)
+        self.t.consume(obj('response_item',dict(type='custom_tool_call',call_id='cmd',
+            internal_chat_message_metadata_passthrough=dict(create_time=start_at+28)),30))
+        self.t.consume(raw(s=31,a=amount(o=300)))
+        self.assertAlmostEqual(self.t.performance(now=start_at+31)['model_tokens_per_second'],75)
+        self.t.consume(obj('response_item',dict(type='custom_tool_call_output',call_id='cmd'),35))
+        window(44,46,'Reasoning')
+        window(46,50)
+        self.assertAlmostEqual(self.t.performance(now=start_at+50)['model_tokens_per_second'],75)
+        self.t.consume(raw('next',s=51,a=amount(o=300)))
+        self.t.consume(raw('next',s=52,a=amount(o=300)))
+        self.assertEqual(self.t.performance(now=start_at+52)['model_tokens_per_second'],60)
+        self.t.consume(obj('event_msg',dict(type='item_completed',item=dict(type='Reasoning'),
+            started_at_ms=start_at*1000+52000,completed_at_ms=start_at*1000+52001),53))
+        self.t.consume(raw('unpaired',s=53,a=amount(o=209)))
+        self.t.consume(end(ms=55000,s=55))
+        perf=self.t.performance()
+        self.assertEqual((perf['timed_output'],perf['generation_ms']),(600,10000))
+        self.assertEqual(perf['model_tokens_per_second'],60)
+        self.assertAlmostEqual(perf['tokens_per_second'],809/55)
+        self.assertEqual(recent_turn_history(self.t)[0][0]['rate'],60)
+
     def test_zero_or_invalid_model_time_falls_back_to_total(self):
         from hud_model import recent_turn_history
         self.t.consume(raw(a=amount(o=200)))

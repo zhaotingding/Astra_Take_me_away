@@ -338,7 +338,11 @@ class HUDPainting:
         elif timing.get('elapsed_ms') and timing.get('tool_ms') is not None:
             lines.append(f"工具等待  {short_duration(timing.get('tool_ms'))}  ·  "
                          f"{100*(timing.get('tool_ms') or 0)/timing['elapsed_ms']:.1f}%")
-        lines.append('仍含网络及调度时间')
+        if turn.get('generation_ms'):
+            lines.append(f"已配对输出  {turn['timed_output']:,} Token  /  {short_duration(turn['generation_ms'])}")
+            lines.append('按可观测生成区间估算，排除各次首包等待')
+        else:
+            lines.append('仍含网络及调度时间')
         return '\n'.join(lines)
 
     def _paint_wrench(self, p, x, y, size, theme):

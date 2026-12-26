@@ -132,7 +132,7 @@ class TurnRecord:
     last_output_at: float | None = None
     rejected_usage: bool = False
     requests: set = field(default_factory=set)
-    request_times: list = field(default_factory=list)
+    output_samples: list = field(default_factory=list)
     unmeasured_requests: dict = field(default_factory=dict)
     anonymous_requests: bool = False
     price_requests: dict = field(default_factory=dict)
@@ -838,7 +838,7 @@ class SessionTelemetry:
             )
             self.requests[key] = values
             row.requests.add(rid)
-            row.request_times.append(at)
+            row.output_samples.append((at, values['output_tokens']))
             for k in FIELDS:
                 row.canonical[k] += values[k]
             self.last_exact = {'response_id': rid, 'timestamp': obj.get('timestamp'), **values}
@@ -860,6 +860,16 @@ class SessionTelemetry:
                 self.request_checkpoint = checkpoint
                 self.price_revision += 1
                 self._select_thread_total()
+
+    @staticmethod
+    def _model_speed(result, row, timing):
+        # 用同一批可计时输出及其时长求加权均速。旧日志缺少分段时沿用非工具耗时。
+        tokens, duration = row.clock.output_windows(row)
+        if duration and tokens <= result['output_tokens']:
+            result.update(timed_output=tokens, generation_ms=duration,
+                          model_tokens_per_second=tokens * 1000 / duration)
+        else:
+            result['model_tokens_per_second'] = model_rate(result['output_tokens'], timing)
 
     def performance(self, now=None):
         explicit_now = now
@@ -894,7 +904,7 @@ class SessionTelemetry:
             if seconds <= 0:
                 return result
             if row.requests and any(
-                t is None or t < row.start or t > row.start + seconds + 5 for t in row.request_times
+                t is None or t < row.start or t > row.start + seconds + 5 for t, _ in row.output_samples
             ):
                 return result
             result.update(
@@ -908,8 +918,8 @@ class SessionTelemetry:
                 if sample_ms > 0:
                     timing = row.clock.values(row, now, elapsed_ms=sample_ms)
                     result.update(sample_age_ms=max(0, result['duration_ms'] - sample_ms),
-                                  sample_tokens_per_second=output * 1000 / sample_ms,
-                                  model_tokens_per_second=model_rate(output, timing))
+                                  sample_tokens_per_second=output * 1000 / sample_ms)
+                    self._model_speed(result, row, timing)
         else:
             return self.completed_performance(ident)
         return result
@@ -949,7 +959,7 @@ class SessionTelemetry:
             return result
         if row.requests and any(
             t is None or row.end is None or t > row.end or (row.start is not None and t < row.start)
-            for t in row.request_times
+            for t, _ in row.output_samples
         ):
             return result
         result.update(
@@ -957,7 +967,7 @@ class SessionTelemetry:
             kind='completed_turn',
             duration_ms=row.duration_ms,
         )
-        result['model_tokens_per_second'] = model_rate(output, row.clock.values(row, row.end))
+        self._model_speed(result, row, row.clock.values(row, row.end))
         row.performance_cache = dict(result)
         return result
 

@@ -484,6 +484,8 @@ EN = {
     "等待工具，保留最近读数": "Waiting for tools. Last reading held.",
     "等待用量": "Awaiting usage",
     "距上次输出记录": "Time since last output record",
+    "已配对输出": "Timed output",
+    "按可观测生成区间估算，排除各次首包等待": "Estimated from observed generation intervals, excluding initial waits",
     "综合": "Total",
     "折线、渐变和速率读数同步变化": "Line, fill and speed value",
     "蓝色": "Blue",

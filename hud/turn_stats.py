@@ -15,6 +15,7 @@ class TurnClock:
         self.names = {}
         self.spans = set()
         self.model_spans = set()
+        self.output_spans = set()
         self.started = {}
         self.observed = False
 
@@ -44,6 +45,8 @@ class TurnClock:
             self.first(begin)
             if valid_ms(begin) and valid_ms(end) and end >= begin:
                 self.model_spans.add((begin, end))
+                if kind == 'AgentMessage':
+                    self.output_spans.add((begin, end))
         elif tool and valid_ms(begin) and valid_ms(end) and end >= begin:
             self.observed = True
             self.spans.add((begin, end))
@@ -61,6 +64,34 @@ class TurnClock:
                 self.names[call_id] = name[:40]
             if valid_ms(created) and created <= at:
                 self.first(created * 1000)
+                if created < at:
+                    self.output_spans.add((created * 1000, at * 1000))
+
+    def output_windows(self, row):
+        """按用量记录划分请求。只配对已结束的生成事件，排除请求前的排队与工具等待。"""
+        if row.start is None or not row.output_samples:
+            return 0, 0
+        spans = sorted(self.model_spans | self.output_spans)
+        cursor = 0
+        previous = row.start * 1000
+        tokens = duration = 0
+        for at, output in sorted(row.output_samples):
+            boundary = at * 1000
+            left = right = None
+            has_output = False
+            while cursor < len(spans) and spans[cursor][0] < boundary:
+                begin, end = spans[cursor]
+                cursor += 1
+                if previous <= begin < end <= boundary:
+                    left = begin if left is None else left
+                    right = end if right is None else max(right, end)
+                    has_output |= (begin, end) in self.output_spans
+            # 中断时可能只留下 1 ms 的推理标记。缺少回答或工具参数区间时只计入整轮吞吐。
+            if output and has_output and round(right-left) > 1:
+                tokens += output
+                duration += round(right-left)
+            previous = boundary
+        return tokens, duration
 
     def values(self, row, now, *, elapsed_ms=None):
         start = row['start']
