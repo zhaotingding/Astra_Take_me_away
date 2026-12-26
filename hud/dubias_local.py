@@ -1,5 +1,6 @@
 """Dubias 独立抽测和手动样本的本地计分。手动与自动共用同一批次设置。"""
 import errno
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -230,21 +231,29 @@ def read_result(raw, code, target=''):
                 raise ProbeError('无有效排名', note)
             errors = ' '.join(str(s.get('error', '')) for s in one.get('samples', []))
             details = (errors + ' ' + str(one.get('error', ''))).lower()
+            # 0.180 的弃用警告含 --config，不能据此认定用户配置错误。
+            if any(s in details for s in ('unexpected argument', 'unrecognized option', 'unknown option')):
+                raise ProbeError('参数不兼容', '当前 Codex CLI 不支持抽检参数。请更新 Codex 桌面端后重试。')
             unknown = re.search(r'unknown configuration field .([a-z0-9_.-]+)', details)
             if unknown:
                 raise ProbeError('配置异常', f'Codex CLI 无法识别配置项 {unknown[1]}，未进入模型取样。')
-            if 'error loading config.toml' in details:
+            if any(s in details for s in ('error loading config.toml','failed to load config',
+                                          'invalid configuration','error parsing config','toml parse error')):
                 raise ProbeError('配置异常', 'Codex CLI 读取配置时失败，未进入模型取样。')
-            if 'timed out' in details:
+            if 'timed out' in details or 'deadline exceeded' in details:
                 raise ProbeError('超时', '抽测超时，未获得完整样本。未自动重试。')
             if 'too few valid numbers' in details:
                 raise ProbeError('样本不足', '有效数字不足，未自动重试。')
-            if any(word in details for word in ('limit', 'quota', 'rate_limit')):
+            if any(word in details for word in ('rate limit','usage limit','quota','rate_limit','status 429','429 too many requests')):
                 raise ProbeError('额度或限流', '抽测受额度或频率限制，未自动重试。')
-            if any(word in details for word in ('login', 'log in', 'unauthorized', 'sign in')):
+            if any(word in details for word in ('login', 'log in', 'not logged in', 'unauthorized', 'sign in','status 401')):
                 raise ProbeError('登录异常', '抽测未能使用 Codex 登录，请检查桌面端登录状态。')
-            if 'config' in details:
-                raise ProbeError('配置异常', 'Codex CLI 配置检查失败。请检查当前客户端与 Dubias 的兼容性。')
+            if 'status 403' in details or '403 forbidden' in details:
+                raise ProbeError('访问被拒', '服务返回 HTTP 403，请核对当前线路和模型访问权限。')
+            if any(word in details for word in ('error sending request','connection refused','connection reset',
+                                                'failed to connect','dns error','certificate verify','stream disconnected',
+                                                'unexpected status 502','unexpected status 503','unexpected status 504')):
+                raise ProbeError('网络异常', '无法连接服务或连接中断。请检查网络、代理和服务状态。')
             raise ProbeError('无有效排名', '未获得有效排名。请检查样本完整性或 Codex CLI，未自动重试。')
         used = result['used_outputs']
         if type(used) is not int or not 1 <= used <= PROBE_COUNT:
@@ -386,11 +395,26 @@ def guard_subscription(home):
     return result.returncode == 0 and b'logged in using chatgpt' in (result.stdout + result.stderr).lower()
 
 
-def _hello_command(executable, effort, provider_env, target):
+@lru_cache(maxsize=8)
+def _native_options(executable, version):
+    """按本机 CLI 实际能力选参数，启动抽检前检查一次，避免发请求后换参数重试。"""
+    if not version:
+        return False
+    try:
+        result = subprocess.run([str(executable), 'exec', '--help'], capture_output=True, timeout=4,
+                                stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and all(re.search(rb'(?m)^\s*' + flag + rb'\s',result.stdout)
+                                         for flag in (b'--web-search',b'--effort'))
+
+
+def _hello_command(executable, effort, provider_env, target, native):
     cmd = [str(executable), 'exec', '--json', '--strict-config', '--ignore-user-config',
            '--skip-git-repo-check', '--sandbox', 'read-only', '--model', target,
-           '-c', 'project_doc_max_bytes=0', '-c', 'web_search="disabled"',
-           '-c', f'model_reasoning_effort="{effort}"']
+           '-c', 'project_doc_max_bytes=0']
+    cmd.extend(['--web-search','disabled','--effort',effort] if native else
+               ['-c','web_search="disabled"','-c',f'model_reasoning_effort="{effort}"'])
     if provider_env.get('ASTRA_PROVIDER'):
         provider = json.loads(provider_env['ASTRA_PROVIDER'])
         name = provider['name']
@@ -448,8 +472,14 @@ class Detection:
                 # 通用重试保持关闭，只有明确的题目拒绝允许在原位置换题一次。
                 executable = native_codex(for_probe=True)
                 self.cli_version = cli_version(executable)
+                native = _native_options(executable, self.cli_version)
+                # 自定义端点的 CLI 内部重连独立于 Dubias 的 --retries。禁止重放已提交的取样。
+                if native and provider_env and not self.native_url:
+                    route = json.loads(provider_env['ASTRA_PROVIDER'])
+                    route.update(request_max_retries=0, stream_max_retries=0)
+                    provider_env['ASTRA_PROVIDER'] = json.dumps(route, ensure_ascii=False)
                 if self.hello:
-                    command = _hello_command(executable, self.effort, provider_env, self.target)
+                    command = _hello_command(executable, self.effort, provider_env, self.target, native)
                 else:
                     command.extend(['--codex-cli-path', str(executable), '--model', self.target,
                                     '--effort', self.effort, '--count', str(PROBE_COUNT), '--repeat', '1',
@@ -467,6 +497,8 @@ class Detection:
             if not self.manual:
                 if not self.hello:
                     env['ASTRA_BANK_NUMBERS_ONLY'] = '1'
+                    if native:
+                        env['ASTRA_NATIVE_OPTIONS'] = '1'
                 env.update(provider_env)
                 profile, self.used_compat = _probe_home(home, Path(self.temp.name))
                 if guard_action and profile != home:

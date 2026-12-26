@@ -31,7 +31,7 @@ CONTEXT_WAIT = 90
 GRADE_RULE = (f'需 {PROBE_COUNT} 组有效。领先 ≥ {MIN_LEAD*100:g} 点或首选 > {HIGH_CONFIDENCE:.0%} 才判定。'
               '首测不同仅提示疑似，双库冲突保留存疑。')
 INSTALL_REASONS = {'install': '安装抽检', 'update': '更新抽检'}
-RETRYABLE = {'样本特征异常', '样本不足', '超时', '额度或限流', '无有效排名', '报告异常', '检测异常'}
+RETRYABLE = {'样本特征异常', '样本不足', '超时', '额度或限流', '无有效排名', '报告异常', '检测异常', '网络异常'}
 
 
 def probe_time(at):

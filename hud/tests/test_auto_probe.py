@@ -736,6 +736,7 @@ class AutoProbeTests(unittest.TestCase):
         config = self.home/'config.toml'
         config.write_text('model_provider="custom"\n[model_providers.custom]\nwire_api="responses"\n')
         with patch('dubias_local.native_codex', return_value='codex.exe'), patch('dubias_local.cli_version', return_value='0.179.0'), \
+                patch('dubias_local._native_options', return_value=False), \
                 patch('dubias_local.KillJob'), \
                 patch('dubias_local.subprocess.Popen') as spawn:
             auto.queue_install('更新抽检', 'a', '1', 'high', 'custom', model=TARGET)

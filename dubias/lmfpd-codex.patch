@@ -15,12 +15,14 @@ diff --git a/bin/detect-wa9brpmf.js b/bin/detect-wa9brpmf.js
 @@ -73,10 +77,18 @@
        "--model",
        options.config.model,
-       "-c",
+-      "-c",
 -      "tools.web_search=false"
-+      'web_search="disabled"'
      ];
++    const native = process.env.ASTRA_NATIVE_OPTIONS === "1";
++    args.push(...(native ? ["--web-search", "disabled"] : ["-c", 'web_search="disabled"']));
      if (options.config.effort)
-       args.push("-c", `model_reasoning_effort=${JSON.stringify(options.config.effort)}`);
+-      args.push("-c", `model_reasoning_effort=${JSON.stringify(options.config.effort)}`);
++      args.push(...(native ? ["--effort", options.config.effort] : ["-c", `model_reasoning_effort=${JSON.stringify(options.config.effort)}`]));
 +    if (process.env.ASTRA_BANK_NUMBERS_ONLY === "1")
 +      args.push("--no-subagents", "-c", "features.shell_tool=false", "-c", "features.plugins=false");
 +    if (process.env.ASTRA_PROVIDER) {

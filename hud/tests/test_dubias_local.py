@@ -526,6 +526,77 @@ class DetectionTests(unittest.TestCase):
                     Detection(effort=effort, target=TARGET)
             run.assert_not_called()
 
+    def test_cli_options_follow_executable_capabilities_before_sampling(self):
+        from dubias_local import _native_options, _hello_command
+        self.addCleanup(_native_options.cache_clear)
+        native_help = b'  --effort <LEVEL>\n  --web-search <MODE>\n'
+        with patch('dubias_local.subprocess.run') as command:
+            command.return_value = subprocess.CompletedProcess([],0,stdout=native_help)
+            native = _native_options('fake.exe','0.180.0-alpha.5.1')
+            self.assertTrue(native)
+            self.assertTrue(_native_options('fake.exe','0.180.0-alpha.5.1'))
+            command.assert_called_once()
+            self.assertEqual(command.call_args.args[0], ['fake.exe','exec','--help'])
+            command.return_value = subprocess.CompletedProcess([],0,stdout=b'--effort <LEVEL>\n')
+            self.assertFalse(_native_options('old.exe','0.179.0'))
+        for native in (False,True):
+            args=_hello_command('fake.exe','medium',{},TARGET,native)
+            self.assertEqual('--effort' in args, native)
+            self.assertEqual('--web-search' in args, native)
+            self.assertEqual('model_reasoning_effort="medium"' in args, not native)
+            self.assertIn('--ignore-user-config',args)
+            self.assertIn('--strict-config',args)
+            with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex',return_value='fake.exe'), \
+                    patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn, \
+                    patch('dubias_local._native_options',return_value=native):
+                home = Path(folder)
+                (home/'auth.json').touch()
+                task = Detection(effort='medium',home=home,provider='openai',target=TARGET)
+                try:
+                    spawn.assert_called_once()
+                    env=spawn.call_args.kwargs['env']
+                    self.assertEqual('ASTRA_NATIVE_OPTIONS' in env,native)
+                    self.assertEqual(env['ASTRA_BANK_NUMBERS_ONLY'],'1')
+                finally:
+                    task.close()
+
+    def test_deprecation_warning_cannot_mask_cli_failure(self):
+        warning = ('Warning: -c/--config for web_search is deprecated. Use --web-search <MODE>. '
+                   'Warning: -c/--config for model_reasoning_effort is deprecated. Use --effort <LEVEL>. ')
+        for error, expected in [('unexpected status 403 Forbidden','访问被拒'),
+                                ('error sending request for url','网络异常'),
+                                ('Not logged in. Run codex login','登录异常'),
+                                ('unexpected status 429 Too Many Requests','额度或限流'),
+                                ('Error loading config.toml','配置异常'),
+                                ('error: unexpected argument --no-subagents','参数不兼容'),
+                                ('Failed to initialize session','无有效排名')]:
+            with self.subTest(error=error):
+                report = dict(rounds=[dict(samples=[dict(state='failed',error=warning+error+' PRIVATE_DATA')])])
+                with self.assertRaises(ProbeError) as caught:
+                    read_result(json.dumps(report), 1)
+                self.assertEqual(caught.exception.status,expected)
+                self.assertNotIn('PRIVATE_DATA',str(caught.exception))
+
+    def test_native_custom_endpoint_disables_internal_reconnects(self):
+        with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex',return_value='fake.exe'), \
+                patch('dubias_local._native_options',return_value=True), patch('dubias_local.KillJob'), \
+                patch('dubias_local.subprocess.Popen') as spawn:
+            home=Path(folder)
+            (home/'auth.json').touch()
+            (home/'config.toml').write_text('model_provider="custom"\n[model_providers.custom]\n'
+                                            'base_url="http://127.0.0.1:9801/v1"\n')
+            task=Detection(effort='medium',home=home,provider='custom',target=TARGET)
+            try:
+                spawn.assert_called_once()
+                env=spawn.call_args.kwargs['env']
+                options=json.loads(env['ASTRA_PROVIDER'])
+                self.assertEqual(options['request_max_retries'],0)
+                self.assertEqual(options['stream_max_retries'],0)
+                self.assertEqual(options['base_url'],'http://127.0.0.1:9801/v1')
+                self.assertEqual(env['ASTRA_REPLACE_REJECTED_SAMPLE'],'1')
+            finally:
+                task.close()
+
     def test_unknown_desktop_field_is_reported_before_quota_diagnostics(self):
         detail = 'Error loading config.toml: unknown configuration field `computer_use.windows.always_allowed_app_ids`'
         report = dict(rounds=[dict(samples=[dict(state='failed', error=detail)])], scored_rounds=0)
