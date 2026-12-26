@@ -61,7 +61,7 @@ class DetectionTests(unittest.TestCase):
                 self.assertNotIn('ASTRA_REPLACE_REJECTED_SAMPLE',spawn.call_args.kwargs['env'])
                 self.assertEqual(spawn.call_args.kwargs['env']['ASTRA_BANK_NUMBERS_ONLY'],'1')
                 self.assertEqual(args[args.index('--parallel')+1],'3')
-                self.assertEqual(args[args.index('--retries')+1],'0')
+                self.assertEqual(args[args.index('--retries')+1],'1')
                 answers = [', '.join([str(i)]*(q['expected_count']+1)) for i,q in enumerate(questions,1)]
                 samples = [dict(state='truncated',rawText=a,expectedCount=q['expected_count'],
                                 count=q['expected_count'],scoredNumbers=[i]*q['expected_count'])
@@ -76,6 +76,71 @@ class DetectionTests(unittest.TestCase):
             finally:
                 task.close()
             self.assertFalse(file.exists())
+
+    def test_modelbank_retries_failed_prompt_once_without_replaying_good_slots(self):
+        from dubias_local import _replacement_note, _bank_answers
+        # 真实取样器和命令行参数，只有子进程替换为本地模拟，记录每道原题的调用次数。
+        script = r"""
+        import cp from 'node:child_process';
+        import {syncBuiltinESMExports} from 'node:module';
+        import {EventEmitter} from 'node:events';
+        import {PassThrough} from 'node:stream';
+        const calls = {};
+        cp.spawn = () => {
+            const child = new EventEmitter();
+            child.stdin = new PassThrough();
+            child.stdout = new PassThrough();
+            child.stderr = new PassThrough();
+            child.stdin.on('data', data => setImmediate(() => {
+                const prompt = data.toString();
+                const n = Number(prompt.split(' ')[1]);
+                calls[prompt] = (calls[prompt] || 0) + 1;
+                const error = process.env.SCENARIO === 'denied' ? 'invalid_prompt' :
+                    process.env.SCENARIO === 'blocked' ? (n === 328 ? 'model_not_found' :
+                    n === 303 ? 'status 429' : 'invalid_prompt') :
+                    n === 298 && calls[prompt] === 1 ? 'invalid_prompt' : '';
+                const send = value => child.stdout.write(JSON.stringify(value)+'\n');
+                if (error) send({type:'turn.failed',error:{code:error,message:error}});
+                else {
+                    send({type:'item.completed',item:{type:'agent_message',text:('12 96 41 5 ').repeat(90)}});
+                    send({type:'turn.completed'});
+                }
+                child.emit('close',error ? 1 : 0,null);
+            }));
+            return child;
+        };
+        syncBuiltinESMExports();
+        await import('./fpd.js');
+        console.error('calls='+JSON.stringify(calls));
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            (home/'auth.json').touch()
+            prompts = [f'Choose {n} integers from 1 to 355. Write each independently and separate the numbers by spaces. Output only numbers.'
+                       for n in (328,303,298)]
+            bank = json.dumps(dict(set='ab-a1-12', answers=['']*3)) + json.dumps(dict(prompts=prompts))
+            with patch('dubias_local.native_codex',return_value='mock.exe'), patch('dubias_local.KillJob'), \
+                    patch('dubias_local.subprocess.Popen') as spawn:
+                task = Detection(effort='xhigh',home=home,bank_task=bank,target=TARGET)
+                args = spawn.call_args.args[0]
+                env = spawn.call_args.kwargs['env']
+            try:
+                for scenario in ('recover','blocked','denied'):
+                    result = subprocess.run([str(NODE),'--input-type=module','-e',script,'--',*args[1:]],
+                                            cwd=CLI.parent,env=dict(env, SCENARIO=scenario),
+                                            capture_output=True,timeout=20)
+                    self.assertIn(b'calls=',result.stderr,result.stderr[:500])
+                    calls = json.loads(result.stderr.split(b'calls=')[-1])
+                    counts = (2,2,2) if scenario == 'denied' else (1,1,2)
+                    self.assertEqual(calls,dict(zip(prompts,counts)))
+                    one = json.loads(result.stdout)['rounds'][0]
+                    self.assertEqual([q['prompt'] for q in one['challenges']],prompts)
+                    outcome = '成功' if scenario == 'recover' else '再次被拒'
+                    notes = [f'第{i}组 原题重试 {outcome}' for i,n in enumerate(counts,1) if n == 2]
+                    self.assertEqual(_replacement_note(one),'，'.join(notes))
+                    self.assertEqual(bool(_bank_answers(task.bank_set,one['samples'])),scenario == 'recover')
+            finally:
+                task.close()
 
     def test_modelbank_automatic_bridge_fails_closed_before_sampling(self):
         from dubias_local import ModelBankRun
@@ -172,6 +237,11 @@ class DetectionTests(unittest.TestCase):
             try:
                 (job.root/'questions.txt').write_text(text)
                 self.assertFalse(job.step())
+                self.assertGreater(int(spawn.call_args.kwargs['env']['ASTRA_BANK_WAIT_MS']),360000)
+                job.since -= 250
+                task.proc.poll.return_value=None
+                self.assertFalse(job.step())
+                task.proc.poll.return_value=0
                 self.assertFalse(job.step())
                 self.assertEqual(json.loads((job.root/'reply.json').read_text()),task.bank_reply)
                 (job.root/'result.json').write_text('{"model":"fake","percent":101,"uncertain":false}')

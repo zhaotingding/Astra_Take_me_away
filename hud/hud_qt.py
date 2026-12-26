@@ -461,7 +461,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             previous = auto.running
             auto.tick(manual_busy=busy, rows=self.windows, thread=self.thread, watch=watch)
             if auto.running is not previous and auto.running and auto.running.reason == REVIEW:
-                self._show_toast('ModelBank 复核 · 额外 3 次请求，消耗额度或 API 费用', seconds=5)
+                self._show_toast('ModelBank 复核 · 额外最多 6 次请求，消耗额度或 API 费用', seconds=5)
             if auto.guard_events is not None:
                 events, auto.guard_events = auto.guard_events, None
                 if auto.login == self.account_boundary.signature:

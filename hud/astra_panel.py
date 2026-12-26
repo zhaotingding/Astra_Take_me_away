@@ -94,7 +94,7 @@ class ScoreComparison(QFrame):
                 grid.addWidget(item, row, col)
         self.hide()
 
-    def render(self, probe, result=None, *, target='', pending=False):
+    def render(self, probe, result=None, *, target='', pending=False, review=None):
         if not probe and not result:
             self.hide()
             return
@@ -112,7 +112,22 @@ class ScoreComparison(QFrame):
             self.set_row(1, bank['model'], bank['percent'], bank.get('target_stats'), target, '旧版未存')
         else:
             note = '未出分' if bank else '此批未测'
+            # 首测和复核使用不同题组。只关联进度，复核分数留在对应的原题记录。
+            if review:
+                if not review.finished_at:
+                    note = '复核中' if review.status != '排队中' else '排队中'
+                elif review.reviewed:
+                    note = '已复核'
+                else:
+                    note = '已停止' if review.status == '已停止' else '复核失败'
             self.set_row(1, '', None, None, target, note)
+            if review:
+                self.values[1][1].setToolTip(self.ui(review.status + '\n' + review.explanation))
+                if review.finished_at:
+                    summary = self.ui('复核') + ' ' + probe_time(review.finished_at)
+                    if not review.reviewed and review.used is not None:
+                        summary += f' · {review.used}/{PROBE_COUNT}'
+                    self.values[1][3].setText(summary)
         self.show()
 
     def set_row(self, index, name, top, stats, target, missing, replay=False):
@@ -384,6 +399,14 @@ class ModelPanel(QDialog):
             self.replay_job.close()
         self.replay_job = self.replay_probe = None
 
+    def related_review(self, probe):
+        if not probe or not probe.finished_at or probe.reason in BANK_REASONS:
+            return None
+        auto = self.host.auto_probe
+        return next((p for p in (auto.running, *auto.queue, *auto.history)
+                     if p and p.reason == REVIEW and p.review_of == probe.finished_at
+                     and p.source.thread == probe.source.thread and p.target == probe.target), None)
+
     def refresh_comparison(self):
         # 旧记录没有目标分数时，只在用户正在查看它时离线复算。结果不写回原判定。
         bank = self.bank_choice.isChecked()
@@ -413,7 +436,7 @@ class ModelPanel(QDialog):
                 self.replays[key] = None
             if key in self.replays:
                 self.stop_replay()
-        view.render(probe, self.replays.get(key), pending=self.replay_job is not None)
+        view.render(probe, self.replays.get(key), pending=self.replay_job is not None, review=self.related_review(probe))
         if key in self.replays and self.replays[key] is None:
             view.values[0][1].setText(self.ui('复算失败'))
 
@@ -578,7 +601,8 @@ class ModelPanel(QDialog):
         self.follow_samples = follow
         self.sample_thread = self.host.thread
         self.show_origin(self.sample_origin, probe)
-        self.dubias_compare.render(probe, self.replays.get(probe.finished_at) if probe else None)
+        self.dubias_compare.render(probe, self.replays.get(probe.finished_at) if probe else None,
+                                   review=self.related_review(probe))
         slots = probe.samples if probe else None
         self.raw_btn.setVisible(bool(slots and any(s['raw'] for s in slots)))
         self.ui.set(self.raw_btn, '看计分数字' if raw else '看原始数字')
@@ -687,7 +711,7 @@ class ModelPanel(QDialog):
             if str(self.host.error).endswith('FileNotFoundError') or self.host.route_status == '等待当前对话的本地记录':
                 hint = '未找到这条对话的本地日志。日志仅保存在远端时，无法读取档位或发起独立抽检。'
         if not hint and self.host.auto_probe.running and self.host.auto_probe.running.reason == REVIEW:
-            hint = 'ModelBank 复核 · 额外 3 次请求，消耗额度或 API 费用'
+            hint = 'ModelBank 复核 · 额外最多 6 次请求，消耗额度或 API 费用'
         if not hint and self.host.auto_probe.override and target != watch.get('probe_model'):
             hint = '固定目标与对话模型不同，结果仅在记录中显示。'
         self.ui.set(self.route_hint, hint)
@@ -775,7 +799,7 @@ class ModelPanel(QDialog):
         self.ui.set(self.result_title, '正在本机计分…' if manual else '正在独立抽测…')
         self.ui.set(self.result_msg, '正在载入参考库。' if manual else f'并发采集 {PROBE_COUNT} 组数字。仅被拒的组换语言补测一次。')
         if bank:
-            self.ui.set(self.result_msg, 'ModelBank 原题 · 不换题、不补测。此处只显示 Dubias 本地评分。')
+            self.ui.set(self.result_msg, 'ModelBank 原题 · 失败组原题重试一次。此处只显示 Dubias 本地评分。')
             self.ui.set(self.bank_status, self.task.phase if self.bank_one_click else '正在采集原题回复，请保留原网页。')
 
     def poll_probe(self):
@@ -916,7 +940,7 @@ class ModelPanel(QDialog):
 
     def probe_notice(self):
         if self.host.auto_probe.review_enabled:
-            return '并发请求 3 次，仅被拒的组换语言补测一次，最多 6 次。存疑或不一致时用 ModelBank 原题再测 3 次，额外消耗额度或 API 费用。'
+            return '并发请求 3 次，仅被拒的组换语言补测一次，最多 6 次。存疑或不一致时用 ModelBank 复核，失败组按原题重试一次，额外消耗最多 6 次请求的额度或 API 费用。'
         return '并发请求 3 次，仅被拒的组换语言补测一次，最多 6 次。消耗额度或 API 费用。'
 
     def save_target(self, *, follow=False):
@@ -1096,7 +1120,7 @@ class ModelPanel(QDialog):
             hint = f'{provider} · {target} · model_not_found · 仅暂停该模型，手动抽测成功后恢复。'
         self.ui.set(self.auto_hint, '演示模式不启动自动抽检。' if self.host._demo_mode else auto.history_error or auto.error or hint)
         if auto.running and auto.running.reason == REVIEW:
-            self.ui.set(self.auto_hint, REVIEW + ' · ' + auto.running.status + ' · 额外 3 次请求')
+            self.ui.set(self.auto_hint, REVIEW + ' · ' + auto.running.status + ' · 额外最多 6 次请求')
         self.stop_auto.setEnabled(bool(auto.running))
         self.refresh_records()
 
@@ -1300,9 +1324,9 @@ class ModelPanel(QDialog):
         elif checked and filled:
             guide = '请按原题顺序填完三组纯数字回复，或清空输入后使用并发抽测。'
         elif checked:
-            guide = '使用当前线路并发请求 3 次，不换题、不补测。自定义线路可能产生 API 费用。'
+            guide = '并发请求 3 次，失败组原题重试一次，最多 6 次。自定义线路可能产生 API 费用。'
         else:
-            guide = ('自动取题并回填 3 组数字，直接显示双库结果。消耗额度，自定义线路可能按 API 计费。'
+            guide = ('自动取题并回填 3 组数字，失败组原题重试一次。最多 6 次，消耗额度或 API 费用。'
                      if quick else '手动样本仅在本机计分。清空后可开始新一轮自动取题。')
         self.ui.set(self.bank_guide, guide)
 

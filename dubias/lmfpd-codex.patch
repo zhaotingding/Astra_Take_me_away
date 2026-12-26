@@ -80,6 +80,17 @@ diff --git a/bin/detect-wa9brpmf.js b/bin/detect-wa9brpmf.js
      if (errors.length)
        throw new Error([...new Set(errors)].join(" "));
      if (!options.strict && numbers.length >= challenge.expected_count) {
+@@ -1099,6 +1126,10 @@
+     while (true) {
+       const sample = await request(options, challenge, signal, (current) => update(withHistory(current)));
++      // ModelBank 只重发失败的原题。权限、登录、额度、模型或配置问题不能靠补发解决。
++      if (codexCli && options.challenges && sample.state === "failed" && (sample.errorCode === "model_not_found" ||
++          /(?:\b(?:401|403|429)\b|unauthorized|forbidden|log[ -]?in|sign in|quota|[a-z]+[ _]limit|unknown configuration|config\.toml|invalid configuration|failed to load config|toml parse|unexpected argument|unrecognized option|unknown option)/i.test(sample.error)))
++        return withHistory(sample);
+       if (acceptedSample(sample) || sample.state === "cancelled" || signal.aborted || previousAttempts.length >= retries) {
+         return withHistory(sample);
+       }
+       try {
 diff --git a/bin/fpd-hyeq2036.js b/bin/fpd-hyeq2036.js
 --- a/bin/fpd-hyeq2036.js
 +++ b/bin/fpd-hyeq2036.js

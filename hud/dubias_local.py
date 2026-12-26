@@ -22,7 +22,7 @@ CLI = TOOLS / 'node_modules' / 'lmfpd' / 'bin' / 'fpd.js'
 NODE = TOOLS / 'node.exe'
 PROBE_COUNT = 3
 REQUEST_TIMEOUT = 180
-# 三组并发，每组最多再取一道题，另留启动和计分时间。
+# 三组并发，每组最多补测一次，另留启动和计分时间。
 BATCH_TIMEOUT = 2 * REQUEST_TIMEOUT + 30
 
 
@@ -132,18 +132,24 @@ class RejectedSample(ProbeError):
 def _replacement_note(one):
     # 摘要只保留组号、语言及结果，不保留题目、输出或服务端原始错误。
     notes = []
+    prefix = ''
     for i, (sample, question) in enumerate(zip(one.get('samples', []), one.get('challenges', [])), 1):
         before, after = sample.get('replacedLanguage'), question.get('languageId')
-        if not before:
+        if sample.get('previousAttempts'):
+            action = '原题重试'
+        elif before:
+            if not all(isinstance(v, str) and re.fullmatch('[a-z]{2,3}', v) for v in (before, after)):
+                raise ValueError
+            prefix = '拒绝后换题 · '
+            action = f'{before}→{after}'
+        else:
             continue
-        if not all(isinstance(v, str) and re.fullmatch('[a-z]{2,3}', v) for v in (before, after)):
-            raise ValueError
         if sample.get('state') in ('complete', 'truncated'):
             outcome = '成功'
         else:
             outcome = '再次被拒' if sample.get('promptRejected') else '失败'
-        notes.append(f'第{i}组 {before}→{after} {outcome}')
-    return '拒绝后换题 · ' + '，'.join(notes) if notes else ''
+        notes.append(f'第{i}组 {action} {outcome}')
+    return prefix + '，'.join(notes)
 
 
 def _model_unavailable(sample):
@@ -469,7 +475,7 @@ class Detection:
                 self.native_url = _provider_env(home, provider, provider_env)
                 if guard_action and provider_env and not self.native_url:
                     raise ProbeError('线路待核对', '额度守护仅使用本机订阅，不向自定义 API 地址发消息。')
-                # 通用重试保持关闭，只有明确的题目拒绝允许在原位置换题一次。
+                # Dubias 走拒绝换题，ModelBank 只允许同一题号原题重试。两者互斥。
                 executable = native_codex(for_probe=True)
                 self.cli_version = cli_version(executable)
                 native = _native_options(executable, self.cli_version)
@@ -483,7 +489,7 @@ class Detection:
                 else:
                     command.extend(['--codex-cli-path', str(executable), '--model', self.target,
                                     '--effort', self.effort, '--count', str(PROBE_COUNT), '--repeat', '1',
-                                    '--parallel', str(PROBE_COUNT), '--retries', '0',
+                                    '--parallel', str(PROBE_COUNT), '--retries', '1' if self.bank_set else '0',
                                     '--timeout', str(REQUEST_TIMEOUT)])
                     if self.bank_set:
                         path = Path(self.temp.name) / 'challenges.json'
@@ -618,6 +624,7 @@ class ModelBankRun:
                    'LOCALAPPDATA','PROGRAMDATA','PROGRAMFILES','PROGRAMFILES(X86)','PROGRAMW6432'}
         env = {k:v for k,v in os.environ.items() if k.upper() in allowed}
         env['TMP'] = env['TEMP'] = self.temp.name
+        env['ASTRA_BANK_WAIT_MS'] = str((BATCH_TIMEOUT + 10) * 1000)
         try:
             self.proc = subprocess.Popen([str(NODE), str(TOOLS/'modelbank.cjs')], cwd=self.root, env=env,
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -673,7 +680,7 @@ class ModelBankRun:
             return False
         if self.task:
             if self.task.proc.poll() is None:
-                if elapsed > REQUEST_TIMEOUT + 20:
+                if elapsed > BATCH_TIMEOUT:
                     raise ProbeError('超时', '原题抽测超时，未追加请求。')
                 return False
             try:

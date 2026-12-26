@@ -417,6 +417,38 @@ class PanelTests(unittest.TestCase):
         p.inputs[0].setPlainText('1 2 3')
         self.assertTrue(p.dubias_compare.isHidden())
 
+    def test_original_row_tracks_only_its_own_review_without_mixing_scores(self):
+        from auto_probe import Probe, Turn, REVIEW
+        self.load_turn('sol')
+        source = Turn('local','t',1,False,'high','openai','sol')
+        original = Probe(source,'更新抽检',target='sol',finished_at=123,attempts=1)
+        original.ranked(dict(used=3,ranked=[('sol',.54),('other',.46)]))
+        auto = self.win.auto_probe
+        auto.history.append(original)
+        self.click_region('model-probe')
+        panel = self.win._watch_dialog
+        review = Probe(source,REVIEW,target='sol',review_of=122)
+        auto.queue.append(review)
+        panel.show_samples(original,follow=False)
+        row = panel.dubias_compare.values[1]
+        self.assertEqual(row[1].text(),'此批未测')
+        review.review_of = 123
+        panel.refresh_comparison()
+        self.assertEqual(row[1].text(),'排队中')
+        auto.running = auto.queue.popleft()
+        review.status = '正在并发抽测 3 组'
+        panel.refresh_comparison()
+        self.assertEqual(row[1].text(),'复核中')
+        auto.running = None
+        review.finished_at, review.status, review.used = 178, '复核失败', 2
+        auto.history.appendleft(review)
+        panel.refresh_comparison()
+        self.assertEqual(row[1].text(),'复核失败')
+        self.assertEqual(row[2].text(),'—')
+        self.assertIn('2/3',row[3].text())
+        self.assertEqual(row[4].text(),'—')
+        self.assertEqual(panel.dubias_compare.values[0][4].text(),'54.00%')
+
     def test_review_keeps_library_scores_separate_and_raw_numbers_recoverable(self):
         from auto_probe import Probe, Turn, REVIEW
         from dubias_local import target_stats

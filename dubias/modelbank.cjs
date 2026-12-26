@@ -9,7 +9,7 @@ async function publish(name, text) {
 }
 
 async function waitForAnswer() {
-  const deadline = Date.now() + 240000;
+  const deadline = Date.now() + Number(process.env.ASTRA_BANK_WAIT_MS || 400000);
   while (Date.now() < deadline) {
     try {
       return await fs.readFile('reply.json', 'utf8');

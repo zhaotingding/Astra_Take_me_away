@@ -1230,7 +1230,7 @@ class HUDPainting:
         p.setPen(QColor(theme['muted']))
         info = '最近抽检 ' + probe_time(latest.finished_at) if latest else '暂无三组抽检结果'
         if reviewing:
-            info = '复核中 · 额外 3 次'
+            info = '复核中 · 最多 6 次'
         elif testing:
             info = f'正在采集 {PROBE_COUNT} 组'
         elif self.install_reason:
