@@ -75,7 +75,7 @@
 
 ### 转载与署名
 
-本项目由 [zhaotingding](https://github.com/zhaotingding) 基于 [yydmw7 的 Codex TokenY1 统计浮窗](https://github.com/yydmw7/codex-tokeny1-meter) 二次开发。转载或分发本项目源码及其衍生版本时，请完整保留 [MIT 版权与许可声明](hud/LICENSE)，并在项目主页或发布说明中同时注明两位作者及项目链接：
+本项目由 [zhaotingding](https://github.com/zhaotingding) 基于 [yydmw7 的 Codex TokenY1 统计浮窗](https://github.com/yydmw7/codex-tokeny1-meter) 二次开发。转载或分发本项目源码及其衍生版本时，请完整保留 [MIT 版权与许可声明](LICENSE)，并在项目主页或发布说明中同时注明两位作者及项目链接：
 
 > 原作 — [Codex TokenY1 统计浮窗](https://github.com/yydmw7/codex-tokeny1-meter) by **yydmw7**（[v0.20.0](https://github.com/yydmw7/codex-tokeny1-meter/tree/v0.20.0/plugins/codex-usage-meter)）<br>
 > 二次开发 — [Astra Take Me Away](https://github.com/zhaotingding/Astra_Take_me_away) by **zhaotingding**
@@ -152,7 +152,7 @@ Click **Probes ›** at the bottom-right of the top card on the full HUD (clicki
 
 ### Attribution & License
 
-Astra Take Me Away is developed by [zhaotingding](https://github.com/zhaotingding) based on [Codex TokenY1 by yydmw7](https://github.com/yydmw7/codex-tokeny1-meter). When redistributing the source code or any derivative work, retain the full [MIT copyright and permission notices](hud/LICENSE) and credit both authors and repositories in your README or release notes:
+Astra Take Me Away is developed by [zhaotingding](https://github.com/zhaotingding) based on [Codex TokenY1 by yydmw7](https://github.com/yydmw7/codex-tokeny1-meter). When redistributing the source code or any derivative work, retain the full [MIT copyright and permission notices](LICENSE) and credit both authors and repositories in your README or release notes:
 
 > Original — [Codex TokenY1 Usage Meter](https://github.com/yydmw7/codex-tokeny1-meter) by **yydmw7** ([v0.20.0](https://github.com/yydmw7/codex-tokeny1-meter/tree/v0.20.0/plugins/codex-usage-meter))<br>
 > Derived project — [Astra Take Me Away](https://github.com/zhaotingding/Astra_Take_me_away) by **zhaotingding**

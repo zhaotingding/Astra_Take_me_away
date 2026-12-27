@@ -28,6 +28,9 @@ class ReleaseTests(unittest.TestCase):
         banner = next(s for s in (hud.parent/'README.md').read_text(encoding='utf-8').splitlines()
                       if s.startswith('**Windows x64**'))
         self.assertTrue(banner.endswith(' v' + release.VERSION), banner)
+        root_license = (hud.parent/'LICENSE').read_text(encoding='utf-8')
+        self.assertTrue(root_license.startswith('MIT License\n'))
+        self.assertEqual(root_license, (hud/'LICENSE').read_text(encoding='utf-8'))
 
     def test_only_newer_stable_builds(self):
         for version in ('0.0.0', release.VERSION):
