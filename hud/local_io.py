@@ -103,6 +103,24 @@ def _store_package_roots(family):
     return roots
 
 
+def _portable_codex_candidates(base):
+    """Discover unpacked/portable desktop Codex CLI binaries under LOCALAPPDATA."""
+    candidates = []
+    for install_root in (base / 'Programs' / 'Codex', base / 'Programs' / 'OpenAI' / 'Codex'):
+        try:
+            resolved_root = install_root.resolve()
+        except OSError:
+            continue
+        for relative in (('app', 'resources', 'codex.exe'), ('resources', 'codex.exe')):
+            try:
+                exe = resolved_root.joinpath(*relative).resolve()
+            except OSError:
+                continue
+            if exe.is_relative_to(resolved_root) and exe.is_file():
+                candidates.append(exe)
+    return candidates
+
+
 def desktop_codex(*, for_probe=False):
     """Only native executables in desktop installation directories, never PATH."""
     local = os.environ.get('LOCALAPPDATA')
@@ -127,6 +145,7 @@ def desktop_codex(*, for_probe=False):
                 continue
             if exe.is_relative_to(resolved_root) and exe.is_file():
                 candidates.append(exe)
+    candidates.extend(_portable_codex_candidates(base))
     candidates = list(dict.fromkeys(candidates))
     if not candidates:
         raise FileNotFoundError('找不到桌面版 Codex CLI')

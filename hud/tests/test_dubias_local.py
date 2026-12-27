@@ -326,6 +326,23 @@ class DetectionTests(unittest.TestCase):
             with patch('local_io._store_package_roots', return_value=[msix]):
                 self.assertEqual(native_codex(), bundled.resolve())
 
+    def test_portable_desktop_install_is_discovered_and_ranked_over_stale_cache(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'LOCALAPPDATA': folder}):
+            root = Path(folder)
+            stale = root / 'OpenAI/Codex/bin/old/codex.exe'
+            stale.parent.mkdir(parents=True)
+            stale.touch()
+            portable = root / 'Programs/Codex/app/resources/codex.exe'
+            portable.parent.mkdir(parents=True)
+            portable.touch()
+            os.utime(portable, (100, 100))
+            os.utime(stale, (900, 900))
+            versions = {stale.resolve(): '0.162.0-alpha.17.2', portable.resolve(): '0.180.0-alpha.5.1'}
+            with patch('local_io.cli_version', side_effect=versions.get):
+                self.assertEqual(native_codex(for_probe=True), portable.resolve())
+            stale.unlink()
+            self.assertEqual(native_codex(), portable.resolve())
+
     def test_guard_sends_hello_only_and_blocks_custom_api_routes(self):
         with tempfile.TemporaryDirectory() as folder, patch('dubias_local.native_codex', return_value='codex.exe'), \
                 patch('dubias_local.KillJob'), patch('dubias_local.subprocess.Popen') as spawn:
