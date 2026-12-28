@@ -13,7 +13,7 @@
 
 在 Codex 桌面版对话旁实时查看生成速度、上下文占用、剩余额度和模型指纹。
 
-**目录导航：** [快速开始](#快速开始) · [界面预览](#界面预览)（[额度守护](#额度守护) · [面板自定义](#面板自定义) · [模型指纹](#模型指纹)）· [注意事项](#注意事项) · [转载与署名](#转载与署名) · [使用说明](使用说明.md) · [版本记录](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [反馈问题](https://github.com/zhaotingding/Astra_Take_me_away/issues)
+**目录导航：** [快速开始](#快速开始) · [界面预览](#界面预览)（[精选主题](#精选主题) · [额度守护](#额度守护) · [面板自定义](#面板自定义) · [模型指纹](#模型指纹)）· [注意事项](#注意事项) · [转载与署名](#转载与署名) · [使用说明](使用说明.md) · [版本记录](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [反馈问题](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
 ### 快速开始
 
@@ -43,6 +43,28 @@
 </details>
 
 ### 界面预览
+
+#### 精选主题
+
+以下是新版主题预览，使用演示数据和宣传背景插画。可用主题以[已发布版本](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest)为准。
+
+**海洋世界**　气泡从浮窗两侧升起。读数为 **57.8 tok/s** 时，5 是小丑鱼，7 是鲨鱼，8 是章鱼。冲浪手标记最新速率，生成加速时鲨鱼现身。水族箱显示上下文构成，小海龟沿潮汐环倒计时。
+
+![海洋世界动图，海洋动物组成速率数字，鲨鱼出现在冲浪手身后](docs/images/astra-feature-ocean-zh.webp)
+
+**星空典藏**　星星连成速率数字，流星划过面板，彗尾沿速率曲线渐隐。仙后座和北斗七星分别显示 5 小时和 7 天的剩余额度，亮起的连线越长，剩余额度越多。
+
+![星空典藏动图，星点连成速率数字，下方放大仙后座和北斗七星的额度连线](docs/images/astra-feature-cosmos-zh.webp)
+
+**森林像素**　速率以像素数字显示。生成越快，树叶和花瓣飘落得越快。小狐狸站在最新一轮的速率阶梯上。蘑菇显示指纹判定，瓢虫沿年轮倒计时，松鼠随额度使用节奏变化。
+
+![森林像素动图，树叶和花瓣从像素数字旁飘落，狐狸站在速率阶梯最右端](docs/images/astra-feature-forest-zh.webp)
+
+**蒸汽时代**　等待首个 Token 时，黑铁滚轮持续转动，收到读数后停在当前速率。棉纸记录仪画出最近十轮的曲线。气泡液柱显示上下文构成和剩余额度，红色指针指示重置时间。
+
+![蒸汽时代动图，黑铁滚轮转动后显示速率，记录笔沿棉纸曲线移动](docs/images/astra-feature-industrial-zh.webp)
+
+#### 四种视图
 
 右键浮窗 → **视图模式**，可随时切换四种尺寸与六套外观主题。以下均为演示数据。
 
@@ -90,7 +112,7 @@
 
 Monitor live generation speed, context window usage, remaining quota, and model fingerprints right beside Codex Desktop on Windows x64.
 
-**Contents:** [Quick Start](#quick-start) · [UI Preview](#ui-preview) ([Quota Guard](#quota-guard) · [Panel Customization](#panel-customization) · [Model Fingerprints](#model-fingerprints)) · [Notes](#notes) · [Attribution & License](#attribution--license) · [User Guide (ZH)](使用说明.md) · [Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
+**Contents:** [Quick Start](#quick-start) · [UI Preview](#ui-preview) ([Featured themes](#featured-themes) · [Quota Guard](#quota-guard) · [Panel Customization](#panel-customization) · [Model Fingerprints](#model-fingerprints)) · [Notes](#notes) · [Attribution & License](#attribution--license) · [User Guide (ZH)](使用说明.md) · [Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
 ### Quick Start
 
@@ -120,6 +142,28 @@ Open the [latest release page](https://github.com/zhaotingding/Astra_Take_me_awa
 </details>
 
 ### UI Preview
+
+#### Featured themes
+
+These upcoming themes use demo data and illustrated backdrops. See the [latest release](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest) for currently available themes.
+
+**Ocean** — Bubbles rise along the edges of the HUD. At **57.8 tok/s**, a clownfish forms the 5, a shark the 7, and an octopus the 8. A shark joins the surfer on the chart as generation speeds up. The aquarium shows what fills your context window, and a turtle circles each reset timer.
+
+![Ocean animation showing sea creatures forming the speed digits and a shark following the surfer on the chart](docs/images/astra-feature-ocean-en.webp)
+
+**Deep Cosmos** — Stars connect to form each digit. Shooting stars cross the HUD as a comet traces your speed history. Cassiopeia shows your five-hour quota and the Big Dipper shows your weekly quota. Longer illuminated lines mean more quota left.
+
+![Deep Cosmos animation with stars forming the speed digits and close-ups of the two quota constellations](docs/images/astra-feature-cosmos-en.webp)
+
+**Forest Pixel** — Leaves and petals fall faster around the pixel-art digits as generation speeds up. A fox marks the latest turn on a staircase of grass. A mushroom shows the fingerprint verdict, ladybugs circle the reset timers, and squirrels reflect how quickly you use your quota.
+
+![Forest Pixel animation with falling leaves, pixel-art digits and a fox on the last step of the speed chart](docs/images/astra-feature-forest-en.webp)
+
+**Steam Age** — Cast-iron drums spin while you wait for the first token, then settle on the current speed. A pen traces the last ten turns on paper. Bubbles rise in glass tubes that show context usage and remaining quota. Red pointers track time to reset.
+
+![Steam Age animation with spinning speed drums and a recording pen tracing the last ten turns](docs/images/astra-feature-industrial-en.webp)
+
+#### Four views
 
 Right-click the HUD → **View mode** to switch between four sizes and six built-in themes anytime. All screenshots below display demo data.
 
