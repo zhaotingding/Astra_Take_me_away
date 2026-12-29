@@ -13,7 +13,9 @@
 
 在 Codex 桌面版对话旁实时查看生成速度、上下文占用、剩余额度和模型指纹。
 
-**目录导航：** [快速开始](#快速开始) · [界面预览](#界面预览)（[精选主题](#精选主题) · [四种视图](#四种视图) · [额度守护](#额度守护) · [面板自定义](#面板自定义) · [模型指纹](#模型指纹)）· [注意事项](#注意事项) · [转载与署名](#转载与署名) · [使用说明](使用说明.md) · [版本记录](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [反馈问题](https://github.com/zhaotingding/Astra_Take_me_away/issues)
+**Windows 内测** · [让鱼群游过代码，或把整个 Codex 窗口变成星图。](#codex-全局主题)
+
+**目录导航：** [快速开始](#快速开始) · [界面预览](#界面预览)（[Codex 全局主题](#codex-全局主题) · [精选主题](#精选主题) · [四种视图](#四种视图) · [额度守护](#额度守护) · [面板自定义](#面板自定义) · [模型指纹](#模型指纹)）· [注意事项](#注意事项) · [转载与署名](#转载与署名) · [使用说明](使用说明.md) · [版本记录](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [反馈问题](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
 ### 快速开始
 
@@ -43,6 +45,29 @@
 </details>
 
 ### 界面预览
+
+#### Codex 全局主题
+
+**Windows 内测版** · [查看 v1.4.1-beta.8 的更新说明](https://github.com/zhaotingding/Astra_Take_me_away/releases/tag/v1.4.1-beta.8)
+
+右键浮窗，打开 **外观主题 → Codex 全局主题**。全局主题和浮窗皮肤分别保存，你可以让鱼群游过代码，也可以在星空下放一个海洋浮窗。两种场景都不阻挡点击。下图使用模拟对话。
+
+**海洋世界** · 选用浅色底，阳光从窗口上沿穿过水面。小鱼从窗边游入，在对话区渐渐淡出。看看两个底角的珊瑚、海草和细沙。
+
+![海洋世界覆盖整个 Codex 窗口，三条小鱼沿着波浪线游过代码区](docs/images/astra-global-ocean-zh.webp)
+
+**星空典藏** · 选用深色底，星图随时间和观测地变化。默认观测地为北京，可手动输入经纬度。**显示星座连线** 和 **显示星座名称** 可以分别切换。想只看星点和流星？关闭这两项，保留 **全局动效** 即可。
+
+![星空典藏中的北京冬夜，流星掠过星图，依次展示星座连线和名称的四种组合](docs/images/astra-global-cosmos-zh.webp)
+
+<details>
+<summary>如何体验内测版、切换或恢复配色？</summary>
+
+1. 首次安装请先下载[最新正式版](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest)。在 **设置与更新** 中加入内测，检查更新并安装内测版。
+2. 如果主题与底色不匹配，可选 **稍后**。如需应用推荐配色，请先保存工作，再选择 **应用配色并重启 Codex**。Astra 会备份原配色，并在重启后检查窗口底色。
+3. 在 **Codex 全局主题** 中选择 **关闭** 可隐藏场景。若要还原底色，请选 **恢复原配色…** 并确认重启。
+
+</details>
 
 #### 精选主题
 
@@ -123,7 +148,9 @@
 
 Monitor live generation speed, context window usage, remaining quota, and model fingerprints right beside Codex Desktop on Windows x64.
 
-**Contents:** [Quick Start](#quick-start) · [UI Preview](#ui-preview) ([Featured themes](#featured-themes) · [Four views](#four-views) · [Quota Guard](#quota-guard) · [Panel Customization](#panel-customization) · [Model Fingerprints](#model-fingerprints)) · [Notes](#notes) · [Attribution & License](#attribution--license) · [User Guide (ZH)](使用说明.md) · [Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
+**Windows beta** · [Watch fish swim past your code or turn the whole Codex window into a star map.](#codex-global-themes)
+
+**Contents:** [Quick Start](#quick-start) · [UI Preview](#ui-preview) ([Codex global themes](#codex-global-themes) · [Featured themes](#featured-themes) · [Four views](#four-views) · [Quota Guard](#quota-guard) · [Panel Customization](#panel-customization) · [Model Fingerprints](#model-fingerprints)) · [Notes](#notes) · [Attribution & License](#attribution--license) · [User Guide (ZH)](使用说明.md) · [Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
 ### Quick Start
 
@@ -153,6 +180,29 @@ Open the [latest release page](https://github.com/zhaotingding/Astra_Take_me_awa
 </details>
 
 ### UI Preview
+
+#### Codex global themes
+
+**Windows beta** · [See what’s new in v1.4.1-beta.8](https://github.com/zhaotingding/Astra_Take_me_away/releases/tag/v1.4.1-beta.8)
+
+Right-click the HUD and open **Theme → Codex global theme**. Astra saves the window and HUD themes separately, so you can pair an Ocean panel with a starry sky. Click through either scene as you work. The previews use simulated chats.
+
+**Ocean** · Sunlight filters through the surface at the top of the light window. A school of fish swims in from the edge and fades as it reaches the conversation. Look for coral and seagrass in the lower corners.
+
+![Three fish swim past a code block in a sunlit Codex window with coral and sand along the bottom](docs/images/astra-global-ocean-en.webp)
+
+**Deep Cosmos** · On a dark background, the star map follows the time and your observing location. It starts in Beijing, or you can enter your own coordinates. Toggle **Show constellation lines** and **Show constellation names** independently. For stars and meteors alone, turn both off and leave **Global effects** on.
+
+![A meteor crosses the winter sky over Beijing as the preview cycles through all four combinations of constellation lines and labels](docs/images/astra-global-cosmos-en.webp)
+
+<details>
+<summary>How do I try the beta, switch colors or restore my original palette?</summary>
+
+1. For a new installation, start with the [latest stable release](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest). In **Settings & updates**, choose **Join beta**, check for updates and install the beta.
+2. If the background doesn’t match, choose **Later** to keep your current colors. To apply the suggested palette, save your work first, then choose **Apply colors and restart Codex**. Astra backs up your colors and checks the window after restart.
+3. Choose **Off** under **Codex global theme** to hide the scene. To restore the previous palette, choose **Restore original colors…** and confirm the restart.
+
+</details>
 
 #### Featured themes
 
