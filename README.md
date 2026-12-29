@@ -50,15 +50,15 @@
 
 **Windows 内测版** · [查看 v1.4.1-beta.8 的更新说明](https://github.com/zhaotingding/Astra_Take_me_away/releases/tag/v1.4.1-beta.8)
 
-右键浮窗，打开 **外观主题 → Codex 全局主题**。全局主题和浮窗皮肤分别保存，你可以让鱼群游过代码，也可以在星空下放一个海洋浮窗。两种场景都不阻挡点击。下图使用模拟对话。
+右键浮窗，打开 **外观主题 → Codex 全局主题**。全局主题和浮窗皮肤分别保存，你可以让鱼群游过代码，也可以在星空下放一个海洋浮窗。两种场景都不阻挡点击。下图截自 Windows 版 Codex 的新聊天页，已遮挡个人信息。
 
 **海洋世界** · 选用浅色底，阳光从窗口上沿穿过水面。小鱼从窗边游入，在对话区渐渐淡出。看看两个底角的珊瑚、海草和细沙。
 
-![海洋世界覆盖整个 Codex 窗口，三条小鱼沿着波浪线游过代码区](docs/images/astra-global-ocean-zh.webp)
+![海洋世界实机截图，水面和阳光横跨窗口顶部，气泡和珊瑚分布在浅蓝色背景中](docs/images/astra-global-ocean.png)
 
 **星空典藏** · 选用深色底，星图随时间和观测地变化。默认观测地为北京，可手动输入经纬度。**显示星座连线** 和 **显示星座名称** 可以分别切换。想只看星点和流星？关闭这两项，保留 **全局动效** 即可。
 
-![星空典藏中的北京冬夜，流星掠过星图，依次展示星座连线和名称的四种组合](docs/images/astra-global-cosmos-zh.webp)
+![星空典藏实机截图，深色的 Codex 新聊天页上可见星点和星座连线](docs/images/astra-global-cosmos.png)
 
 <details>
 <summary>如何体验内测版、切换或恢复配色？</summary>
@@ -185,15 +185,15 @@ Open the [latest release page](https://github.com/zhaotingding/Astra_Take_me_awa
 
 **Windows beta** · [See what’s new in v1.4.1-beta.8](https://github.com/zhaotingding/Astra_Take_me_away/releases/tag/v1.4.1-beta.8)
 
-Right-click the HUD and open **Theme → Codex global theme**. Astra saves the window and HUD themes separately, so you can pair an Ocean panel with a starry sky. Click through either scene as you work. The previews use simulated chats.
+Right-click the HUD and open **Theme → Codex global theme**. Astra saves the window and HUD themes separately, so you can pair an Ocean panel with a starry sky. Click through either scene as you work. These screenshots show the new chat screen in Codex for Windows with the interface set to Chinese. Personal details are masked.
 
 **Ocean** · Sunlight filters through the surface at the top of the light window. A school of fish swims in from the edge and fades as it reaches the conversation. Look for coral and seagrass in the lower corners.
 
-![Three fish swim past a code block in a sunlit Codex window with coral and sand along the bottom](docs/images/astra-global-ocean-en.webp)
+![Ocean in Codex for Windows with sunlight streaming down from the surface, bubbles and coral](docs/images/astra-global-ocean.png)
 
 **Deep Cosmos** · On a dark background, the star map follows the time and your observing location. It starts in Beijing, or you can enter your own coordinates. Toggle **Show constellation lines** and **Show constellation names** independently. For stars and meteors alone, turn both off and leave **Global effects** on.
 
-![A meteor crosses the winter sky over Beijing as the preview cycles through all four combinations of constellation lines and labels](docs/images/astra-global-cosmos-en.webp)
+![Deep Cosmos in Codex for Windows with stars and constellation lines across the dark window](docs/images/astra-global-cosmos.png)
 
 <details>
 <summary>How do I try the beta, switch colors or restore my original palette?</summary>
