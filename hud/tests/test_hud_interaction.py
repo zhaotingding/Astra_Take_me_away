@@ -302,6 +302,29 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertIsNone(w._scene.next_meteor)
             self.assertFalse(w._activity_timer.isActive())
 
+    def test_cosmos_panel_and_pill_share_global_black_to_the_bottom(self):
+        from PySide6.QtGui import QColor
+        from global_view import PALETTES
+        from skin_cosmos import Scene
+        from skins import hud_theme
+        theme = hud_theme('cosmos')
+        black = QColor(PALETTES['cosmos']['surface']).rgba()
+        scene = Scene()
+        for pill, height in ((False, 670), (False, 210), (True, 34)):
+            with self.subTest(pill=pill, height=height):
+                image = QImage(410, height, QImage.Format_ARGB32_Premultiplied)
+                image.fill(Qt.transparent)
+                with QPainter(image) as painter:
+                    painter.setRenderHint(QPainter.Antialiasing)
+                    scene.scenery(painter, 410, height, theme, pill, False,
+                                  SimpleNamespace(scenery_top=height-52))
+                # 避开外框，星点及其微光之外应保留原生底色。费用行也有星星。
+                for top in (8, height//2-8, height-24):
+                    pixels = [image.pixel(x, y) for x in range(20, 390) for y in range(top, top+16)]
+                    self.assertGreater(pixels.count(black), len(pixels)*.93)
+                    if not pill and top == height-24:
+                        self.assertLess(pixels.count(black), len(pixels))
+
     def test_cosmos_modules_leave_sky_visible_except_hover_and_warning(self):
         from PySide6.QtCore import QRectF
         from PySide6.QtGui import QColor
@@ -460,7 +483,7 @@ class HUDInteractionTests(unittest.TestCase):
             w.grab()
             draw.assert_not_called()
 
-    def test_cosmos_dials_hits_spectrum_and_lunar_prices(self):
+    def test_cosmos_dials_hits_spectrum_and_price_cells(self):
         w=self.w
         w._init_demo_data()
         w.cost.update(turn='$10.67',session='$1,755.37')

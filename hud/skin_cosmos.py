@@ -97,13 +97,7 @@ def tile(p, box, t, fill, edge):
         glow(p, P(), box.height() / 2, edge, 42)
 
 
-def night_glow(p, w):
-    glow(p, P(w * 0.92, -24), w * 0.76, '#507fbb', 32)
-    glow(p, P(w * 0.17, 276), w * 0.60, '#203d78', 12)
-
-
 def night_sky(p, w, bottom):
-    night_glow(p, w)
     # 按行固定星位。展开明细不会让上半屏的星星重新随机排列。
     rng = Random(731)
     for y in range(5, int(bottom), 24):
@@ -131,105 +125,19 @@ def moonlit_frame(p, w, h, radius):
         p.drawRoundedRect(QRectF(inset, inset, w - 2 * inset, h - 2 * inset), radius - inset, radius - inset)
 
 
-def crater(p, x, y, r):
-    # A raised lip catches the light on the far edge, with a recessed shadow below.
+def shell(p, w, h, t, pill, _compact, _stops):
     p.save()
-    p.translate(x, y)
-    p.scale(r, r * 0.31)
-    p.setPen(Qt.NoPen)
-    for center, rx, ry, color in (
-        (P(0.03, 0.06), 1.19, 1.05, '#202b40'),
-        (P(-0.04, -0.08), 1.04, 1.0, '#50607a'),
-        (P(0, -0.03), 0.88, 0.78, '#131c2e'),
-        (P(0.09, 0.16), 0.73, 0.54, '#233049'),
-    ):
-        p.setBrush(QColor(color))
-        p.drawEllipse(center, rx, ry)
-    p.restore()
-
-
-def lunar_surface(p, w, h, top, t, compact):
-    path = QPainterPath(P(0, top))
-    path.quadTo(w * 0.49, top - (9 if compact else 21), w, top)
-    p.strokePath(path, stroke(tint('#a3bddf', 94), 2))
-    path.lineTo(w, h)
-    path.lineTo(0, h)
-    path.closeSubpath()
-    g = QLinearGradient(0, top - 12, 0, top + 33)
-    g.setColorAt(0, QColor('#393a42'))
-    g.setColorAt(0.52, QColor(t['moon_ground']))
-    g.setColorAt(1, QColor('#141419'))
-    p.fillPath(path, g)
-    if compact:
-        return
-
-    p.save()
-    p.setClipPath(path, Qt.IntersectClip)
-    p.setPen(Qt.NoPen)
-    # Tones stay behind the prices. Terrain sits in the strip below the price row.
-    for left, dy, rx in ((0, -1, 66), (w * 0.67, 4, 79), (w, -4, 40)):
-        p.setBrush(tint('#0c1225', 76))
-        p.drawEllipse(P(left, h + dy), rx, 8)
-    for x, dy, r in ((0.089, 9, 5), (0.25, 8.5, 13.5), (0.72, 9.5, 5), (0.94, 11, 4)):
-        crater(p, w * x, h - dy, r)
-    p.restore()
-    if h - top > 36:
-        return  # Expanded cost details need a clean background.
-    crater(p, w * 0.71, top - 7, 13)
-    for x, y, tilt in ((w * 0.30, top - 5, -10), (w - 20, top + 1, 12)):
-        p.save()
-        p.translate(x, y)
-        p.rotate(tilt)
-        p.setPen(stroke('#111b2b', 1.4))
-        line(p, 0, 1, 0, -17)
-        p.setPen(stroke('#637899', 0.65))
-        line(p, -0.45, 0, -0.45, -17)
-        flag = QPainterPath(P(0, -16))
-        flag.cubicTo(3, -15, 5, -18, 10, -16.5)
-        flag.lineTo(10, -11)
-        flag.cubicTo(5, -12.5, 3, -9, 0, -10.5)
-        p.fillPath(flag, QColor('#63748d'))
-        p.restore()
-    p.save()
-    p.setPen(Qt.NoPen)
-    for i in range(5):
-        x = w - 66 - 6.5 * i
-        y = h - 12 + 0.52 * i + 1.3 * (i % 2)
-        for dx, dy in ((-1.25, 0), (0, -0.7), (1.25, 0)):
-            p.setBrush(tint('#10192b', 185))
-            p.drawEllipse(P(x + dx, y + dy), 0.65, 0.87)
-    p.translate(w - 81, top + 6)
-    p.setBrush(QColor('#46547b'))
-    p.drawEllipse(P(0, 4), 5.5, 1.3)
-    p.setBrush(QColor('#6d76a4'))
-    p.drawPolygon(QPolygonF([P(-4, 2), P(-2, -2), P(1, -4), P(4, 1), P(2, 4), P(-2, 4)]))
-    p.setBrush(QColor('#a3acd3'))
-    p.drawPolygon(QPolygonF([P(-2, -2), P(1, -4), P(0, 1), P(-3, 2)]))
-    p.restore()
-
-
-def shell(p, w, h, t, pill, compact, stops):
-    p.save()
-    cost_top, stars_bottom = stops
     path = QPainterPath()
     radius = h / 2 if pill else 14
     path.addRoundedRect(QRectF(0.6, 0.6, w - 1.2, h - 1.2), radius, radius)
     p.setClipPath(path, Qt.IntersectClip)
-    gradient = QLinearGradient(0, 0, 0, h)
-    gradient.setColorAt(0, tint(t['surface'], t['surface_alpha']))
-    if not pill:
-        gradient.setColorAt(0.38, QColor('#000003'))
-    gradient.setColorAt(1, QColor(t['bg']))
-    p.fillPath(path, gradient)
+    p.fillPath(path, QColor(t['surface']))
     if pill:
         for x in (6, w - 6):
             star(p, P(x, h / 2), 2.3, t['accent'])
-    else:
-        night_sky(p, w, stars_bottom)
-        lunar_surface(p, w, h, cost_top, t, compact or h - cost_top < 16)
-    if pill:
         p.strokePath(path, stroke(tint(ICE, 136), 1))
     else:
+        night_sky(p, w, h)
         moonlit_frame(p, w, h, radius)
     p.restore()
 
@@ -917,19 +825,16 @@ def binary_star(p, center, state, color, now=None):
 
 
 def price_cells(width):
-    # Leave the last part of the lunar horizon clear for the crystal and astronaut.
+    # 费用读数避开右侧小蚂蚁的点击区域。
     available = width - 103
     split = round(available * 0.43)
     return ((0, split - 2), (split, available - split))
 
 
-def moon_ant(p, box, phase=0):
+def space_ant(p, box, phase=0):
     # Side view. The helmet and the body move together, the feet swing in opposition.
     p.save()
     p.translate(box.center())
-    p.setPen(Qt.NoPen)
-    p.setBrush(tint('#070e20', 135))
-    p.drawEllipse(P(2, 17.8), 13.5, 2.2)
     step = sin(phase * 4 * pi)
     p.translate(-2 * phase, -abs(step) * 1.3)
     outline = '#0a1221'
@@ -1093,8 +998,7 @@ class Scene(LayerScene):
         return self.rng.uniform(6, 14) if self.active_motion else self.rng.uniform(20, 45)
 
     def scenery(self, p, w, h, t, pill, compact, layout):
-        top = layout.scenery_top if layout else h
-        self.draw_backdrop(p, w, h, t, pill, compact, (min(h - 6, top + 25), top), shell)
+        self.draw_backdrop(p, w, h, t, pill, compact, None, shell)
         bands = meteor_bands(w, h, layout) if self.enabled and not pill and h >= 80 else []
         if not bands:
             self.flight = self.next_meteor = self.meteor_active = None
@@ -1118,11 +1022,11 @@ class Scene(LayerScene):
         if self.enabled and self.last - start < 1.6:
             self.add(
                 box.adjusted(-2, -4, 2, 4),
-                lambda painter, now: moon_ant(painter, box, sin((now - start) * pi / 1.6)),
+                lambda painter, now: space_ant(painter, box, sin((now - start) * pi / 1.6)),
                 start + 1.6,
             )
         else:
-            moon_ant(p, box)
+            space_ant(p, box)
 
     def meter(self, p, box, chart, row, count, t, *, digits=True):
         start = self.reset_at.get(row['window_minutes'], -math.inf)

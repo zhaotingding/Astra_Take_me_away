@@ -12,13 +12,13 @@ from PySide6.QtWidgets import QWidget
 
 from native_window import configure_hwnd, windows_dll
 from hud_model import GREEN
-from skins import OCEAN_INK, OCEAN_WATER
+from skins import COSMOS_BLACK, OCEAN_INK, OCEAN_WATER
 from transparent import background_color, hex_color, rgb
 
 
 # 手动导入与用户确认的本机切换共用同一套色值。
 PALETTES = {
-    'cosmos': dict(variant='dark', surface='#000003', ink='#FFFFFF', accent='#339CFF', contrast=60),
+    'cosmos': dict(variant='dark', surface=COSMOS_BLACK, ink='#FFFFFF', accent='#339CFF', contrast=60),
     'ocean': dict(variant='light', surface=OCEAN_WATER[1], ink=OCEAN_INK, accent=GREEN.upper(), contrast=45),
 }
 
