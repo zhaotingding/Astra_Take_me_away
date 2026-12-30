@@ -648,6 +648,7 @@ EN = {
     "等待窗口": "Waiting for window",
     "读取当前对话数据中": "Reading chat",
     "正在识别当前对话": "Identifying chat",
+    "当前项目 · 可见消息已校验": "Project chat · verified from visible messages",
     "无法重启采集组件，请退出浮窗后重新打开。": "Capture could not restart. Restart Astra.",
     "采集器未响应，暂时无法重连": "Capture is not responding",
     "登录状态变化 · 正在重新识别": "Sign-in changed · Reconnecting",

@@ -27,7 +27,8 @@ from placement import OverlayPlacement
 from pricing import PriceCatalog
 from rate_filter import StableRate
 from round_history import RoundBrowser
-from routing import AMBIGUOUS_HOST, DURABLE, IPCMonitor, UNIQUE_DOCUMENT, chat_document_title, current_title_matches, needs_chat_selection, resolve_thread
+from routing import AMBIGUOUS_HOST, DURABLE, IPCMonitor, UNIQUE_DOCUMENT, VISIBLE_MATCH, WAITING_LOCAL, chat_document_title, current_title_matches, needs_chat_selection, resolve_thread
+from visible_match import VisibleMatch
 from sizing import normalize_scale
 from skins import (
     DEFAULT_GLOBAL_THEME,
@@ -116,6 +117,7 @@ class RuntimeEngine:
         self.loading_since = None
         self.catalog_busy = False
         self.catalog_cache = CatalogRefresh(self.meter.home)
+        self.visible_match = VisibleMatch()
         self.attached = False
         self.manual = False
         self.ever_matched = False
@@ -863,6 +865,12 @@ class RuntimeEngine:
                 and chat_document_title(frame) in ('', self._remote_title)):
             return
         ident, reason = resolve_thread(frame, self.sessions, self.ipc)
+        if not ident and reason == WAITING_LOCAL:
+            matcher = getattr(self, 'visible_match', None)
+            if matcher and frame.get('text'):
+                matched = matcher.match(frame, self.sessions, getattr(self, 'log_pool', None))
+                if matched:
+                    ident, reason = matched, VISIBLE_MATCH
         if reason in (DURABLE, AMBIGUOUS_HOST):
             self._unavailable_source(reason, frame)
             return
@@ -871,7 +879,8 @@ class RuntimeEngine:
             self.status = '正在识别当前对话'
         self.route_status = reason
         self.need_headers = reason != UNIQUE_DOCUMENT
-        self.route_source = 'ipc+header' if self.ipc.get('ids') else 'visible-header'
+        self.route_source = ('visible-project' if reason == VISIBLE_MATCH else
+                             'ipc+header' if self.ipc.get('ids') else 'visible-header')
         if (
             not ident
             and not frame.get('headers')
@@ -889,7 +898,7 @@ class RuntimeEngine:
             elif ident or frame.get('headers') or chat_document_title(frame) or view != previous_view:
                 self.reconnecting_thread = None
         if ident:
-            if view:
+            if view and reason != VISIBLE_MATCH:
                 self.views.pop(view, None)
                 self.views[view] = ident
                 if len(self.views) > 64:
@@ -1169,6 +1178,8 @@ class RuntimeEngine:
         self.ipc = {'connected': False, 'ids': []}
         self.notice = None
         self.catalog_cache = CatalogRefresh(self.meter.home)
+        if hasattr(self, 'visible_match'):
+            self.visible_match.clear()
         self.catalog_busy = False
         self.start_catalog_refresh()
 

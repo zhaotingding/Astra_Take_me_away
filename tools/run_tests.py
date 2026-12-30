@@ -13,7 +13,7 @@ GROUPS = {
     'ui': 'astra_panel composer global_cosmos global_ocean global_view scene_restart hud_interaction hud_model placement sizing skins transparent window_controls',
     'fingerprint': 'astra_panel astra_watch auto_probe dubias_local',
     'telemetry': 'accounts algorithm catalog context_mix costs live meter round_history telemetry turn_stats',
-    'runtime': 'capture_recovery lifecycle read_recovery routing widget_state',
+    'runtime': 'capture_recovery lifecycle read_recovery routing visible_match widget_state',
     'update': 'updates astra_panel',
 }
 
