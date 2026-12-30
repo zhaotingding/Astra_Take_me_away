@@ -14,7 +14,7 @@ from PySide6.QtCore import QEvent, QRect, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 
-from global_ocean import OceanFrame, render_ocean
+from global_ocean import OceanFrame, WAVE_HEIGHT, render_ocean
 from global_view import PALETTES, client_frame
 from native_window import foreground_window, windows_dll
 
@@ -51,17 +51,33 @@ class OceanTests(unittest.TestCase):
             sea.dispose()
             self.app.sendPostedEvents(None,QEvent.DeferredDelete)
 
+    def test_horizon_between_toolbar_and_title(self):
+        for w,h in ((460,320), (1100,740), (1920,1032)):
+            with self.subTest(width=w):
+                layer = render_ocean(w,h)
+                x = round(w*.495)
+                # 太阳上半部露出海面，白色浪尖横穿太阳下缘，下面还有独立的细浪。
+                gold = [layer.pixelColor(i,40) for i in range(x-24,x+25)]
+                self.assertGreaterEqual(sum(c.red()-c.blue()>55 for c in gold),32)
+                for y in (range(46,53), range(54,61)):
+                    whites = [layer.pixelColor(x,j) for j in y]
+                    self.assertTrue(any(c.red()>235 and c.blue()>235 and c.alpha()>90 for c in whites))
+                # 左右控件和标题行不叠加强光。
+                for left in (0, w-w//6):
+                    strip = layer.copy(left,0,w//6,64)
+                    self.assertLessEqual(max(bytes(strip.constBits())[3::4]),20)
+
     def test_sun_water_sand_and_readable_centre(self):
         for w,h in ((460,320), (1100,740), (1920,1032)):
             with self.subTest(width=w):
                 layer = render_ocean(w,h)
                 self.assertEqual(layer, render_ocean(w,h))
                 # 保留轻微的水深变化，但不让光束和波峰洗白标题、正文或输入框。
-                centre = layer.copy(w//4,40,w//2,int(.84*h)-40)
+                centre = layer.copy(w//4,WAVE_HEIGHT,w//2,int(.84*h)-WAVE_HEIGHT)
                 self.assertLessEqual(max(bytes(centre.constBits())[3::4]), 50)
                 seabed = layer.copy(w//4,int(.84*h),w//2,h-int(.84*h)-20)
                 self.assertLessEqual(max(bytes(seabed.constBits())[3::4]), 58)
-                tabs = layer.copy(int(w*.09),44,int(w*.82),52)
+                tabs = layer.copy(int(w*.09),64,int(w*.82),52)
                 self.assertLessEqual(max(bytes(tabs.constBits())[3::4]), 20)
                 edge = layer.copy(0,70,int(w*.08),h//2)
                 self.assertTrue(any(bytes(edge.constBits())[3::4]))
@@ -69,7 +85,7 @@ class OceanTests(unittest.TestCase):
                 canvas.fill(QColor(PALETTES['ocean']['surface']))
                 with QPainter(canvas) as p:
                     p.drawImage(0,0,layer)
-                sun = canvas.pixelColor(round(w*.495),21)
+                sun = canvas.pixelColor(round(w*.495),42)
                 water = canvas.pixelColor(w//2,h//2)
                 sand = canvas.pixelColor(w//2,h-3)
                 self.assertGreater(sun.red(), sun.blue())
@@ -93,12 +109,12 @@ class OceanTests(unittest.TestCase):
                 self.assertLess(canvas.pixelColor(w-4,round(h*.90)).red(),deep)
                 # 取光束之间的浅水和两侧水色，校验与完整浮窗的三个参考色一致。
                 for x,depth,ink in ((w//3,.16,'#D5F7FC'),(w-8,.47,'#8EDDEA'),(w-4,.83,'#53B3D3')):
-                    actual = canvas.pixelColor(x,round(40+(h-40)*depth))
+                    actual = canvas.pixelColor(x,round(WAVE_HEIGHT+(h-WAVE_HEIGHT)*depth))
                     for a,b in zip(actual.getRgb(),QColor(ink).getRgb()):
                         self.assertAlmostEqual(a,b,delta=2)
                 # 宽光带向左下方移动，接近海床时淡出。
                 def sunlight(depth):
-                    y = round(40+(h-40)*depth)
+                    y = round(WAVE_HEIGHT+(h-WAVE_HEIGHT)*depth)
                     return canvas.pixelColor(round(w*.38),y).red()-canvas.pixelColor(round(w*.64),y).red()
                 self.assertLess(sunlight(.06),-2)
                 self.assertGreater(sunlight(.33),7)
@@ -122,7 +138,7 @@ class OceanTests(unittest.TestCase):
             return image
         bg = painted('surface')
         text = painted('ink')
-        for y in range(42,720,11):
+        for y in range(64,720,11):
             for x in range(240,860,17):
                 ratio = contrast(text.pixelColor(x,y).name(),bg.pixelColor(x,y).name())
                 self.assertGreaterEqual(ratio,6,(x,y))

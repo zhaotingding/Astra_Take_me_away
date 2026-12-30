@@ -410,7 +410,7 @@ class SceneAdaptationTests(unittest.TestCase):
         self.assertGreater(dots(dark,46,1),dots(sky('black','#181818'),46,1))
         day, night = (render_ocean(960,600,night=n) for n in (False, True))
         self.assertNotEqual(day, night)
-        self.assertGreater(night.pixelColor(475,21).blue(),day.pixelColor(475,21).blue())
+        self.assertGreater(night.pixelColor(475,42).blue(),day.pixelColor(475,42).blue())
         for image in (day,night):
             self.assertLess(image.pixelColor(480,290).alpha(),image.pixelColor(480,500).alpha())
             self.assertLessEqual(image.pixelColor(480,500).alpha(),50)

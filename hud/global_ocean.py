@@ -13,59 +13,65 @@ from skins import OCEAN_WATER, hud_theme
 
 
 SUN_X = .495
-WAVE_HEIGHT = 40
+WAVE_HEIGHT = 64
+HORIZON = 49
 
 
 def _surface(p, w, horizon, night):
     # 让太阳露出水面，在标题和工具按钮之间留出一条清透的天空。
-    sky = QLinearGradient(0, 0, 0, horizon+15)
-    sky.setColorAt(0, tint('#263e97' if night else '#69bffc', 172))
-    sky.setColorAt(.45, tint('#276ba8' if night else '#c5edff', 115))
-    sky.setColorAt(horizon/(horizon+15), tint('#799fda' if night else '#fff3bc', 201))
-    sky.setColorAt(1, Qt.transparent)
-    p.fillRect(QRectF(0, 0, w, horizon+15), sky)
-    for cx, cy, r in ((.12,.43,10), (.34,.59,7), (.57,.25,9), (.91,.54,12)):
+    sky = QLinearGradient(0, 0, 0, horizon)
+    sky.setColorAt(0, QColor('#263e97' if night else '#95d8fc'))
+    sky.setColorAt(.55, tint('#276ba8' if night else '#d5f3ff', 192))
+    sky.setColorAt(1, QColor('#799fda' if night else '#fff9df'))
+    p.fillRect(QRectF(0, 0, w, WAVE_HEIGHT), sky)
+    for cx, cy, r in ((.19,.43,14), (.35,.54,10), (.63,.35,12.5), (.81,.49,16)):
         x, y = w*cx, horizon*cy
         for dx,dy,size in ((-1.5,0,.68),(-.6,-.32,1.),(.5,0,.81),(1.42,.12,.55)):
             ocean.disk(p, x+dx*r, y+dy*r, r*size, tint('white', 135))
 
-    x, y = w*SUN_X, horizon-5
-    radius = min(30.,horizon*.39)
+    x, y = w*SUN_X, horizon-7
+    radius = 18
     halo = QRadialGradient(P(x,y), radius*3.6)
     halo.setColorAt(0, tint('#9cdeff' if night else '#fffba8', 204))
     halo.setColorAt(1, Qt.transparent)
-    p.fillRect(QRectF(x-radius*4,0,radius*8,horizon), halo)
-    ocean.disk(p, x, y, radius*1.22, tint('#9cd7f7' if night else '#fff8bf', 170))
-    ocean.disk(p, x, y, radius, '#74bdfb' if night else '#ff9c31')
-    ocean.disk(p, x, y-2, radius-2, '#e4fcff' if night else '#ffcf48')
+    p.fillRect(QRectF(x-radius*4,0,radius*8,WAVE_HEIGHT), halo)
+    ocean.disk(p, x, y, radius*1.5, tint('#9cd7f7' if night else '#fff5b7', 125))
+    ocean.disk(p, x, y, radius, '#74bdfb' if night else '#ffc65d')
+    ocean.disk(p, x, y-2, radius-2, '#e4fcff' if night else '#ffe991')
     p.setBrush(Qt.NoBrush)
     p.setPen(ocean.stroke(tint('#b8d7ff' if night else ocean.NAVY, 174), 1.4))
-    for dx,dy,size in ((-2.6,-1.1,8),(-1.88,-1.54,5),(2.15,-.79,6)):
+    for dx,dy,size in ((-2.6,-1.1,11),(-1.88,-1.54,7),(2.15,-.95,9)):
         a, b = x+dx*radius, y+dy*radius
         for side in (-1,1):
-            ocean.curve(p, a,b, a+side*size*.32,b-3, a+side*size*.60,b-3, a+side*size,b-2)
+            ocean.curve(p, a,b, a+side*size*.32,b-4, a+side*size*.60,b-4, a+side*size,b-2)
 
 
 def _wave_strip(p, w, night):
-    # 窗口顶部只占 40 个逻辑像素，避开第二行标签。两侧菜单和窗口按钮下渐隐。
+    # 将浪线固定在工具栏和标题之间，两侧菜单和窗口按钮下渐隐。
     height = WAVE_HEIGHT
-    horizon = 26
+    horizon = HORIZON
     p.save()
     band = QRectF(0,0,w,height)
     p.setClipRect(band)
     _surface(p, w, horizon, night)
-    crest = ocean.wave(w, 2.8, 152).translated(0,horizon)
-    sea = QLinearGradient(0,horizon-3,0,height)
-    sea.setColorAt(0,tint('#28e3db' if night else '#159fc4',205))
-    sea.setColorAt(.5,tint('#1388c3' if night else '#3bd1d5',100))
+    # 波形以太阳为锚点。水面替换下方的天空，让太阳下缘自然隐入浪中。
+    period = 168
+    shift = (-w*SUN_X) % period
+    crest = ocean.wave(w+shift, 4.5, period).translated(-shift,horizon)
+    sea = QLinearGradient(0,horizon-5,0,height)
+    sea.setColorAt(0,QColor('#28e3db' if night else OCEAN_WATER[0]))
+    sea.setColorAt(.55,tint('#1388c3' if night else '#46c4dc',156))
     sea.setColorAt(1,Qt.transparent)
+    p.setCompositionMode(QPainter.CompositionMode_Source)
     ocean.below(p,w,height,crest,sea)
-    p.strokePath(crest, ocean.stroke(tint('white',202),1.45))
-    ripple = ocean.wave(w,1.8,98).translated(0,horizon+4)
-    p.strokePath(ripple, ocean.stroke(tint('white',126),1.0))
+    p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+    p.strokePath(crest, ocean.stroke('white',2.7))
+    p.strokePath(crest.translated(0,1.6), ocean.stroke('#369fc3',1.1))
+    ripple = ocean.wave(w+shift,2.2,period/2).translated(-shift,horizon+7.5)
+    p.strokePath(ripple, ocean.stroke(tint('white',218),1.65))
     fade = QLinearGradient(0,0,w,0)
-    for pos,alpha in ((0,8),(.23,14),(.36,50),(SUN_X,158),(.56,98),
-                      (.69,81),(.79,19),(.90,12),(1,6)):
+    for pos,alpha in ((0,8),(.18,16),(.32,112),(.43,179),(SUN_X,231),
+                      (.58,179),(.70,110),(.83,16),(1,6)):
         fade.setColorAt(pos,QColor(0,0,0,alpha))
     p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
     p.fillRect(band,fade)
@@ -90,7 +96,12 @@ def _sunlit_water(p, w, depth, night, full_width):
             color = QColor('#062955') if night else QColor.fromRgbF(0,green,blue)
         # 文字区像面板上的浅色卡片，浓水色留在两侧，标题行单独限亮。
         color.setAlphaF(limit)
-        centre.setColorAt(y,color)
+        if y == 0:
+            # 浪花消隐后再接回原有浅水渐变，避免标题上沿出现色带。
+            centre.setColorAt(0,Qt.transparent)
+            centre.setColorAt(.04,tint(color,7))
+        else:
+            centre.setColorAt(y,color)
         color.setAlphaF((alpha-limit)/(1-limit) if y else .04)
         edges.setColorAt(y,color)
     p.fillRect(water,edges)
