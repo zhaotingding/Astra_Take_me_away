@@ -875,6 +875,12 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             base['surface_alpha'] = 252 if base['acrylic'] and self._acrylic_active else 255
         return base
 
+    def _transparent_scene(self):
+        # 仅在同款全局场景实际可见时透出底层，等待配色或切换皮肤时保留可读底色。
+        return (self.display_options.get('scene_transparent', False)
+                and self.skin == self.global_theme and self.global_view is not None
+                and self._scene_ready() and self.global_view.isVisible())
+
     def _set_hover(self, inside, force=False):
         if self._press_pos is not None or self._menu_open or self.selector or (inside == self.hover and not force):
             return
@@ -910,7 +916,10 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 self._ui_hide()
                 return
             if self.global_view:
+                transparent = self._transparent_scene()
                 self._sync_global_view(periodic=True)
+                if transparent != self._transparent_scene():
+                    self.update()
             if self.composer_strip and self._display_state == 'pill':
                 self.update_composer_dots(self._paint_snapshot['composer'][2])
             allowed = self._sampling_windows()
@@ -1234,6 +1243,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._sync_global_view()
         else:
             self._release_scene()
+        self.update()
         return True
 
     def apply_skin(self):
@@ -1904,6 +1914,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             if self.skin=='forest' and not (self.composer_strip and self._display_state=='pill'):
                 p.setRenderHint(QPainter.Antialiasing,False)
             if not (self.composer_strip and self._display_state == 'pill'):
+                theme['scene_transparent'] = self._transparent_scene()
                 self._paint_scene(p, event, w, h, snap, theme)
                 return
             theme = hud_theme('obsidian')

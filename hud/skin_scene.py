@@ -119,6 +119,17 @@ class LayerScene:
         return self.enabled and any(end > self.last for _, _, end in self.jobs)
 
     def draw_backdrop(self, p, w, h, t, pill, compact, stops, shell):
+        if t.get('scene_transparent'):
+            # Windows 会把零 alpha 像素的鼠标事件交给下层。与输入栏相同，
+            # 留最低非零 alpha 供拖动和右键命中，不降低文字、图标和曲线的透明度。
+            self.backdrop = None
+            radius = h / 2 if pill else 14
+            p.save()
+            p.setPen(Qt.NoPen)
+            p.setBrush(tint(t['surface'], 1))
+            p.drawRoundedRect(QRectF(0, 0, w, h), radius, radius)
+            p.restore()
+            return
         scale = p.deviceTransform().m11()
         key = (w, h, scale, pill, compact, stops)
         if pill or w * h * scale * scale > 1250000:

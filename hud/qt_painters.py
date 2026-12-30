@@ -251,7 +251,7 @@ class HUDPainting:
         if theme['shell'] == 'ocean':
             pill = radius == h/2
             self._scene.scenery(p, w, h, theme, pill, False,layout)
-            if not pill:
+            if not pill and not theme.get('scene_transparent'):
                 depth = layout.scenery_top if layout else h
                 self._scene.margins(p, w, depth, self._paint_snapshot['turn']['tool_active'])
             return

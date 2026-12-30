@@ -206,6 +206,7 @@ EN = {
     "全局主题配色…": "Global colors…",
     "全局主题配色": "Global colors",
     "全局动效": "Global effects",
+    "浮窗背景透明": "Transparent HUD background",
     "性能模式": "Performance",
     "高画质": "High quality",
     "平衡（默认）": "Balanced (default)",

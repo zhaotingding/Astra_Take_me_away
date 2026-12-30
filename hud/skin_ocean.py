@@ -290,6 +290,13 @@ def shell(p, w, h, t, pill, compact, stops):
 
 
 def tile(p, box, t, fill, edge, slot):
+    if t.get('scene_transparent') and fill.alpha() == t['tile_alpha']:
+        # 去掉普通卡片的水色和高光，保留悬停边线及独立的强不一致警示。
+        if edge is not None:
+            p.setPen(stroke(edge, 1))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(box, 12, 12)
+        return
     if fill.alpha() == t['tile_alpha']:
         # Light translucent panels reveal the rays above, deepening into the reef below.
         fill = QLinearGradient(0, box.top(), 0, box.bottom())

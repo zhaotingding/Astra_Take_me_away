@@ -999,7 +999,7 @@ class Scene(LayerScene):
 
     def scenery(self, p, w, h, t, pill, compact, layout):
         self.draw_backdrop(p, w, h, t, pill, compact, None, shell)
-        bands = meteor_bands(w, h, layout) if self.enabled and not pill and h >= 80 else []
+        bands = meteor_bands(w, h, layout) if self.enabled and not pill and h >= 80 and not t.get('scene_transparent') else []
         if not bands:
             self.flight = self.next_meteor = self.meteor_active = None
             return

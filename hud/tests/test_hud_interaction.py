@@ -302,6 +302,67 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertIsNone(w._scene.next_meteor)
             self.assertFalse(w._activity_timer.isActive())
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows global themes')
+    def test_global_theme_transparent_panel_and_pill_are_opt_in(self):
+        w = self.w
+        w._init_demo_data()
+
+        def toggle():
+            menu = w._build_context_menu()
+            scenes = menu
+            for label in ('外观主题', 'Codex 全局主题'):
+                scenes = next(a.menu() for a in scenes.actions() if a.text() == w.ui(label))
+            action = next(a for a in scenes.actions() if a.text() == w.ui('浮窗背景透明'))
+            checked = action.isChecked()
+            action.trigger()
+            menu.deleteLater()
+            return checked
+
+        def check_layer(clear):
+            w.draw()
+            self.finish_animation()
+            w.grab()
+            image = w._scene.layer.toImage().convertToFormat(QImage.Format_ARGB32)
+            alpha = bytes(image.constBits())[3::4]
+            # 保留实色文字，空白处仍能拖动。检查整张底图以捕捉未去掉的海洋卡片。
+            self.assertGreater(alpha.count(255), 100)
+            if clear:
+                self.assertGreater(alpha.count(1), len(alpha)*.65)
+            else:
+                self.assertGreater(alpha.count(255), len(alpha)*.85)
+
+        for skin, style in [('cosmos', 'black'), ('ocean', 'light')]:
+            with self.subTest(skin=skin):
+                w.set_skin(skin)
+                w.set_view_mode('expanded')
+                w.set_global_view(skin)
+                w._scene_style = style
+                with patch.object(w.global_view, 'isVisible', return_value=True), patch.object(w, '_sync_global_view'):
+                    check_layer(False)
+                    self.assertFalse(toggle())
+                    self.assertTrue(read_preferences(w.preferences_path)['display']['scene_transparent'])
+                    check_layer(True)
+                    for target in ('anttrail', 'cost-turn', 'model-watch'):
+                        rect = next(r for r, k, _ in w._hit_regions if k == target)
+                        self.assertEqual(w._hit_test(rect.center())[0], target)
+                    w._scene_style = 'mid'
+                    check_layer(False)
+                    w._scene_style = style
+                    w.set_view_mode('floating')
+                    check_layer(True)
+                    w.set_skin('ocean' if skin == 'cosmos' else 'cosmos')
+                    check_layer(False)
+                    w.set_skin(skin)
+                    self.assertTrue(toggle())
+                    check_layer(False)
+                    self.assertFalse(toggle())
+                check_layer(False)
+                w.set_global_view('off')
+                check_layer(False)
+                self.assertTrue(read_preferences(w.preferences_path)['display']['scene_transparent'])
+                w.set_global_view(skin)
+                self.assertTrue(toggle())
+
     def test_cosmos_panel_and_pill_share_global_black_to_the_bottom(self):
         from PySide6.QtGui import QColor
         from global_view import PALETTES
