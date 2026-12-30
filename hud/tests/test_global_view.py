@@ -232,6 +232,17 @@ class SceneAdaptationTests(unittest.TestCase):
         _,moved = sample_sky(desktop,1,bounds,None,fixed)
         self.assertAlmostEqual(moved[0]*1200,width,delta=3)
 
+    def test_one_level_edge_moves_with_sidebar_and_toolbar(self):
+        bounds = dict(x=0,y=0,width=1914,height=1018)
+        def sample(points,allowed,*,require_foreground,with_positions):
+            return [(x,y,'#17181C' if x<left or y<top else '#18191D') for x,y in points]
+        desktop = SimpleNamespace(sample=sample)
+        previous = None
+        for left,top in [(410,44),(530,70),(300,39)]:
+            _,previous = sample_sky(desktop,1,bounds,None,previous)
+            self.assertAlmostEqual(previous[0]*1914,left,delta=3)
+            self.assertAlmostEqual(previous[1]*1018,top,delta=3)
+
     def test_sky_ignores_occlusion_and_non_panel_colors(self):
         bounds = dict(x=0,y=0,width=1100,height=700)
         for edge in (None,'#FFFFFF','#AD2038','#101010'):
