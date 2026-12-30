@@ -16,7 +16,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from hud_qt import QtHUDWindow
-from scene_restart import APP_ID, BACKUP, CodexProcess, PaletteChange, UnsafeFocus
+from scene_restart import APP_ID, BACKUP, CodexProcess, PaletteChange, UnsafeFocus, _is_quit
 
 
 SOURCE = (b'\xef\xbb\xbf[desktop]\r\nappearanceTheme = "system" # original\r\n'
@@ -130,7 +130,7 @@ class PaletteTests(unittest.TestCase):
 @unittest.skipUnless(os.name=='nt','Windows quit request')
 class QuitCommandTests(unittest.TestCase):
     def setUp(self):
-        # Never send input or window messages to the live desktop.
+        # Never touch the live desktop: the UIA menu invocation is replaced by a mock.
         self.process = CodexProcess.__new__(CodexProcess)
         self.process.hwnd = ctypes.c_void_p(123)
         self.process.pid = 456
@@ -141,86 +141,52 @@ class QuitCommandTests(unittest.TestCase):
         def owner(hwnd, pid):
             pid._obj.value = 456
             return 42
-        def focus(thread, info):
-            info._obj.hwndActive = 123
-            info._obj.hwndFocus = 124
-            return True
         user.GetWindowThreadProcessId.side_effect = owner
-        user.GetGUIThreadInfo.side_effect = focus
-        user.GetAncestor.return_value = 123
-        user.GetForegroundWindow.return_value = 123
+        user.IsWindowVisible.return_value = True
         user.IsIconic.return_value = False
-        user.GetAsyncKeyState.return_value = 0
-        user.SendInput.return_value = 4
-        api = self.enterContext(patch('scene_restart.windows_dll')).return_value
-        api.SHParseDisplayName.return_value = 0
+        user.IsWindowEnabled.return_value = True
+        self.quit = self.enterContext(patch('scene_restart.quit_codex', return_value=True))
 
-    def test_quit_is_one_ctrl_q_chord_never_window_close(self):
-        self.process.request_exit()
-        self.user.PostMessageW.assert_not_called()
-        self.user.SendInput.assert_called_once()
-        count, events, size = self.user.SendInput.call_args.args
-        self.assertEqual((count,size),(4,40 if ctypes.sizeof(ctypes.c_void_p)==8 else 28))
-        self.assertEqual([(e.type,e.ki.wVk,e.ki.dwFlags) for e in events],
-                         [(1,17,0),(1,81,0),(1,81,2),(1,17,2)])
-
-    def test_only_the_clicked_dialog_can_return_focus_to_codex(self):
-        self.user.GetForegroundWindow.side_effect = [999, 123]
+    def test_quit_invokes_the_application_menu_without_synthetic_keys(self):
         self.process.request_exit(999)
-        self.user.SetForegroundWindow.assert_called_once_with(self.process.hwnd)
-        self.user.SendMessageTimeoutW.assert_called_once_with(self.process.hwnd,0,0,0,2,150,None)
-        self.user.SendInput.assert_called_once()
+        self.quit.assert_called_once_with(123)
+        for name in ('SendInput','PostMessageW','SetForegroundWindow','GetForegroundWindow','GetAsyncKeyState'):
+            getattr(self.user, name).assert_not_called()
 
-    def test_slow_activation_or_missing_keyboard_focus_cancels_quit(self):
-        self.user.GetForegroundWindow.return_value = 999
-        self.user.SendMessageTimeoutW.return_value = 0
-        with self.assertRaises(UnsafeFocus):
-            self.process.request_exit(999)
-        self.user.GetForegroundWindow.return_value = 123
-        self.user.GetGUIThreadInfo.side_effect = None
-        self.user.GetGUIThreadInfo.return_value = False
+    def test_missing_menu_item_fails_without_closing_the_window_or_retrying(self):
+        self.quit.return_value = False
+        with self.assertRaises(OSError):
+            self.process.request_exit()
+        self.quit.assert_called_once_with(123)
+        self.user.PostMessageW.assert_not_called()
+
+    def test_minimized_disabled_or_foreign_window_never_invokes_the_menu(self):
+        self.user.IsIconic.return_value = True
         with self.assertRaises(UnsafeFocus):
             self.process.request_exit()
-        self.user.SendInput.assert_not_called()
-
-    def test_focus_stolen_before_or_after_activation_cancels_quit(self):
-        for sequence in ([555], [999,555], [123,555]):
-            self.user.GetForegroundWindow.side_effect = sequence
-            with self.assertRaises(UnsafeFocus):
-                self.process.request_exit(999)
-            self.user.SendInput.assert_not_called()
-        self.user.SetForegroundWindow.assert_called_once()
-
-    def test_foreign_child_or_disabled_host_never_receives_keys(self):
-        self.user.GetAncestor.return_value = 333
-        with self.assertRaises(UnsafeFocus):
-            self.process.request_exit()
-        self.user.GetAncestor.return_value = 123
+        self.user.IsIconic.return_value = False
         self.user.IsWindowEnabled.return_value = False
         with self.assertRaises(UnsafeFocus):
             self.process.request_exit()
-        self.user.SendInput.assert_not_called()
-
-    def test_pressed_keys_or_refused_activation_abort_without_input(self):
-        self.user.GetForegroundWindow.return_value = 999
-        for held in (16,17,18,81,91,92,1,2):
-            self.user.GetAsyncKeyState.side_effect = lambda key: 0x8000 if held == key else 0
-            with self.assertRaises(UnsafeFocus):
-                self.process.request_exit(999)
-        self.user.SetForegroundWindow.assert_not_called()
-        self.user.GetAsyncKeyState.side_effect = None
-        self.user.SetForegroundWindow.return_value = False
-        with self.assertRaises(UnsafeFocus):
-            self.process.request_exit(999)
-        self.user.SendInput.assert_not_called()
-
-    def test_partial_input_only_releases_keys_never_retries_quit(self):
-        self.user.SendInput.side_effect = [2,2]
+        self.user.IsWindowEnabled.return_value = True
+        self.user.GetWindowThreadProcessId.side_effect = lambda hwnd, pid: (setattr(pid._obj, 'value', 999), 42)[1]
         with self.assertRaises(OSError):
             self.process.request_exit()
-        self.assertEqual(self.user.SendInput.call_count,2)
-        releases = self.user.SendInput.call_args.args[1]
-        self.assertEqual([(e.ki.wVk,e.ki.dwFlags) for e in releases],[(81,2),(17,2)])
+        self.quit.assert_not_called()
+
+    def test_exited_process_is_rejected_before_invoking_the_menu(self):
+        self.process.kernel.WaitForSingleObject.return_value = 0
+        with self.assertRaises(OSError):
+            self.process.request_exit()
+        self.quit.assert_not_called()
+
+
+class CodexMenuLabelTests(unittest.TestCase):
+    def test_only_the_quit_item_is_selected(self):
+        for label in ('退出 ChatGPT Ctrl+Q', 'Quit ChatGPT Ctrl+Q'):
+            self.assertTrue(_is_quit(label))
+        for label in ('退出登录', 'Log out', '关闭 Ctrl+W', 'Close', '新建窗口'):
+            self.assertFalse(_is_quit(label))
 
 
 @unittest.skipUnless(os.name=='nt','Windows global themes')

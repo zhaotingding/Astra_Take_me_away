@@ -7,6 +7,7 @@ import os
 import re
 import time
 import tomllib
+import uuid
 
 from PySide6.QtCore import QIODevice, QSaveFile, QTimer
 
@@ -241,29 +242,216 @@ class PaletteChange:
                 raise OSError
 
 
-class _KeyboardInput(ctypes.Structure):
-    _fields_ = [('wVk', W.WORD), ('wScan', W.WORD), ('dwFlags', W.DWORD),
-                ('time', W.DWORD), ('dwExtraInfo', ctypes.c_size_t)]
+_CLSID_UIA8 = '{E22AD333-B25F-460C-83D0-0581107395C9}'
+_IID_UIA = '{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}'
+_IID_EXPAND = '{619BE086-1F4E-4EE4-BAFA-210128738730}'
+_IID_INVOKE = '{FB377FBE-8EA6-46D5-9C73-6499642D3059}'
+_UIA_EXPAND_ID = 10005
+_UIA_INVOKE_ID = 10000
+_TREE_DESCENDANTS = 4
+_FILE_MENUS = {
+    '文件', '檔案', 'File', 'Datei', 'Fichier', 'Archivo', 'Arquivo', 'Bestand',
+    'ファイル', '파일', 'Файл',
+}
+_QUIT_PREFIXES = ('quit ', 'exit ', '退出 ', '結束 ', '終了 ', '종료 ', 'выйти ', 'sair ',
+                  'quitter ', 'beenden ', 'salir ', 'afsluiten ')
 
 
-class _InputData(ctypes.Union):
-    # INPUT's union is sized by MOUSEINPUT, including its pointer-aligned last field.
-    _fields_ = [('ki', _KeyboardInput), ('mouse', W.BYTE * (32 if ctypes.sizeof(W.HWND) == 8 else 24))]
+class _Guid(ctypes.Structure):
+    _fields_ = [('data1', W.DWORD), ('data2', W.WORD), ('data3', W.WORD), ('data4', ctypes.c_ubyte * 8)]
+
+    @classmethod
+    def parse(cls, text):
+        value = cls()
+        ctypes.memmove(ctypes.byref(value), uuid.UUID(text).bytes_le, 16)
+        return value
 
 
-class _Input(ctypes.Structure):
-    _anonymous_ = ('data',)
-    _fields_ = [('type', W.DWORD), ('data', _InputData)]
+def _call(ptr, index, argtypes, restype=ctypes.c_long, *args):
+    vtable = ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+    prototype = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)
+    return prototype(vtable[index])(ptr, *args)
 
 
-class _GuiThreadInfo(ctypes.Structure):
-    _fields_ = [('cbSize', W.DWORD), ('flags', W.DWORD), ('hwndActive', W.HWND),
-                ('hwndFocus', W.HWND), ('hwndCapture', W.HWND), ('hwndMenuOwner', W.HWND),
-                ('hwndMoveSize', W.HWND), ('hwndCaret', W.HWND), ('rcCaret', W.RECT)]
+def _release(ptr):
+    if ptr:
+        try:
+            _call(ptr, 2, [])
+        except (OSError, ValueError):
+            pass
+
+
+def _create_uia():
+    ole32 = ctypes.windll.ole32
+    ole32.CoCreateInstance.argtypes = [ctypes.POINTER(_Guid), ctypes.c_void_p, W.DWORD,
+                                       ctypes.POINTER(_Guid), ctypes.POINTER(ctypes.c_void_p)]
+    ole32.CoCreateInstance.restype = ctypes.c_long
+    out = ctypes.c_void_p()
+    clsid, iid = _Guid.parse(_CLSID_UIA8), _Guid.parse(_IID_UIA)
+    result = ole32.CoCreateInstance(ctypes.byref(clsid), None, 1, ctypes.byref(iid), ctypes.byref(out))
+    if result or not out.value:
+        raise OSError('UIA unavailable')
+    return out
+
+
+def _element_from_handle(uia, hwnd):
+    out = ctypes.c_void_p()
+    result = _call(uia, 6, [W.HWND, ctypes.POINTER(ctypes.c_void_p)], ctypes.c_long,
+                   W.HWND(hwnd), ctypes.byref(out))
+    if result or not out.value:
+        raise OSError('Codex window unavailable')
+    return out
+
+
+def _true_condition(uia):
+    out = ctypes.c_void_p()
+    result = _call(uia, 21, [ctypes.POINTER(ctypes.c_void_p)], ctypes.c_long, ctypes.byref(out))
+    if result or not out.value:
+        raise OSError('UIA condition unavailable')
+    return out
+
+
+def _element_name(element):
+    out = ctypes.c_void_p()
+    result = _call(element, 23, [ctypes.POINTER(ctypes.c_void_p)], ctypes.c_long, ctypes.byref(out))
+    if result or not out.value:
+        return ''
+    try:
+        return ctypes.wstring_at(out.value)
+    finally:
+        ctypes.windll.oleaut32.SysFreeString(out)
+
+
+def _find_all(root, condition):
+    out = ctypes.c_void_p()
+    result = _call(root, 6, [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                   ctypes.c_long, _TREE_DESCENDANTS, condition, ctypes.byref(out))
+    if result or not out.value:
+        return []
+    elements = []
+    try:
+        count = ctypes.c_int()
+        if _call(out, 3, [ctypes.POINTER(ctypes.c_int)], ctypes.c_long, ctypes.byref(count)):
+            return []
+        for index in range(count.value):
+            element = ctypes.c_void_p()
+            if not _call(out, 4, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)], ctypes.c_long,
+                         index, ctypes.byref(element)) and element.value:
+                elements.append(element)
+    finally:
+        _release(out)
+    return elements
+
+
+def _pattern(element, pattern_id, iid_text):
+    raw = ctypes.c_void_p()
+    result = _call(element, 16, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)], ctypes.c_long,
+                   pattern_id, ctypes.byref(raw))
+    if result or not raw.value:
+        return None
+    try:
+        iid, ptr = _Guid.parse(iid_text), ctypes.c_void_p()
+        result = _call(raw, 0, [ctypes.POINTER(_Guid), ctypes.POINTER(ctypes.c_void_p)],
+                       ctypes.c_long, ctypes.byref(iid), ctypes.byref(ptr))
+        return ptr if not result and ptr.value else None
+    finally:
+        _release(raw)
+
+
+def _expand(element):
+    pattern = _pattern(element, _UIA_EXPAND_ID, _IID_EXPAND)
+    if not pattern:
+        return False
+    try:
+        return _call(pattern, 3, []) == 0
+    finally:
+        _release(pattern)
+
+
+def _collapse(element):
+    pattern = _pattern(element, _UIA_EXPAND_ID, _IID_EXPAND)
+    if not pattern:
+        return
+    try:
+        _call(pattern, 4, [])
+    finally:
+        _release(pattern)
+
+
+def _invoke(element):
+    pattern = _pattern(element, _UIA_INVOKE_ID, _IID_INVOKE)
+    if not pattern:
+        return False
+    try:
+        return _call(pattern, 3, []) == 0
+    finally:
+        _release(pattern)
+
+
+def _scan(root, condition, elements):
+    rows = []
+    for element in _find_all(root, condition):
+        elements.append(element)
+        try:
+            rows.append((_element_name(element), element))
+        except (OSError, ValueError):
+            continue
+    return rows
+
+
+def _is_quit(item):
+    name = item.strip()
+    low = name.casefold()
+    if 'ctrl+q' in low:
+        return True
+    return low.startswith(_QUIT_PREFIXES) and not any(
+        word in low for word in ('登录', 'log out', 'sign out', 'signout', 'logout'))
+
+
+def quit_codex(hwnd):
+    """Return True only after invoking the Quit item exposed by the running Codex window."""
+    if os.name != 'nt' or not hwnd:
+        return False
+    ole32 = ctypes.windll.ole32
+    initialized = ole32.CoInitializeEx(None, 0x2) in (0, 1)
+    uia = root = condition = None
+    elements = []
+    try:
+        try:
+            uia = _create_uia()
+            root = _element_from_handle(uia, hwnd)
+            condition = _true_condition(uia)
+        except OSError:
+            return False
+        rows = _scan(root, condition, elements)
+        for name, element in rows:
+            if _is_quit(name) and _invoke(element):
+                return True
+        for name, element in rows:
+            if name.strip() not in _FILE_MENUS or not _expand(element):
+                continue
+            try:
+                for delay in (0.35, 0.25):
+                    time.sleep(delay)
+                    opened = _scan(root, condition, elements)
+                    for item, node in opened:
+                        if _is_quit(item) and _invoke(node):
+                            return True
+            finally:
+                _collapse(element)
+        return False
+    finally:
+        for element in elements:
+            _release(element)
+        _release(condition)
+        _release(root)
+        _release(uia)
+        if initialized:
+            ole32.CoUninitialize()
 
 
 class UnsafeFocus(OSError):
-    """Do not redirect keystrokes after a focus change or conflicting input."""
+    """Do not request exit when the target window cannot accept its Quit menu."""
 
 
 class CodexProcess:
@@ -273,11 +461,6 @@ class CodexProcess:
         self.pid = host['pid']
         self.kernel = windows_dll('kernel32')
         self.user = windows_dll('user32')
-        self.user.GetForegroundWindow.restype = W.HWND
-        self.user.GetAncestor.restype = W.HWND
-        self.user.GetAsyncKeyState.restype = W.SHORT
-        self.user.SendInput.argtypes = [W.UINT, ctypes.POINTER(_Input), ctypes.c_int]
-        self.user.SendInput.restype = W.UINT
         self.kernel.OpenProcess.restype = W.HANDLE
         self.handle = W.HANDLE(self.kernel.OpenProcess(0x101000, False, self.pid))
         if not self.handle:
@@ -301,52 +484,14 @@ class CodexProcess:
         if owner.value != self.pid or not self.user.IsWindowVisible(self.hwnd) or self.exited():
             raise OSError
 
-    def _check_keys(self):
-        # Mouse buttons, Shift, Ctrl, Alt, Windows keys and Q must all be up.
-        if any(self.user.GetAsyncKeyState(vk) & 0x8000 for vk in (1,2,4,16,17,18,91,92,81)):
-            raise UnsafeFocus
-
     def request_exit(self, source=None):
-        # Resolve the registered launch target on Qt's COM-initialized UI thread before closing.
-        item = ctypes.c_void_p()
-        if windows_dll('shell32').SHParseDisplayName(LAUNCH_TARGET, None, ctypes.byref(item), 0, None):
-            raise OSError
-        windows_dll('ole32').CoTaskMemFree(item)
         self._verify_window()
         user = self.user
         if user.IsIconic(self.hwnd) or not user.IsWindowEnabled(self.hwnd):
             raise UnsafeFocus
-        self._check_keys()
-        current = user.GetForegroundWindow()
-        if current != self.hwnd.value:
-            # Transfer focus only from the exact confirmation dialog that the user clicked.
-            if not source or current != source or not user.SetForegroundWindow(self.hwnd):
-                raise UnsafeFocus
-            # Cross-thread activation is asynchronous. Let the target handle it before checking focus.
-            if not user.SendMessageTimeoutW(self.hwnd, 0, 0, 0, 0x0002, 150, None):  # WM_NULL
-                raise UnsafeFocus
-
-        # Closing a Codex window can leave the app running in the tray. Use Quit once.
-        keys = (_Input * 4)()
-        for event, vk, flags in zip(keys, (17,81,81,17), (0,0,2,2)):
-            event.type = 1  # INPUT_KEYBOARD
-            event.ki.wVk = vk
-            event.ki.dwFlags = flags
-        info = _GuiThreadInfo(ctypes.sizeof(_GuiThreadInfo))
-        self._verify_window()
-        if (not user.GetGUIThreadInfo(0, ctypes.byref(info)) or info.flags & 0x1e
-                or info.hwndActive != self.hwnd.value or not info.hwndFocus
-                or user.GetAncestor(W.HWND(info.hwndFocus), 2) != self.hwnd.value):
-            raise UnsafeFocus
-        self._check_keys()
-        if user.GetForegroundWindow() != self.hwnd.value:
-            raise UnsafeFocus
-        sent = user.SendInput(4, keys, ctypes.sizeof(_Input))
-        if sent != 4:
-            # Release only keys left down by a partial insertion. Never retry the chord.
-            if sent:
-                releases = (_Input * 2)(keys[2], keys[3]) if sent == 2 else (_Input * 1)(keys[3])
-                user.SendInput(len(releases), releases, ctypes.sizeof(_Input))
+        # The app keeps running in the tray when its window is closed. Invoke the real Quit menu
+        # item instead of synthesizing Ctrl+Q, which newer Electron builds no longer activate.
+        if not quit_codex(int(self.hwnd.value)):
             raise OSError
 
     def exited(self):
@@ -431,7 +576,7 @@ class SceneRestart:
             self.process.request_exit(source)
         except UnsafeFocus:
             self.stop()
-            return '未发送 Ctrl+Q。请松开按键，保持 Codex 在前台，再点一次。'
+            return '未找到 Codex 的退出菜单。请保持 Codex 窗口可见，再点一次。'
         except OSError:
             self.stop()
             return '无法请求 Codex 正常退出。请在 Codex 设置 → 外观中手动切换。'
