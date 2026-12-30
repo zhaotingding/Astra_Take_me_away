@@ -122,7 +122,8 @@ class RuntimeEngine:
         self.catalog_busy = False
         self.catalog_cache = CatalogRefresh(self.meter.home)
         self.message_match = MessageMatch(self.meter.home)
-        self.visible_match = VisibleMatch()
+        self.visible_match = VisibleMatch(self.meter.home)
+        self.project_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='astra-project')
         self.ambiguous_ids = set()
         self.attached = False
         self.manual = False
@@ -990,8 +991,15 @@ class RuntimeEngine:
         if not ident and reason == WAITING_LOCAL:
             matcher = getattr(self, 'visible_match', None)
             if matcher and frame.get('text'):
-                matched = matcher.match(frame, self.sessions, getattr(self, 'log_pool', None))
-                if matched:
+                matched = matcher.match(frame, self.sessions, getattr(self, 'project_pool', None))
+                if matcher.waiting:
+                    # 后台核对中的帧不增加稳定次数，也不把未核对的命中传给 bind。
+                    self.need_headers = True
+                    if view != previous_view or self.route_status != VISIBLE_MATCH or not matcher.same_evidence:
+                        self.confirmed_thread = self.proposed = None
+                        self.loading = True
+                    return
+                if matched and (not self.ipc.get('ids') or matched in self.ipc['ids']):
                     ident, reason = matched, VISIBLE_MATCH
         if reason in (DURABLE, AMBIGUOUS_HOST):
             self._unavailable_source(reason, frame)
@@ -1022,10 +1030,10 @@ class RuntimeEngine:
                 self.reconnecting_thread = None
         if ident:
             self.ambiguous_ids.clear()
-            if reason == VISIBLE_MESSAGE and view:
+            if reason in (VISIBLE_MESSAGE, VISIBLE_MATCH) and view:
                 self.views.pop(view, None)
-            # 相同窗口内的两个同名对话可能复用页面节点，不能把消息命中提升为永久映射。
-            if view and reason != VISIBLE_MESSAGE:
+            # 同名或仅显示项目路径的对话都可能复用页面节点。
+            elif view:
                 self.views.pop(view, None)
                 self.views[view] = ident
                 if len(self.views) > 64:
@@ -1737,6 +1745,8 @@ class RuntimeEngine:
         self.closed = True
         self._tint_pool.shutdown(wait=False, cancel_futures=True)
         self.log_pool.shutdown(wait=False, cancel_futures=True)
+        self.visible_match.clear()
+        self.project_pool.shutdown(wait=False, cancel_futures=True)
         self.capture_stop.set()
         self.capture_wake.set()
         self._composer_wake.set()

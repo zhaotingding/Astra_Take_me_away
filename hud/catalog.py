@@ -304,6 +304,7 @@ def read_catalog(home, existing=(), *, index_titles=None):
                     if isinstance(folder, str) and folder:
                         put(ident, None)
                         items[ident]['project'] = PureWindowsPath(folder).name
+                        items[ident]['project_path'] = str(PureWindowsPath(_strip_win_verbatim(folder)))
                     # 已收录的绝对路径无需每轮再打开句柄解析。新增或变更路径仍检查目录边界。
                     known = items.get(ident, {}).get('files', ())
                     raw = _strip_win_verbatim(path)
