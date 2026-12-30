@@ -1,10 +1,12 @@
 """Reversible desktop colors and an independent, user-triggered Codex restart."""
 from copy import deepcopy
+from concurrent.futures import Future
 import ctypes
 from ctypes import wintypes as W
 import json
 import os
 import re
+import threading
 import time
 import tomllib
 import uuid
@@ -249,6 +251,8 @@ _IID_INVOKE = '{FB377FBE-8EA6-46D5-9C73-6499642D3059}'
 _UIA_EXPAND_ID = 10005
 _UIA_INVOKE_ID = 10000
 _TREE_DESCENDANTS = 4
+_TREE_CHILDREN = 2
+_MENU, _MENU_BAR, _MENU_ITEM = 50009, 50010, 50011
 _FILE_MENUS = {
     '文件', '檔案', 'File', 'Datei', 'Fichier', 'Archivo', 'Arquivo', 'Bestand',
     'ファイル', '파일', 'Файл',
@@ -303,9 +307,16 @@ def _element_from_handle(uia, hwnd):
     return out
 
 
-def _true_condition(uia):
+class _IntVariant(ctypes.Structure):
+    # UIA_ControlTypePropertyId 使用 VT_I4，VARIANT 在 Win64 上共 24 字节。
+    _fields_ = [('vt', W.WORD), ('reserved', W.WORD * 3), ('value', W.LONG),
+                ('padding', ctypes.c_byte * (2 * ctypes.sizeof(ctypes.c_void_p) - 4))]
+
+
+def _control_condition(uia, kind):
     out = ctypes.c_void_p()
-    result = _call(uia, 21, [ctypes.POINTER(ctypes.c_void_p)], ctypes.c_long, ctypes.byref(out))
+    result = _call(uia, 23, [ctypes.c_int, _IntVariant, ctypes.POINTER(ctypes.c_void_p)],
+                   ctypes.c_long, 30003, _IntVariant(vt=3, value=kind), ctypes.byref(out))
     if result or not out.value:
         raise OSError('UIA condition unavailable')
     return out
@@ -322,10 +333,10 @@ def _element_name(element):
         ctypes.windll.oleaut32.SysFreeString(out)
 
 
-def _find_all(root, condition):
+def _find_all(root, condition, scope):
     out = ctypes.c_void_p()
     result = _call(root, 6, [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
-                   ctypes.c_long, _TREE_DESCENDANTS, condition, ctypes.byref(out))
+                   ctypes.c_long, scope, condition, ctypes.byref(out))
     if result or not out.value:
         return []
     elements = []
@@ -378,76 +389,104 @@ def _collapse(element):
         _release(pattern)
 
 
-def _invoke(element):
+def _invoke(element, allowed):
     pattern = _pattern(element, _UIA_INVOKE_ID, _IID_INVOKE)
     if not pattern:
         return False
     try:
-        return _call(pattern, 3, []) == 0
+        return allowed() and _call(pattern, 3, []) == 0
     finally:
         _release(pattern)
 
 
-def _scan(root, condition, elements):
-    rows = []
-    for element in _find_all(root, condition):
-        elements.append(element)
-        try:
-            rows.append((_element_name(element), element))
-        except (OSError, ValueError):
-            continue
-    return rows
+def _integer(element, slot):
+    value = ctypes.c_int()
+    if _call(element, slot, [ctypes.POINTER(ctypes.c_int)], ctypes.c_long, ctypes.byref(value)):
+        raise OSError('UIA property unavailable')
+    return value.value
+
+
+def _usable(element, pid, kind):
+    # CurrentProcessId / CurrentControlType / CurrentIsEnabled / CurrentIsOffscreen
+    return (_integer(element, 20) == pid and _integer(element, 21) == kind
+            and _integer(element, 28) and not _integer(element, 38))
 
 
 def _is_quit(item):
-    name = item.strip()
-    low = name.casefold()
-    if 'ctrl+q' in low:
-        return True
-    return low.startswith(_QUIT_PREFIXES) and not any(
-        word in low for word in ('登录', 'log out', 'sign out', 'signout', 'logout'))
+    name = ' '.join(item.replace('&', '').casefold().split())
+    name = re.sub(r'\s*ctrl\s*\+\s*q$', '', name).strip()
+    return any(name == prefix + app for prefix in _QUIT_PREFIXES for app in ('chatgpt','codex'))
 
 
-def quit_codex(hwnd):
-    """Return True only after invoking the Quit item exposed by the running Codex window."""
+def _quit_from_file(root, find, allowed):
+    # 限定在应用菜单栏内的唯一「文件」项，不对文档、按钮或快捷键说明执行操作。
+    files = [item for bar in find(root, _MENU_BAR)
+             for item in find(bar, _MENU_ITEM, _TREE_CHILDREN)
+             if _element_name(item).strip() in _FILE_MENUS]
+    if len(files) != 1 or not allowed() or not _expand(files[0]):
+        return False
+    file = files[0]
+    invoked = False
+    try:
+        for delay in (.10, .20, .30):
+            time.sleep(delay)
+            if not allowed():
+                return False
+            # 支持直接挂在文件项的子菜单以及独立、明确命名的文件弹出菜单。
+            items = find(file, _MENU_ITEM)
+            if not items:
+                menus = [m for m in find(root, _MENU) if _element_name(m).strip() in _FILE_MENUS]
+                if len(menus) == 1:
+                    items = find(menus[0], _MENU_ITEM, _TREE_CHILDREN)
+            targets = [item for item in items if _is_quit(_element_name(item))]
+            if len(targets) > 1:
+                return False
+            if targets:
+                invoked = _invoke(targets[0], allowed)
+                return invoked
+        return False
+    finally:
+        if not invoked and allowed():
+            _collapse(file)
+
+
+def _check_launch_target():
+    item = ctypes.c_void_p()
+    if windows_dll('shell32').SHParseDisplayName(LAUNCH_TARGET, None, ctypes.byref(item), 0, None):
+        raise OSError('Codex launcher unavailable')
+    windows_dll('ole32').CoTaskMemFree(item)
+
+
+def quit_codex(hwnd, pid, allowed):
+    """工作线程内创建、使用和释放 UIA 对象，不跨线程传递 COM 指针。"""
     if os.name != 'nt' or not hwnd:
         return False
     ole32 = ctypes.windll.ole32
-    initialized = ole32.CoInitializeEx(None, 0x2) in (0, 1)
-    uia = root = condition = None
+    if ole32.CoInitializeEx(None, 0) not in (0, 1):
+        return False
+    uia = root = None
     elements = []
     try:
-        try:
-            uia = _create_uia()
-            root = _element_from_handle(uia, hwnd)
-            condition = _true_condition(uia)
-        except OSError:
-            return False
-        rows = _scan(root, condition, elements)
-        for name, element in rows:
-            if _is_quit(name) and _invoke(element):
-                return True
-        for name, element in rows:
-            if name.strip() not in _FILE_MENUS or not _expand(element):
-                continue
+        _check_launch_target()
+        uia = _create_uia()
+        root = _element_from_handle(uia, hwnd)
+
+        def find(parent, kind, scope=_TREE_DESCENDANTS):
+            condition = _control_condition(uia, kind)
             try:
-                for delay in (0.35, 0.25):
-                    time.sleep(delay)
-                    opened = _scan(root, condition, elements)
-                    for item, node in opened:
-                        if _is_quit(item) and _invoke(node):
-                            return True
+                nodes = _find_all(parent, condition, scope)
+                elements.extend(nodes)
+                return [node for node in nodes if _usable(node, pid, kind)]
             finally:
-                _collapse(element)
-        return False
+                _release(condition)
+
+        return _quit_from_file(root, find, allowed)
     finally:
         for element in elements:
             _release(element)
-        _release(condition)
         _release(root)
         _release(uia)
-        if initialized:
-            ole32.CoUninitialize()
+        ole32.CoUninitialize()
 
 
 class UnsafeFocus(OSError):
@@ -457,6 +496,7 @@ class UnsafeFocus(OSError):
 class CodexProcess:
     """Pin the actual process, not its reusable PID or a window title."""
     def __init__(self, host):
+        self.cancelled = threading.Event()
         self.hwnd = W.HWND(host['hwnd'])
         self.pid = host['pid']
         self.kernel = windows_dll('kernel32')
@@ -484,15 +524,29 @@ class CodexProcess:
         if owner.value != self.pid or not self.user.IsWindowVisible(self.hwnd) or self.exited():
             raise OSError
 
-    def request_exit(self, source=None):
+    def request_exit(self, deadline):
         self._verify_window()
         user = self.user
         if user.IsIconic(self.hwnd) or not user.IsWindowEnabled(self.hwnd):
             raise UnsafeFocus
-        # The app keeps running in the tray when its window is closed. Invoke the real Quit menu
-        # item instead of synthesizing Ctrl+Q, which newer Electron builds no longer activate.
-        if not quit_codex(int(self.hwnd.value)):
-            raise OSError
+        result = Future()
+
+        def allowed():
+            owner = W.DWORD()
+            user.GetWindowThreadProcessId(self.hwnd, ctypes.byref(owner))
+            return (owner.value == self.pid and user.IsWindowVisible(self.hwnd)
+                    and user.IsWindowEnabled(self.hwnd) and not user.IsIconic(self.hwnd)
+                    and not self.cancelled.is_set() and time.monotonic() < deadline)
+
+        def request():
+            try:
+                result.set_result(quit_codex(self.hwnd.value, self.pid, allowed))
+            except (OSError, ValueError, ctypes.ArgumentError) as error:
+                result.set_exception(error)
+
+        # 即使 UIA 提供方无响应，也不能阻塞 Qt 或让超时后的任务再点退出。
+        threading.Thread(target=request, name='astra-quit-menu', daemon=True).start()
+        return result
 
     def exited(self):
         result = self.kernel.WaitForSingleObject(self.handle, 0)
@@ -501,6 +555,7 @@ class CodexProcess:
         return result == 0
 
     def close(self):
+        self.cancelled.set()
         self.kernel.CloseHandle(self.handle)
 
 
@@ -553,7 +608,7 @@ class SceneRestart:
         except (OSError, ValueError, KeyError, TypeError):
             return False
 
-    def start(self, scene, source, target):
+    def start(self, scene, target):
         """仅在用户点击确认框内的重启按钮时请求一次正常退出。"""
         if self.process:
             return '正在等待 Codex 退出。'
@@ -573,7 +628,8 @@ class SceneRestart:
             return '配色已变更，请重新选择主题。'
         try:
             self.process = CodexProcess(host)
-            self.process.request_exit(source)
+            self.deadline = time.monotonic() + 20
+            self.request = self.process.request_exit(self.deadline)
         except UnsafeFocus:
             self.stop()
             return '未找到 Codex 的退出菜单。请保持 Codex 窗口可见，再点一次。'
@@ -581,7 +637,6 @@ class SceneRestart:
             self.stop()
             return '无法请求 Codex 正常退出。请在 Codex 设置 → 外观中手动切换。'
         self.problem = ''
-        self.deadline = time.monotonic() + 20
         self.timer.start(250)
         return None
 
@@ -595,14 +650,22 @@ class SceneRestart:
         if not self.process:
             return
         try:
+            if not self.request.done() and time.monotonic() < self.deadline:
+                return
+            if not self.request.done() or not self.request.result():
+                self.stop()
+                self.problem = '未找到 Codex 的退出菜单。请保持 Codex 窗口可见，再点一次。'
+                return
             exited = self.process.exited()
             if not exited and time.monotonic() < self.deadline:
                 return
-        except OSError:
-            exited = False
+        except (OSError, ValueError, ctypes.ArgumentError):
+            self.stop()
+            self.problem = '无法请求 Codex 正常退出。请在 Codex 设置 → 外观中手动切换。'
+            return
         self.stop()
         if not exited:
-            self.problem = '未确认 Codex 退出。请检查退出快捷键后重试。'
+            self.problem = '未确认 Codex 退出。请保存工作并手动重启。'
             return
         # 退出时客户端可能写回旧色值。仅重放用户刚确认的配色，不覆盖其他配置。
         try:

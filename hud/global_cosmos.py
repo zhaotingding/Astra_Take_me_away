@@ -19,7 +19,7 @@ def _distance(a,b):
 
 
 def sample_sky(desktop, hwnd, bounds, layer, previous=None):
-    """Locate brighter native panels from sparse samples, never from a saved screenshot."""
+    """Locate contrasting native panels from sparse samples, never from a saved screenshot."""
     regions = sample_regions(desktop,hwnd,bounds,layer,native_body=True)
     if not all(regions.values()):
         return regions, None
@@ -50,7 +50,10 @@ def sample_sky(desktop, hwnd, bounds, layer, previous=None):
             pos = int(cached*extent)
             margin = 5 if vertical else 10
             near,far = probe(max(0,pos-margin)),probe(min(extent-1,pos+margin))
-            if near and far and _distance(near,edge)<=2 and _distance(far,body)<=2:
+            # 一两个色阶的差异小于原有取色误差，必须确认两点仍分处边界两侧。
+            if (near and far and _distance(near,edge)<=2 and _distance(far,body)<=2
+                    and _distance(near,edge)<_distance(near,body)
+                    and _distance(far,body)<_distance(far,edge)):
                 return cached
         # 两端必须分别属于栏和正文，避免给整张图片或选中块补色。
         near,far = probe(lo),probe(hi)

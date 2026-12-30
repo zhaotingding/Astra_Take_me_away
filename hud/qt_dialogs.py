@@ -524,7 +524,7 @@ class SceneRestartDialog(_ScrollableSettings):
         self.footer.addWidget(restart)
 
     def restart(self):
-        error = self.hud.scene_restart.start(self.scene, int(self.winId()), self.target)
+        error = self.hud.scene_restart.start(self.scene, self.target)
         if error:
             self.ui.set(self.status,error)
             self.adjustSize()
@@ -1219,6 +1219,7 @@ class DisplayDialog(_ScrollableSettings):
 
     def reset(self):
         self.hud.display_options = display_options()
+        self.hud._refresh_acrylic()
         self.hud.select_rate()
         self.apply()
 
@@ -1465,7 +1466,10 @@ class DialogActions:
     def _set_scene_option(self, key, checked):
         self.display_options[key] = checked
         self.save_preferences()
-        if self.global_view:
+        if key == 'scene_transparent':
+            self._refresh_acrylic()
+            self.update()
+        elif self.global_view:
             self._sync_global_view()
 
     def _sky_location(self):
@@ -1598,10 +1602,11 @@ class DialogActions:
             if (self.meter.data / BACKUP).is_file() and not self.scene_restart.managed:
                 scenes.addAction('恢复原配色…').triggered.connect(lambda: self._show_scene_palette(restore=True))
             if self.global_view:
-                motion = scenes.addAction('全局动效')
-                motion.setCheckable(True)
-                motion.setChecked(self.display_options.get('global_motion', True))
-                motion.triggered.connect(lambda checked: self._set_scene_option('global_motion', checked))
+                for key, label, default in (('scene_transparent','浮窗背景透明',False), ('global_motion','全局动效',True)):
+                    option = scenes.addAction(label)
+                    option.setCheckable(True)
+                    option.setChecked(self.display_options.get(key, default))
+                    option.triggered.connect(lambda checked, name=key: self._set_scene_option(name, checked))
                 performance = scenes.addMenu('性能模式')
                 modes = QActionGroup(performance)
                 for key,label in (('quality','高画质'),('balanced','平衡（默认）'),('eco','节能')):

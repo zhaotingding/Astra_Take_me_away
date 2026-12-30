@@ -1090,7 +1090,7 @@ def tide_reading(p, box, percent, text, t, rise, phase):
     stretch = min(1, 24.6 / max(1, span))
     p.scale(stretch, 1)
     p.setFont(f)
-    p.setPen(QColor(NAVY if percent is not None else t['muted']))
+    p.setPen(QColor(NAVY if percent is not None or t['dark'] else t['muted']))
     p.drawText(QRectF(-20, -9, 40, 18), Qt.AlignCenter, text)
     p.restore()
 

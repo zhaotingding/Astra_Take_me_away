@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -215,6 +216,75 @@ class VisibleMatchTests(unittest.TestCase):
         ]
         self.assertIsNone(VisibleMatch().match(self.frame(self.a_lines), sessions))
 
+    def test_sidebar_titles_headers_and_aliases_are_not_messages(self):
+        for source in ('name', 'aliases', 'headers'):
+            rows = [dict(r) for r in self.sessions]
+            frame = self.frame(self.a_lines)
+            if source == 'headers':
+                frame[source] = [self.a_lines]
+            else:
+                rows[1][source] = self.a_lines if source == 'name' else [self.a_lines]
+            with self.subTest(source=source):
+                self.assertIsNone(VisibleMatch().match(frame, rows))
+
+    def test_same_folder_name_on_another_drive_does_not_match(self):
+        self.sessions[0]['project_path'] = 'E:/ZheliHomeDev'
+        self.assertIsNone(VisibleMatch().match(self.frame(self.a_lines), self.sessions))
+        self.sessions[0]['project_path'] = 'd:/zheliHomeDev'
+        self.assertEqual(VisibleMatch().match(self.frame(self.a_lines), self.sessions), A)
+
+    def test_compressed_project_messages_match_only_under_local_roots(self):
+        path = Path(self.files[A])
+        path.with_suffix('.jsonl.zst').write_bytes(zstd.compress(path.read_bytes()))
+        path.unlink()
+        self.assertEqual(VisibleMatch(self.home).match(self.frame(self.a_lines), self.sessions), A)
+        self.assertIsNone(VisibleMatch(self.home/'other').match(self.frame(self.a_lines), self.sessions))
+
+    def test_standard_filename_does_not_override_log_identity(self):
+        path = Path(self.files[A])
+        path.write_bytes(path.read_bytes().replace(A.encode(), B.encode()))
+        self.assertIsNone(VisibleMatch().match(self.frame(self.a_lines), self.sessions))
+        visible_session(self.home, A, [])
+        with path.open('a') as f:
+            f.write(json.dumps(dict(type='event_msg',payload=dict(type='user_message',
+                               thread_id=B,message=self.a_lines)))+'\n')
+        self.assertIsNone(VisibleMatch().match(self.frame(self.a_lines), self.sessions))
+
+    def test_project_larger_than_old_cache_converges_without_rescanning(self):
+        import message_match
+        rows = self.sessions[:1]
+        for i in range(160):
+            ident = f'12345678-0000-7000-8000-{i:012d}'
+            path = visible_session(self.home, ident, [('user',self.b_lines)])
+            rows.append(dict(id=ident, project='ZheliHomeDev', files=[path]))
+        matcher = VisibleMatch()
+        with ThreadPoolExecutor(max_workers=1) as pool, patch.object(
+                message_match, '_scan', wraps=message_match._scan) as scan:
+            hits = []
+            for _ in range(6):
+                hits.append(matcher.match(self.frame(self.a_lines),rows,pool))
+                pool.submit(lambda: None).result(timeout=10)
+            self.assertGreaterEqual(hits.count(A),2)
+            self.assertEqual(scan.call_count,161)
+
+    def test_pending_refresh_does_not_reuse_a_stale_unique_hit(self):
+        m = VisibleMatch()
+        rows = self.sessions[:2]
+        frame = self.frame(self.a_lines)
+        self.assertEqual(m.match(frame,rows), A)
+        with Path(self.files[B]).open('a') as f:
+            f.write(json.dumps(dict(type='event_msg',payload=dict(type='user_message',
+                               message=self.a_lines)))+'\n')
+        gate = threading.Event()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(gate.wait, 3)
+            try:
+                self.assertIsNone(m.match(frame,rows,pool))
+            finally:
+                gate.set()
+            pool.submit(lambda: None).result(timeout=5)
+            self.assertIsNone(m.match(frame,rows,pool))
+
     def test_unrelated_session_file_owner_is_not_used_as_evidence(self):
         copied = self.home / 'sessions' / '2026' / '12' / '30' / f'rollout-2026-12-30T11-26-43-{B}.jsonl'
         sessions = [dict(id=A, name='会话甲', project='ZheliHomeDev', files=[str(copied)])]
@@ -272,15 +342,17 @@ class RuntimeVisibleRouteTests(unittest.TestCase):
             path = visible_session(Path(folder), A, [('assistant', self_line := '第一阶段的持久化修复目标已经完成，建议下一阶段优先处理角色授权与撤销复核。')])
             w = self.widget()
             w.sessions = [dict(id=A, name='未命名会话', project='ZheliHomeDev', files=[path])]
-            frame = dict(hwnd=1, document_title='D:\\ZheliHomeDev', headers=[], header_keys=[],
+            frame = dict(hwnd=1, document_title='D:\\ZheliHomeDev', headers=[], header_keys=['header'],
                          text='五、后续建议\n' + self_line)
             w._route_frame(frame)
             w.bind.assert_not_called()
+            self.assertFalse(w.views)
             self.assertEqual(w.route_source, 'visible-project')
             self.assertEqual(w.route_status, '当前项目 · 可见消息已校验')
             w.proposed_at -= 1
             w._route_frame(frame)
             w.bind.assert_called_once_with(A)
+            self.assertFalse(w.views)
 
     def test_title_match_still_takes_precedence_over_visible_project_scan(self):
         w = self.widget()
@@ -289,3 +361,15 @@ class RuntimeVisibleRouteTests(unittest.TestCase):
         w._route_frame(frame)
         self.assertEqual(w.route_status, '当前文档标题已校验')
         self.assertEqual(w.route_source, 'visible-header')
+
+    def test_visible_project_does_not_override_conflicting_ipc(self):
+        w = self.widget()
+        w.ipc = dict(connected=True, ids=[B])
+        w.visible_match = Mock(waiting=False)
+        w.visible_match.match.return_value = A
+        frame = dict(hwnd=1, document_title='D:/ZheliHomeDev', text='some visible content')
+        w._route_frame(frame)
+        w.proposed_at -= 1
+        w._route_frame(frame)
+        w.bind.assert_not_called()
+        self.assertIsNone(w.confirmed_thread)
