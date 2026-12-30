@@ -1,7 +1,7 @@
 """Windows release channels. Isolated builds substitute the key and URLs."""
 import re
 
-VERSION = '1.4.1'
+VERSION = '1.4.2'
 REPOSITORY = 'zhaotingding/Astra_Take_me_away'
 PUBLIC_KEY = 'drTjAQFYyccQfJ+/nWT5k2dR1caclN3Ilgxb/Fn8zAQ='
 TEST = False

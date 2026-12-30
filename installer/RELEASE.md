@@ -90,18 +90,22 @@ v1.4.0、beta.1 和 beta.2 的发现逻辑要求标准 EXE 文件名。beta.3 �
 
 ## 构建
 
+Windows 正式、内测和测试构建默认启用 Rust 采集。按[原生采集说明](../native/README.md)准备 Cargo、Rust 1.89 和链接工具。构建失败时先检查工具链。仅在排查兼容性时使用 `--no-rust-capture`。核对安装清单包含 `AstraCaptureRust.exe`、`AstraCapture.exe` 和 `licenses/Rust.txt`，升级测试确认采集状态已连接且后端为 `rust`。
+
 1. 完成[开发环境与验证](#开发环境与验证)。安装 Unicode NSIS 3 并把 `makensis.exe` 放入 PATH 或用 `$env:MAKENSIS` 指定绝对路径。首次构建会下载并校验缺少的 Qt 许可文本。
 2. 维护者签名密钥由本机 Windows 当前用户 DPAPI 保护，位置为 `%USERPROFILE%\.astra-publisher\release.dpapi`。不要上传、提交或发送该文件。公钥固化在 [release.py](../hud/release.py)。原发行版必须一直使用相同私钥。更换账户或重装系统前须另行做好可恢复的密钥迁移，仅复制 DPAPI 文件不足以换机。丢失签名能力后，旧客户端不能自动信任新公钥。独立分叉应先改仓库、应用标识与更新频道，再运行 `python installer/publisher.py` 生成自己的本机密钥并替换公钥。
 3. 每次发布同步修改 [release.py](../hud/release.py)、[plugin.json](../hud/plugin.json)、[兼容清单](../hud/.codex-plugin/plugin.json) 的版本及 README。运行单测和本地打包。打包脚本校验两个清单与公钥，构建不会联网发布。
 
 ```powershell
 conda run --no-capture-output -n codex-usage-astra python -s tools/run_tests.py
-conda run --no-capture-output -n codex-usage-astra python installer/build.py
+conda run --no-capture-output -n codex-usage-astra python -s installer/build.py --rust-capture
 ```
 
 产物位于 `installer/dist/stable/<版本>/`。安装器使用 LZMA 固实压缩。只发布同次构建的签名 JSON、完整 EXE 及 `release.deltas` 列出的全部增量 EXE（如有），勿上传 work、测试版、密钥或资料目录。JSON 内的 Ed25519 签名覆盖版本、仓库、文件名、大小和 SHA-256。当前 EXE 未做 Windows Authenticode 签名。若以后引入代码签名，需在计算最终 EXE 摘要和签署清单前完成。公开分发前复核第三方组件授权、源码提供及告知要求，见[组件说明](THIRD-PARTY.md)。
 
 ### 增量包
+
+发布 v1.4.2 时先传 `--delta-from 1.4.0`，再传 `--delta-from 1.4.1` 和各内测来源。v1.4.0 只读单值字段，v1.4.1 已能按版本从列表选包。签名清单须小于 16 KiB。
 
 保留历史构建的 `work/files.tsv` 和更新清单。默认从稳定、内测两频道各取一个低于目标的最新本地版本。发布前可重复指定 `--delta-from` 选择已发布的基线。正式版只收录比完整包小的增量，无基线时只生成完整包。内测无基线时终止构建。首个有效来源同时写入旧客户端读取的 `release.delta`。测试包只在测试目录选基线，使用独立密钥和应用 ID。
 
@@ -123,7 +127,7 @@ $env:ASTRA_TEST_DIST = Join-Path $run 'packages'
 $old = (Select-String -Path (Join-Path $oldRoot 'hud/release.py') -Pattern "^VERSION = '(.+)'").Matches[0].Groups[1].Value
 $new = (Select-String -Path 'hud/release.py' -Pattern "^VERSION = '(.+)'").Matches[0].Groups[1].Value
 conda run --no-capture-output -n codex-usage-astra python -s "$oldRoot/installer/build.py" --test-version $old
-conda run --no-capture-output -n codex-usage-astra python -s installer/build.py --test-version $new
+conda run --no-capture-output -n codex-usage-astra python -s installer/build.py --test-version $new --rust-capture
 conda run --no-capture-output -n codex-usage-astra python -s tools/run_tests.py --group installer --root "$run/upgrade" --old $old --new $new
 conda run --no-capture-output -n codex-usage-astra python -s tools/run_tests.py --group installer --root "$run/recovery" --old $old --new $new --recovery
 ```
@@ -133,6 +137,8 @@ conda run --no-capture-output -n codex-usage-astra python -s tools/run_tests.py 
 2026-12-26 在 Windows x64 用 v1.2.8 标签源码和 v1.2.9 开发版测试包完成升级和故障恢复，另用 v1.2.9 同源码模拟 1.2.10。覆盖错误签名、下载失败、错误摘要、组件、原位重启、锁定与回滚、卸载保留设置。结果仅适用于本机回环源。
 
 ## 获准后发布正式版
+
+在与远程 main 一致的发布提交上，草稿附件校验后执行 `python -s installer/publish_channel.py --publish-draft <草稿数字ID> 1.4.2`。核对 Latest 和 `update-channel` 双频道；若已公开但同步失败，执行 `python -s installer/publish_channel.py --sync`，不要重复发布。
 
 在准备好公开源代码、核实提交历史和发布权限后，从对应版本提交创建 Release 草稿。例如 v1.0.0 使用标签 `v1.0.0`，上传 `Astra_Take_me_away-1.0.0-windows-x64.exe` 和 `astra-windows-x64.json`。逐项校验清单与其列出的完整包、增量包，发布为正式版本并设为 Latest。标签应指向 PR Squash 落地后的主线提交。后续版本沿用相同 JSON 名称，EXE 名称和标签换成新版本号。已发布的标签和附件保持不变。发布后在旧版上实测公开链接、版本提示、更新重启与资料保留。v1.2.1 起测试所有浮窗视图的蓝色下载箭头，核对定时检查、失败重试与 × 收起。
 

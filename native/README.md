@@ -8,7 +8,7 @@ cargo test --release --locked --manifest-path native/Cargo.toml
 cargo build --release --locked --manifest-path native/Cargo.toml
 ```
 
-安装构建额外指定 `--rust-capture` 时才启用。构建器保留同包的 `AstraCapture.exe`，另打包 `AstraCaptureRust.exe` 和依赖许可。源码运行和未启用该选项的包仍沿用原来的采集方式。构建机需要 Rust 工具链，用户端无需安装。
+自 v1.4.2 正式版起，安装构建默认启用 `--rust-capture`，打包 `AstraCaptureRust.exe`、依赖许可和同包 C# 回退程序 `AstraCapture.exe`。构建失败会直接报错。仅排查兼容性时使用 `--no-rust-capture` 构建纯 C# 采集包。源码直接运行仍使用原采集方式。构建机需要 Rust 工具链，用户端无需安装。
 
 ## 运行约定
 

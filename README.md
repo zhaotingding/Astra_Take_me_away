@@ -5,7 +5,7 @@
 
 # Astra Take Me Away
 
-**Windows x64** · Codex Desktop · v1.4.1
+**Windows x64** · Codex Desktop · v1.4.2
 
 ---
 
@@ -15,12 +15,14 @@
 
 **Windows 正式版** · [让鱼群游过代码，或把整个 Codex 窗口变成星图。](#codex-全局主题)
 
+本版优先使用随包的 Rust 采集器跟随窗口，异常时自动切回 C#。改进了同名对话识别和长首包等待时的测速估算。无需另装 Rust。
+
 **目录导航：** [快速开始](#快速开始) · [界面预览](#界面预览)（[Codex 全局主题](#codex-全局主题) · [精选主题](#精选主题) · [三种视图](#三种视图) · [额度守护](#额度守护) · [面板自定义](#面板自定义) · [模型指纹](#模型指纹)）· [注意事项](#注意事项) · [转载与署名](#转载与署名) · [使用说明](使用说明.md) · [版本记录](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [反馈问题](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
 ### 快速开始
 
 > [!IMPORTANT]
-> **需要代理时**，v1.4.1 可在「设置与更新 → 抽检代理」选择 Windows 系统代理或自定义 HTTP 代理，无需开启 TUN。能直连可跳过。
+> **需要代理时**，可在「设置与更新 → 抽检代理」选择 Windows 系统代理或自定义 HTTP 代理，无需开启 TUN。能直连可跳过。
 
 1. **[下载已发布的 Windows 安装包 · EXE](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest)**：在 **Assets** 里选不带 `delta` 的 Windows x64 安装包。
 2. **安装**：在浏览器按 `Ctrl + J` 找到 `.exe`，双击运行，按默认选项点「安装」→「完成」。
@@ -47,7 +49,7 @@
 
 #### Codex 全局主题
 
-**Windows 正式版** · [查看 v1.4.1 更新说明](https://github.com/zhaotingding/Astra_Take_me_away/releases/tag/v1.4.1)
+**Windows 正式版** · [查看 v1.4.2 更新说明](https://github.com/zhaotingding/Astra_Take_me_away/releases/tag/v1.4.2)
 
 右键浮窗，打开 **外观主题 → Codex 全局主题**。全局主题和浮窗皮肤分别保存，你可以让鱼群游过代码，也可以在星空下放一个海洋浮窗。两种场景都不阻挡点击。下图截自 Windows 版 Codex 的新聊天页，已遮挡个人信息。
 
@@ -66,6 +68,7 @@
 
 1. 首次安装请下载[最新正式版](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest)。已有安装可在 **设置与更新** 中检查更新。
 2. 点击 **海洋世界** 或 **星空典藏** 后，Astra 会备份并应用配色。保存工作后点 **重启 Codex**，或点 **稍后** 保留选择。只在主动选择全局主题时询问。
+   提示框中的 **浮窗背景透明** 默认勾选，适用于全部浮窗皮肤。若背后的文字影响阅读，取消勾选即可，切换主题后也会记住。
 3. 选择 **关闭** 或正常退出 Astra 会自动恢复原配色。若窗口未立即变色，下次打开 Codex 时生效。
 
 </details>
@@ -149,14 +152,14 @@
 
 Monitor live generation speed, context window usage, remaining quota, and model fingerprints right beside Codex Desktop on Windows x64.
 
-**Windows v1.4.1** · [Watch fish swim past your code or turn the whole Codex window into a star map.](#codex-global-themes)
+**Windows v1.4.2** · [Watch fish swim past your code or turn the whole Codex window into a star map.](#codex-global-themes)
 
 **Contents:** [Quick Start](#quick-start) · [UI Preview](#ui-preview) ([Codex global themes](#codex-global-themes) · [Featured themes](#featured-themes) · [Three views](#three-views) · [Quota Guard](#quota-guard) · [Panel Customization](#panel-customization) · [Model Fingerprints](#model-fingerprints)) · [Notes](#notes) · [Attribution & License](#attribution--license) · [User Guide (ZH)](使用说明.md) · [Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
 ### Quick Start
 
 > [!IMPORTANT]
-> **Using a proxy?** In v1.4.1, open **Settings & updates → Probe proxy** to use the Windows system proxy or a custom HTTP proxy without TUN. Skip this if you connect directly.
+> **Using a proxy?** Open **Settings & updates → Probe proxy** to use the Windows system proxy or a custom HTTP proxy without TUN. Skip this if you connect directly.
 
 1. **[Download the published Windows installer · EXE](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest)**: Under **Assets**, choose the Windows x64 installer without `delta` in its name.
 2. **Install**: Press `Ctrl + J` in your browser to locate the `.exe`, double-click it, and keep the default options (**安装 / Install** → **完成 / Finish**).
@@ -183,7 +186,9 @@ Open the [latest release page](https://github.com/zhaotingding/Astra_Take_me_awa
 
 #### Codex global themes
 
-**Windows stable release** · [See what’s new in v1.4.1](https://github.com/zhaotingding/Astra_Take_me_away/releases/tag/v1.4.1)
+**Windows stable release** · [See what’s new in v1.4.2](https://github.com/zhaotingding/Astra_Take_me_away/releases/tag/v1.4.2)
+
+This version follows windows with a bundled Rust collector and automatically falls back to C# on failure. It improves matching for chats with identical titles and speed estimates after long initial waits. No Rust installation is needed.
 
 Right-click the HUD and open **Theme → Codex global theme**. Astra saves the window and HUD themes separately, so you can pair an Ocean panel with a starry sky. Click through either scene as you work. These screenshots show the new chat screen in Codex for Windows with the interface set to Chinese. Personal details are masked.
 
@@ -202,6 +207,7 @@ Right-click the HUD and open **Theme → Codex global theme**. Astra saves the w
 
 1. For a new installation, start with the [latest stable release](https://github.com/zhaotingding/Astra_Take_me_away/releases/latest). Existing users can check for updates in **Settings & updates**.
 2. Selecting Ocean World or Deep Cosmos backs up your original colors and applies the palette. Save your work and choose **Restart Codex**, or select **Later**. Only a manual theme selection shows this prompt.
+   **Transparent HUD background** is on by default for all HUD skins. Clear the checkbox if text underneath makes the HUD hard to read. Astra remembers your choice across themes.
 3. Choose **Off** or quit Astra normally to restore your original colors. If the window stays unchanged, reopen Codex to load them.
 
 </details>

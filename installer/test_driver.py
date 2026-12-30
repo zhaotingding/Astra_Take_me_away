@@ -56,6 +56,8 @@ def observe(hud, root):
                 if button.isVisible() and button.isEnabled():
                     QTest.mouseClick(button, Qt.LeftButton)
         state = dict(pid=os.getpid(), version=release.VERSION, capture=capture, modelbank=modelbank,
+                     capture_backend=hud.capture_diagnostic.get('backend'),
+                     capture_state=hud.capture_diagnostic.get('state'),
                      language=hud.language, beta=hud.beta_updates, pending_probe=hud.install_reason, status=dialog.status.text(), available=hud.update_available, theme=hud.skin,
                      working=dialog.working, installer=dialog.install.isVisible(), encoder=encoder,
                      dubias=(TOOLS/'rerank.dll').is_file() and (TOOLS/'shared_detector.bin').is_file(), visible=dialog.isVisible(),

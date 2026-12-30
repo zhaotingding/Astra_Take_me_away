@@ -47,7 +47,7 @@ Codex 窗口
 | 部分迁移 | Rust 输出窗口事实，Python 决定是否绑定对话、把统计条放在哪里 | [runtime.py](../hud/runtime.py) 的 `_capture_mode` 和 `_route_frame`、[routing.py](../hud/routing.py)、[composer.py](../hud/composer.py)、[message_match.py](../hud/message_match.py) |
 | 已优化，仍用原实现 | 后台取色、星图与海洋缓存、局部动效、测速校准、项目消息索引 | [取色](../hud/transparent.py)、[场景缓存](../hud/global_view.py)、[测速](../hud/turn_stats.py)、[项目匹配](../hud/message_match.py)。这些改进单独评估 |
 
-**运行时确认。** 源码的 [版本配置](../hud/release.py) 默认关闭 Rust 采集，打包时由 [构建脚本](../installer/build.py) 的 `--rust-capture` 启用。仅凭版本号、文件存在或进程名，无法判断当前是否发生过回退。Windows 安装版可在 PowerShell 执行以下只读检查。
+**运行时确认。** 源码的 [版本配置](../hud/release.py) 默认关闭 Rust 采集。自 v1.4.2 正式版起，[构建脚本](../installer/build.py) 默认启用 `--rust-capture`，仅兼容性排查时显式关闭。仅凭版本号、文件存在或进程名，无法判断当前是否发生过回退。Windows 安装版可在 PowerShell 执行以下只读检查。
 
 ```powershell
 $instance = Get-Content "$env:LOCALAPPDATA/Astra_Take_me_away/instance.json" -Raw -Encoding utf8 | ConvertFrom-Json

@@ -65,7 +65,7 @@ def build_capture(work):
 
 
 def build_rust_capture(work):
-    """Opt-in companion. Resolve the executable and notices from this locked build."""
+    """Resolve the collector and notices from the same locked Rust build."""
     manifest = ROOT/'native/Cargo.toml'
     args = ['--locked', '--manifest-path', str(manifest)]
     target = os.environ.get('CARGO_TARGET_DIR') or str(work/'cargo-target')
@@ -99,7 +99,7 @@ def windows_version(version):
     return (*parsed.release, parsed.pre[1] if parsed.pre else 0)
 
 
-def freeze(work, version, test, pub, *, rust_capture=False):
+def freeze(work, version, test, pub, *, rust_capture=True):
     src = work/'src'
     src.mkdir(parents=True, exist_ok=True)
     for file in HUD.glob('*.py'):
@@ -109,6 +109,8 @@ def freeze(work, version, test, pub, *, rust_capture=False):
     channel = (HUD/'release.py').read_text(encoding='utf-8')
     if rust_capture:
         channel = channel.replace('RUST_CAPTURE = False', 'RUST_CAPTURE = True')
+        if 'RUST_CAPTURE = True' not in channel.splitlines():
+            raise RuntimeError('Failed to enable the bundled Rust collector')
     if not test and release.BETA_VERSION.fullmatch(version):
         channel = channel.replace(f"VERSION = '{release.VERSION}'", f"VERSION = '{version}'")
     if test:
@@ -177,6 +179,10 @@ def freeze(work, version, test, pub, *, rust_capture=False):
     if native:
         shutil.copy2(native, app/'_internal/AstraCaptureRust.exe')
         shutil.copy2(work/'Rust.txt', licenses)
+    if rust_capture:
+        for name in ('_internal/AstraCaptureRust.exe', '_internal/AstraCapture.exe', 'licenses/Rust.txt'):
+            if not (app/name).is_file() or not (app/name).stat().st_size:
+                raise RuntimeError('Missing capture component: '+name)
     for name, sha in [('LGPL-3.0-only', 'da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768'),
                       ('GPL-3.0-only', '8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903')]:
         text = work/(name+'.txt')
@@ -281,7 +287,8 @@ def main():
     channel.add_argument('--test-version', help='Isolated loopback test installer only')
     channel.add_argument('--beta-version', help='Signed Beta prerelease, e.g. 1.3.1-beta.1')
     parser.add_argument('--delta-from', action='append', help='Repeat for each source version. First is the legacy delta.')
-    parser.add_argument('--rust-capture', action='store_true', help='Bundle the Rust collector alongside C# fallback')
+    parser.add_argument('--rust-capture', action=argparse.BooleanOptionalAction, default=True,
+                        help='Bundle Rust with C# fallback (default). Disable only for C# diagnostics.')
     args = parser.parse_args()
     test = args.test_version is not None
     version = args.test_version if test else args.beta_version if args.beta_version is not None else release.VERSION
@@ -353,7 +360,7 @@ def main():
         item['deltas'] = deltas
     signature = base64.b64encode(signer.sign(canonical(item))).decode('ascii')
     manifest = json.dumps(dict(release=item, signature=signature), indent=2).encode('ascii')
-    if len(manifest) > 16384:
+    if len(manifest) >= 16384:
         parser.error('Too many sources for the 16 KiB update manifest')
     (target/release.MANIFEST).write_bytes(manifest)
     print(output, item['sha256'])
