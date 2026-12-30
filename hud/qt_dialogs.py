@@ -524,7 +524,7 @@ class SceneRestartDialog(_ScrollableSettings):
         self.footer.addWidget(restart)
 
     def restart(self):
-        error = self.hud.scene_restart.start(self.scene, int(self.winId()), self.target)
+        error = self.hud.scene_restart.start(self.scene, self.target)
         if error:
             self.ui.set(self.status,error)
             self.adjustSize()
