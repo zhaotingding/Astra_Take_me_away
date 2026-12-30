@@ -11,8 +11,10 @@ UUID=re.compile(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',re.I)
 
 UNIQUE_DOCUMENT = '当前文档标题已校验'
 VISIBLE_MESSAGE = '同名对话 · 可见消息已校验'
+VISIBLE_MATCH = '当前项目 · 可见消息已校验'
 DURABLE = 'Durable 对话 · 暂无本地用量数据'
 AMBIGUOUS_HOST = '多个来源待确认 · 请选对话'
+WAITING_LOCAL = '等待当前对话的本地记录'
 
 
 def normalized(value):
@@ -106,7 +108,7 @@ def resolve_thread(frame,sessions,ipc,*,evidence=None):
     if len(matches)==1:
         ident=next(iter(matches))
         return ident,'当前窗口标题已校验'
-    if document or headers:return None,'等待当前对话的本地记录'
+    if document or headers:return None,WAITING_LOCAL
     if len(ids)==1:return next(iter(ids)),'本地 IPC 对话已同步'
     return None,'正在识别当前对话'
 

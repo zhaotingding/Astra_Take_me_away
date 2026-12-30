@@ -29,9 +29,11 @@ def sample_sky(desktop, hwnd, bounds, layer, previous=None):
     x,y,w,h = (bounds[k] for k in ('x','y','width','height'))
 
     def boundary(edge, vertical):
-        # 仅对较亮的深色栏做二分定位。过滤选中行、文字、图片等不可信的采样。
-        if (sum(edge)-sum(body) < 8 or _distance(edge,body) > 24
-                or max(edge)-min(edge) > 12):
+        # 对与正文存在细微色差的深色栏做二分定位。过滤选中行、文字、图片等不可信的采样。
+        distance = _distance(edge, body)
+        delta = sum(edge) - sum(body)
+        if (distance == 0 or distance > 24 or max(edge)-min(edge) > 12
+                or delta < -6 or (distance > 4 and delta < 8)):
             return 0
         extent = h if vertical else w
         lo,hi = (int(.014*h),int(.18*h)) if vertical else (int(.055*w),int(.46*w))

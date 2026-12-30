@@ -22,14 +22,14 @@ from hud_model import (
     build_hud_snapshot, display_options,
 )
 from live import visible_reply
-from message_match import MessageMatch
+from message_match import MessageMatch, VisibleMatch
 from meter import Meter, ROOT
 from placement import OverlayPlacement
 from pricing import PriceCatalog
 from rate_filter import StableRate
 from release import RUST_CAPTURE
 from round_history import RoundBrowser
-from routing import AMBIGUOUS_HOST, DURABLE, IPCMonitor, UNIQUE_DOCUMENT, VISIBLE_MESSAGE, chat_document_title, current_title_matches, needs_chat_selection, resolve_thread
+from routing import AMBIGUOUS_HOST, DURABLE, IPCMonitor, UNIQUE_DOCUMENT, VISIBLE_MATCH, VISIBLE_MESSAGE, WAITING_LOCAL, chat_document_title, current_title_matches, needs_chat_selection, resolve_thread
 from sizing import normalize_scale
 from skins import (
     DEFAULT_GLOBAL_THEME,
@@ -122,6 +122,7 @@ class RuntimeEngine:
         self.catalog_busy = False
         self.catalog_cache = CatalogRefresh(self.meter.home)
         self.message_match = MessageMatch(self.meter.home)
+        self.visible_match = VisibleMatch()
         self.ambiguous_ids = set()
         self.attached = False
         self.manual = False
@@ -986,6 +987,12 @@ class RuntimeEngine:
             return self.message_match.match(candidates, lines, self.log_pool)
 
         ident, reason = resolve_thread(frame, self.sessions, self.ipc, evidence=evidence)
+        if not ident and reason == WAITING_LOCAL:
+            matcher = getattr(self, 'visible_match', None)
+            if matcher and frame.get('text'):
+                matched = matcher.match(frame, self.sessions, getattr(self, 'log_pool', None))
+                if matched:
+                    ident, reason = matched, VISIBLE_MATCH
         if reason in (DURABLE, AMBIGUOUS_HOST):
             self._unavailable_source(reason, frame)
             return
@@ -994,7 +1001,8 @@ class RuntimeEngine:
             self.status = '正在识别当前对话'
         self.route_status = reason
         self.need_headers = reason != UNIQUE_DOCUMENT
-        self.route_source = ('visible-message' if reason == VISIBLE_MESSAGE else
+        self.route_source = ('visible-project' if reason == VISIBLE_MATCH else
+                             'visible-message' if reason == VISIBLE_MESSAGE else
                              'ipc+header' if self.ipc.get('ids') else 'visible-header')
         if (
             not ident
@@ -1301,6 +1309,8 @@ class RuntimeEngine:
         self.notice = None
         self.catalog_cache = CatalogRefresh(self.meter.home)
         self.message_match = MessageMatch(self.meter.home)
+        if hasattr(self, 'visible_match'):
+            self.visible_match.clear()
         self.ambiguous_ids = set()
         self.catalog_busy = False
         self.start_catalog_refresh()
