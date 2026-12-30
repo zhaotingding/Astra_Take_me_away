@@ -576,7 +576,7 @@ def constellation_bar(p, box, percent, ticks, band, t):
     points = sky_points(box, ticks)
     color = t['quota_bar'][band]
     p.setFont(font(9))
-    p.setPen(QColor('#a2bce1'))
+    p.setPen(QColor(t['muted']))
     caption = {5: 'Cassiopeia', 7: 'Ursa Major'}.get(ticks, '')
     if points and points[0].x() - box.left() > 58:
         p.drawText(box.adjusted(5, 0, 0, -4), Qt.AlignLeft | Qt.AlignBottom, caption)
@@ -651,7 +651,7 @@ def polar_dial(p, box, percent, ticks, text, t, rise=1, *, digits=True):
         p.drawEllipse(P(), 20, 7)
         p.restore()
     p.setPen(stroke('#4f73ab', 1))
-    p.setBrush(QColor(ATLAS_NIGHT))
+    p.setBrush(QColor(ATLAS_NIGHT if t['dark'] else t['surface']))
     p.drawEllipse(P(), 17.8, 17.8)
     p.setBrush(Qt.NoBrush)
     p.setPen(stroke(tint('#729ad4', 46), 0.6))

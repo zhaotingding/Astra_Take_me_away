@@ -1219,6 +1219,7 @@ class DisplayDialog(_ScrollableSettings):
 
     def reset(self):
         self.hud.display_options = display_options()
+        self.hud._refresh_acrylic()
         self.hud.select_rate()
         self.apply()
 
@@ -1466,6 +1467,7 @@ class DialogActions:
         self.display_options[key] = checked
         self.save_preferences()
         if key == 'scene_transparent':
+            self._refresh_acrylic()
             self.update()
         elif self.global_view:
             self._sync_global_view()

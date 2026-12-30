@@ -290,13 +290,6 @@ def shell(p, w, h, t, pill, compact, stops):
 
 
 def tile(p, box, t, fill, edge, slot):
-    if t.get('scene_transparent') and fill.alpha() == t['tile_alpha']:
-        # 去掉普通卡片的水色和高光，保留悬停边线及独立的强不一致警示。
-        if edge is not None:
-            p.setPen(stroke(edge, 1))
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(box, 12, 12)
-        return
     if fill.alpha() == t['tile_alpha']:
         # Light translucent panels reveal the rays above, deepening into the reef below.
         fill = QLinearGradient(0, box.top(), 0, box.bottom())
@@ -1097,7 +1090,7 @@ def tide_reading(p, box, percent, text, t, rise, phase):
     stretch = min(1, 24.6 / max(1, span))
     p.scale(stretch, 1)
     p.setFont(f)
-    p.setPen(QColor(NAVY if percent is not None else t['muted']))
+    p.setPen(QColor(NAVY if percent is not None or t['dark'] else t['muted']))
     p.drawText(QRectF(-20, -9, 40, 18), Qt.AlignCenter, text)
     p.restore()
 

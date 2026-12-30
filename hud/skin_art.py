@@ -173,7 +173,8 @@ def pixel_icon(p, kind, center, width, ink):
 
 def tile(p, box, t, fill, edge=None, *, slot=0):
     p.save()
-    style = t['tile_style']
+    # 透明浮窗只在悬停、判定异常时画提示，不再叠各皮肤的模块底板。
+    style = 'star_glass' if t.get('scene_transparent') else t['tile_style']
     if style=='steel':
         steam.plate(p,box,t,fill,edge)
         p.restore()

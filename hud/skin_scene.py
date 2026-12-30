@@ -40,6 +40,16 @@ def trace_surface(path, scale):
     return origin, image
 
 
+def transparent_backdrop(p, w, h, theme, pill):
+    # Windows 会把零 alpha 像素的鼠标事件交给下层。用最低非零值保留拖动和右键。
+    radius = h / 2 if pill else 14
+    p.save()
+    p.setPen(Qt.NoPen)
+    p.setBrush(tint(theme['surface'], 1))
+    p.drawRoundedRect(QRectF(0, 0, w, h), radius, radius)
+    p.restore()
+
+
 class LayerScene:
     """One backing layer for this window, with small animated overlays on the existing timer."""
 
@@ -120,16 +130,8 @@ class LayerScene:
 
     def draw_backdrop(self, p, w, h, t, pill, compact, stops, shell):
         if t.get('scene_transparent'):
-            # Windows 会把零 alpha 像素的鼠标事件交给下层。与输入栏相同，
-            # 留最低非零 alpha 供拖动和右键命中，不降低文字、图标和曲线的透明度。
             self.backdrop = None
-            radius = h / 2 if pill else 14
-            p.save()
-            p.setPen(Qt.NoPen)
-            p.setBrush(tint(t['surface'], 1))
-            p.drawRoundedRect(QRectF(0, 0, w, h), radius, radius)
-            p.restore()
-            return
+            return transparent_backdrop(p, w, h, t, pill)
         scale = p.deviceTransform().m11()
         key = (w, h, scale, pill, compact, stops)
         if pill or w * h * scale * scale > 1250000:

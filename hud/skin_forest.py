@@ -389,7 +389,8 @@ def tree_ring(p, box, percent, text, t, ticks, rise=1):
     p.translate(x, y)
     p.scale(min(1, 26 / max(1, QFontMetricsF(f).horizontalAdvance(text))), 1)
     p.setFont(f)
-    p.setPen(QColor(t['fg']))
+    # 像素表盘本身始终是深色。
+    p.setPen(QColor(t['fg'] if t['dark'] else '#eef9dc'))
     p.drawText(QRectF(-24, -8, 48, 16), Qt.AlignCenter, text)
     p.restore()
 

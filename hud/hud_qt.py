@@ -386,7 +386,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if os.name != 'nt' or not self.isVisible():
             return
         theme = self._active_theme()
-        use_acrylic = (bool(theme.get('acrylic')) and not (self.composer_strip and self._display_state == 'pill')
+        use_acrylic = (bool(theme.get('acrylic')) and not self._transparent_scene()
+                       and not (self.composer_strip and self._display_state == 'pill')
                        and not force_disable and self._morph_anim.state() != QVariantAnimation.Running and self.resize_state is None)
         dpr = max(1.0, float(self.devicePixelRatioF()))
         radius_logical = self._corner_radius()
@@ -876,10 +877,25 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         return base
 
     def _transparent_scene(self):
-        # 仅在同款全局场景实际可见时透出底层，等待配色或切换皮肤时保留可读底色。
+        # 透明由实际显示的全局背景决定，输入栏始终使用原来的反色逻辑。
         return (self.display_options.get('scene_transparent', False)
-                and self.skin == self.global_theme and self.global_view is not None
+                and not (self.composer_strip and self._display_state == 'pill')
+                and self.global_view is not None
                 and self._scene_ready() and self.global_view.isVisible())
+
+    def _frame_theme(self):
+        if not self._transparent_scene():
+            return self._active_theme()
+        # 只替换画在透明层上的配色。保留皮肤的图标、字体、仪表与动画，
+        # 不改变设置窗口、菜单或用户保存的颜色。
+        theme = hud_theme(self.skin)
+        colors = hud_theme(self.global_theme)
+        for key in ('dark','bg','surface','tile','fg','muted','faint','accent','live','ok',
+                    'warn','danger','border','hover_bg','green','quota_text','quota_bar'):
+            theme[key] = colors[key]
+        theme.pop('quota', None)
+        theme['scene_transparent'] = True
+        return theme
 
     def _set_hover(self, inside, force=False):
         if self._press_pos is not None or self._menu_open or self.selector or (inside == self.hover and not force):
@@ -919,6 +935,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 transparent = self._transparent_scene()
                 self._sync_global_view(periodic=True)
                 if transparent != self._transparent_scene():
+                    self._refresh_acrylic()
                     self.update()
             if self.composer_strip and self._display_state == 'pill':
                 self.update_composer_dots(self._paint_snapshot['composer'][2])
@@ -939,7 +956,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 if context_hover or self._compaction_rect.contains(pos):
                     self._update_pointer_target(pos)
             inline = self.composer_strip and self._display_state == 'pill'
-            if self.skin == 'transparent' and not inline and time.monotonic() - self.color_sample_at >= 1.0:
+            if (self.skin == 'transparent' and not inline and not self._transparent_scene()
+                    and time.monotonic() - self.color_sample_at >= 1.0):
                 self._sample_panel_background(allowed)
         else:
             if self.global_view:
@@ -1243,6 +1261,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._sync_global_view()
         else:
             self._release_scene()
+        self._refresh_acrylic()
         self.update()
         return True
 
@@ -1908,13 +1927,12 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         w = QWidget.width(self) / scale
         h = QWidget.height(self) / scale
         snap = self._paint_snapshot
-        theme = self._active_theme()
+        theme = self._frame_theme()
 
         if self._scene:
             if self.skin=='forest' and not (self.composer_strip and self._display_state=='pill'):
                 p.setRenderHint(QPainter.Antialiasing,False)
             if not (self.composer_strip and self._display_state == 'pill'):
-                theme['scene_transparent'] = self._transparent_scene()
                 self._paint_scene(p, event, w, h, snap, theme)
                 return
             theme = hud_theme('obsidian')

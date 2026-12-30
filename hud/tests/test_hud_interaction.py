@@ -351,7 +351,7 @@ class HUDInteractionTests(unittest.TestCase):
                     w.set_view_mode('floating')
                     check_layer(True)
                     w.set_skin('ocean' if skin == 'cosmos' else 'cosmos')
-                    check_layer(False)
+                    check_layer(True)
                     w.set_skin(skin)
                     self.assertTrue(toggle())
                     check_layer(False)
@@ -362,6 +362,41 @@ class HUDInteractionTests(unittest.TestCase):
                 self.assertTrue(read_preferences(w.preferences_path)['display']['scene_transparent'])
                 w.set_global_view(skin)
                 self.assertTrue(toggle())
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows global themes')
+    def test_transparent_hud_all_skins_follow_the_global_background(self):
+        from global_view import PALETTES
+        from skins import SKINS, hud_theme
+        from transparent import contrast
+        w = self.w
+        w._init_demo_data()
+        w.display_options['scene_transparent'] = True
+        for scene, style in [('ocean','light'), ('cosmos','black')]:
+            w.set_global_view(scene)
+            w._scene_style = style
+            with patch.object(w.global_view, 'isVisible', return_value=True):
+                for skin in SKINS:
+                    w.set_skin(skin)
+                    for mode in ('expanded', 'floating'):
+                        with self.subTest(scene=scene, skin=skin, mode=mode):
+                            w.set_view_mode(mode)
+                            w.draw()
+                            self.finish_animation()
+                            image = w.grab().toImage().convertToFormat(QImage.Format_ARGB32)
+                            alpha = bytes(image.constBits())[3::4]
+                            self.assertGreater(alpha.count(1), len(alpha)*.50)
+                            self.assertGreater(alpha.count(255), 100)
+                            self.assertFalse(w._acrylic_active)
+                            theme = w._frame_theme()
+                            self.assertEqual(theme['digit_style'], hud_theme(skin)['digit_style'])
+                            for key in ('fg', 'muted', 'accent'):
+                                self.assertGreaterEqual(contrast(theme[key], PALETTES[scene]['surface']), 4.5)
+                            if mode == 'expanded':
+                                for target in ('model-watch','anttrail','cost-turn'):
+                                    rect = next(r for r,k,_ in w._hit_regions if k == target)
+                                    self.assertEqual(w._hit_test(rect.center())[0], target)
+                    self.assertEqual(w.skin, skin)
+                    self.assertEqual(w.global_theme, scene)
 
     def test_cosmos_panel_and_pill_share_global_black_to_the_bottom(self):
         from PySide6.QtGui import QColor

@@ -625,9 +625,9 @@ def draw_plate(p, box, fill, edge, bolts):
 def chip(p, box, t, color, badge):
     p.save()
     p.setPen(QPen(QColor(IRON if badge else color), 1.3))
-    p.setBrush(QColor(color) if badge else QColor('#c6c5bc'))
+    p.setBrush(QColor(color) if badge else QColor(t['surface'] if t['dark'] else '#c6c5bc'))
     p.drawRect(box.adjusted(0.5, 0.5, -0.5, -0.5))
-    if not badge:
+    if not badge and not t.get('scene_transparent'):
         p.fillRect(box.adjusted(1, 1, -1, -1), grain())
     p.restore()
 
@@ -1192,7 +1192,7 @@ def paint_paper(p, box):
     p.restore()
 
 
-def recorder_axes(p, plot, samples, floor, ceiling):
+def recorder_axes(p, plot, samples, floor, ceiling, *, dark=False):
     # 纵轴用与笔尖相同的速率上下界，横轴不压缩缺测轮次。
     x, y, w, h = plot.getRect()
     bottom = plot.bottom()
@@ -1206,7 +1206,7 @@ def recorder_axes(p, plot, samples, floor, ceiling):
         u = x + w*i/(4*n)
         p.setPen(QPen(tint('#8c4d26', 92 if i%4 == 0 else 51), .7 if i%4 == 0 else .42))
         p.drawLine(P(u, y), P(u, bottom))
-    p.setPen(QPen(QColor('#604329'), .85))
+    p.setPen(QPen(QColor('#d1ba99' if dark else '#604329'), .85))
     p.drawLine(P(x, y-2), P(x, bottom+1))
     p.drawLine(P(x, bottom), P(x+w+1, bottom))
     p.setFont(font(7, QFont.DemiBold))
@@ -1276,8 +1276,8 @@ def recorder_ink(color):
     return QColor.fromHsl(ink.hslHue(), min(82, ink.hslSaturation()), min(65, ink.lightness()))
 
 
-def recorder(p, runs, box, ink, selected, hover, latest, scene, provisional):
-    ink = recorder_ink(ink)
+def recorder(p, runs, box, ink, selected, hover, latest, scene, provisional, theme):
+    ink = QColor(ink) if theme['dark'] else recorder_ink(ink)
     bottom = box.bottom() - 6
     rod = box.right() - 14
     rail = QRectF(rod - 1.6, box.top() + 6, 3.4, box.height() - 12)
@@ -1318,7 +1318,8 @@ def recorder(p, runs, box, ink, selected, hover, latest, scene, provisional):
     else:
         gear(p, center, 7.8, 9)
 
-    p.drawPixmap(box.topLeft(), recorder_glass(box.width(), box.height()))
+    if not theme.get('scene_transparent'):
+        p.drawPixmap(box.topLeft(), recorder_glass(box.width(), box.height()))
 
 
 def piston(p, x, y, w, percent, count, band, color):
@@ -1435,7 +1436,7 @@ def icon(p, kind, center, size, ink=None, now=0):
         for angle in (45, -45):
             p.save()
             p.rotate(angle)
-            p.setPen(QPen(QColor('#353636'), 2.7, Qt.SolidLine, Qt.RoundCap))
+            p.setPen(QPen(QColor(ink or '#353636'), 2.7, Qt.SolidLine, Qt.RoundCap))
             p.drawLine(P(-7, 0), P(7, 0))
             for x in (-7, 7):
                 p.drawEllipse(P(x, 0), 1.1, 1.6)
@@ -1503,13 +1504,14 @@ class Scene(LayerScene):
         self.draw_backdrop(p, w, h, t, pill, compact, (), shell)
         if pill or compact:
             return
-        if layout.quota_title.height:
+        clear = t.get('scene_transparent')
+        if layout.quota_title.height and not clear:
             title = QRectF(15, layout.quota_title.top - 3, 145, 21)
             patina = QLinearGradient(title.topLeft(), title.topRight())
             for pos, a in ((0, 0), (0.14, 54), (0.65, 99), (0.99, 0)):
                 patina.setColorAt(pos, tint('#dfd6c9', a))
             p.fillRect(title, patina)
-        if layout.quotas.height:
+        if layout.quotas.height and not clear:
             panel = QRectF(60, layout.quotas.top - 3, w - 75, layout.quotas.height + 2)
             plate(p, panel, t, None, bolts=False)
         if layout.cost_title.height or layout.ant_footer.height:
@@ -1525,6 +1527,9 @@ class Scene(LayerScene):
                          lambda painter, now: movement(painter, origin, self.angle))
             else:
                 movement(p, origin, self.angle)
+            if clear:
+                clockwork_ant(p, P(w-34, top+20))
+                return
             # 铭牌与表壳共用拉丝钢面，单独绘制黄铜蚂蚁，避免锈斑覆盖入口。
             plate_box = QRectF(64, top - 1, w - 78, 44)
             p.save()
