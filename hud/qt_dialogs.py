@@ -512,6 +512,12 @@ class SceneRestartDialog(_ScrollableSettings):
         self.status = QLabel('请先保存工作。现在重启 Codex 应用主题？')
         self.status.setWordWrap(True)
         self.body.addWidget(self.status)
+        self.transparent_box = ThemeCheckBox('浮窗背景透明')
+        self.transparent_box.setCursor(Qt.PointingHandCursor)
+        self.transparent_box.setMinimumHeight(24)
+        self.transparent_box.setChecked(hud.display_options.get('scene_transparent', True))
+        self.transparent_box.clicked.connect(lambda checked: hud._set_scene_option('scene_transparent', checked))
+        self.body.addWidget(self.transparent_box, 0, Qt.AlignLeft)
         later = QPushButton('稍后')
         later.setDefault(True)
         later.clicked.connect(self.reject)
@@ -1219,7 +1225,7 @@ class DisplayDialog(_ScrollableSettings):
 
     def reset(self):
         self.hud.display_options = display_options()
-        self.hud._refresh_acrylic()
+        self.hud._sync_scene_transparency()
         self.hud.select_rate()
         self.apply()
 
@@ -1463,12 +1469,18 @@ class DialogActions:
         if accepted and not self.closed:
             self.close(manual=True)
 
+    def _sync_scene_transparency(self):
+        # 对话框非模态，打开期间右键菜单和恢复默认值也能改变同一项。
+        if self.restart_dialog:
+            self.restart_dialog.transparent_box.setChecked(self.display_options.get('scene_transparent', True))
+        self._refresh_acrylic()
+        self.update()
+
     def _set_scene_option(self, key, checked):
         self.display_options[key] = checked
         self.save_preferences()
         if key == 'scene_transparent':
-            self._refresh_acrylic()
-            self.update()
+            self._sync_scene_transparency()
         elif self.global_view:
             self._sync_global_view()
 
@@ -1602,10 +1614,10 @@ class DialogActions:
             if (self.meter.data / BACKUP).is_file() and not self.scene_restart.managed:
                 scenes.addAction('恢复原配色…').triggered.connect(lambda: self._show_scene_palette(restore=True))
             if self.global_view:
-                for key, label, default in (('scene_transparent','浮窗背景透明',False), ('global_motion','全局动效',True)):
+                for key, label in (('scene_transparent','浮窗背景透明'), ('global_motion','全局动效')):
                     option = scenes.addAction(label)
                     option.setCheckable(True)
-                    option.setChecked(self.display_options.get(key, default))
+                    option.setChecked(self.display_options.get(key, True))
                     option.triggered.connect(lambda checked, name=key: self._set_scene_option(name, checked))
                 performance = scenes.addMenu('性能模式')
                 modes = QActionGroup(performance)

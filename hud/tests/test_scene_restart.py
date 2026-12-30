@@ -305,6 +305,38 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(set(buttons),{self.w.ui('稍后'),self.w.ui('重启 Codex')})
         QTest.mouseClick(buttons[self.w.ui(label)],Qt.LeftButton)
 
+    def test_restart_checkbox_remembers_opt_out_and_tracks_the_menu(self):
+        from skins import read_preferences
+        from hud_model import display_options
+        self.assertNotIn('scene_transparent', display_options({}))
+        self.select_theme('星空典藏')
+        box = self.w.restart_dialog.transparent_box
+        self.assertEqual(box.text(), self.w.ui('浮窗背景透明'))
+        self.assertTrue(box.isChecked())
+        QTest.mouseClick(box, Qt.LeftButton)
+        self.assertFalse(box.isChecked())
+        self.assertFalse(read_preferences(self.w.preferences_path)['display']['scene_transparent'])
+        self.press_restart_dialog('稍后')
+        self.select_theme('关闭')
+        self.select_theme('海洋世界')
+        box = self.w.restart_dialog.transparent_box
+        self.assertFalse(box.isChecked())
+        self.select_theme('浮窗背景透明')
+        self.assertTrue(box.isChecked())
+        self.press_restart_dialog('稍后')
+        self.assertTrue(read_preferences(self.w.preferences_path)['display']['scene_transparent'])
+        self.proc.request_exit.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_restart_button_does_not_reset_transparency(self):
+        from skins import read_preferences
+        self.select_theme('海洋世界')
+        self.assertTrue(self.w.restart_dialog.transparent_box.isChecked())
+        QTest.mouseClick(self.w.restart_dialog.transparent_box, Qt.LeftButton)
+        self.press_restart_dialog('重启 Codex')
+        self.proc.request_exit.assert_called_once()
+        self.assertFalse(read_preferences(self.w.preferences_path)['display']['scene_transparent'])
+
     def test_both_menu_choices_and_reselect_offer_once_but_never_auto_quit(self):
         for label in ('星空典藏','星空典藏','海洋世界','海洋世界'):
             self.select_theme(label)

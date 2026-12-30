@@ -327,8 +327,9 @@ def display_options(raw=None):
         options['rate_mode'] = 'total'
     if raw.get('sky_labels') is True:
         options['sky_labels'] = True
-    if raw.get('scene_transparent') is True:
-        options['scene_transparent'] = True
+    # 只有明确选择过才写入，取消勾选也要保留。
+    if isinstance(raw.get('scene_transparent'), bool):
+        options['scene_transparent'] = raw['scene_transparent']
     if raw.get('scene_quality') in ('quality','eco'):
         options['scene_quality'] = raw['scene_quality']
     if raw.get('manage_scene_palette') is True:

@@ -878,7 +878,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
 
     def _transparent_scene(self):
         # 透明由实际显示的全局背景决定，输入栏始终使用原来的反色逻辑。
-        return (self.display_options.get('scene_transparent', False)
+        return (self.display_options.get('scene_transparent', True)
                 and not (self.composer_strip and self._display_state == 'pill')
                 and self.global_view is not None
                 and self._scene_ready() and self.global_view.isVisible())

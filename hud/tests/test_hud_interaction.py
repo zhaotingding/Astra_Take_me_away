@@ -303,9 +303,10 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertFalse(w._activity_timer.isActive())
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows global themes')
-    def test_global_theme_transparent_panel_and_pill_are_opt_in(self):
+    def test_global_theme_transparent_panel_and_pill_default_and_opt_out(self):
         w = self.w
         w._init_demo_data()
+        self.assertNotIn('scene_transparent', w.display_options)
 
         def toggle():
             menu = w._build_context_menu()
@@ -338,6 +339,9 @@ class HUDInteractionTests(unittest.TestCase):
                 w.set_global_view(skin)
                 w._scene_style = style
                 with patch.object(w.global_view, 'isVisible', return_value=True), patch.object(w, '_sync_global_view'):
+                    check_layer(True)
+                    self.assertTrue(toggle())
+                    self.assertFalse(read_preferences(w.preferences_path)['display']['scene_transparent'])
                     check_layer(False)
                     self.assertFalse(toggle())
                     self.assertTrue(read_preferences(w.preferences_path)['display']['scene_transparent'])
@@ -361,7 +365,6 @@ class HUDInteractionTests(unittest.TestCase):
                 check_layer(False)
                 self.assertTrue(read_preferences(w.preferences_path)['display']['scene_transparent'])
                 w.set_global_view(skin)
-                self.assertTrue(toggle())
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows global themes')
     def test_transparent_hud_all_skins_follow_the_global_background(self):
