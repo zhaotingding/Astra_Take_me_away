@@ -51,7 +51,7 @@ from qt_controls import GITHUB_LIGHT, GITHUB_DARK, apply_skin_controls, TabButto
 from accounts import GUARD_ACTIONS, GUARD_PERIODS, POLL_SECONDS
 from hud_model import (COMPACTION_LIMITS, MAX_COMPACTION_LIMIT, DISPLAY_GROUPS, GREEN, PACE_LABELS, PHRASE_LIMIT, VIEW_MODES,
                        display_options, quota_alert_level, quota_color, short_duration, trend_color)
-from native_window import configure_hwnd
+from native_window import configure_hwnd, sync_dark_frame
 from durable import read_snapshot
 from skins import GLOBAL_THEMES, SKINS, SKIN_GROUPS
 import skin_ocean as ocean
@@ -434,6 +434,7 @@ class _ScrollableSettings(QDialog):
         self.windowHandle().screenChanged.connect(self._screen_changed)
 
     def scroll_style(self, t):
+        sync_dark_frame(int(self.winId()), bool(t.get('dark')))
         margin = 2 if t['shell'] == 'forest' else 0
         self.layout().setContentsMargins(margin, 0, margin, 0)
         return f"""
@@ -1430,6 +1431,7 @@ class DialogActions:
     def _confirm_exit(self):
         theme = self._active_theme()
         dialog = QDialog(self, Qt.Dialog | Qt.WindowStaysOnTopHint)
+        sync_dark_frame(int(dialog.winId()), bool(theme.get('dark')))
         dialog.setWindowTitle(self.ui('退出 Astra'))
         dialog.setStyleSheet(f'''
             QDialog {{background:{theme['surface']};{dialog_edge(theme)}}}
@@ -1487,6 +1489,7 @@ class DialogActions:
     def _sky_location(self):
         theme = self._active_theme()
         dialog = QDialog(self, Qt.Dialog | Qt.WindowStaysOnTopHint)
+        sync_dark_frame(int(dialog.winId()), bool(theme.get('dark')))
         dialog.setWindowTitle(self.ui('星图观测地'))
         dialog.setStyleSheet(f"""
             QDialog {{background:{theme['surface']};{dialog_edge(theme)}}}

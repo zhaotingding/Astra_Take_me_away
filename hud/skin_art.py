@@ -6,20 +6,25 @@ import skin_industrial as steam
 import skin_cosmos as cosmos
 from skin_scene import remaining_arcs, tint
 import math
+import re
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainterPath, QPen, QPolygonF
 
 
-def dialog_edge(theme, default=''):
-    return {
+def dialog_edge(theme, default='', *, frameless=False):
+    edge = {
         'forest': 'border:2px solid #45945c;border-radius:0px;',
-        'cosmos': 'border:1px solid rgba(157,184,219,0.32);border-radius:12px;',
+        'cosmos': 'border:1px solid rgba(133,167,220,0.22);border-radius:12px;',
         'ocean': 'border:1px solid rgba(11,111,168,0.35);border-radius:14px;',
         'pop': 'border:2px solid #161822;border-radius:10px;',
         'chamfer': 'border:1px solid #24738a;border-radius:4px;',
         'industrial': 'border:2px solid #474947;border-radius:3px;',
     }.get(theme.get('shell'), default)
+    if not frameless and edge:
+        # 原生有框 QDialog 为直角非透明窗口，保留直角避免四角内缩弧线与底层露白。
+        return re.sub(r'border-radius:\d+px;', 'border-radius:0px;', edge)
+    return edge
 
 
 def cut_box(rect, cut):

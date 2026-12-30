@@ -116,11 +116,12 @@ def night_sky(p, w, bottom):
 
 
 def moonlit_frame(p, w, h, radius):
+    # 纯黑底色下压低外框亮度与色温，避免在面板四周形成刺眼白边。
     p.setBrush(Qt.NoBrush)
-    for inset, strength in ((0.95, 1), (3.4, 0.36)):
+    for inset, strength in ((0.95, 1), (3.4, 0.32)):
         rim = QLinearGradient(0, 0, 0, h)
-        for stop, alpha in ((0, 205), (0.13, 103), (0.63, 46), (1, 30)):
-            rim.setColorAt(stop, tint('#d1e5ff', int(alpha * strength)))
+        for stop, alpha in ((0, 72), (0.18, 48), (0.65, 30), (1, 20)):
+            rim.setColorAt(stop, tint(ICE, int(alpha * strength)))
         p.setPen(QPen(rim, 0.9))
         p.drawRoundedRect(QRectF(inset, inset, w - 2 * inset, h - 2 * inset), radius - inset, radius - inset)
 
@@ -135,7 +136,7 @@ def shell(p, w, h, t, pill, _compact, _stops):
     if pill:
         for x in (6, w - 6):
             star(p, P(x, h / 2), 2.3, t['accent'])
-        p.strokePath(path, stroke(tint(ICE, 136), 1))
+        p.strokePath(path, stroke(tint(ICE, 76), 1))
     else:
         night_sky(p, w, h)
         moonlit_frame(p, w, h, radius)

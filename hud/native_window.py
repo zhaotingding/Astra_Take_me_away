@@ -148,6 +148,22 @@ def show_overlay(root):
     return show_hwnd_noactivate(handle)
 
 
+def sync_dark_frame(handle, dark):
+    """Sync Windows 10/11 native DWM caption and frame border with dialog dark/light theme."""
+    if os.name != 'nt' or not handle:
+        return False
+    try:
+        dwm = windows_dll('dwmapi')
+        dwm.DwmSetWindowAttribute.argtypes = [
+            wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD
+        ]
+        dwm.DwmSetWindowAttribute.restype = ctypes.HRESULT
+        flag = ctypes.c_int(1 if dark else 0)
+        return dwm.DwmSetWindowAttribute(int(handle), 20, ctypes.byref(flag), ctypes.sizeof(flag)) == 0
+    except OSError:
+        return False
+
+
 def apply_acrylic(handle, enabled, tint_abgr=0xB8121620, width=0, height=0, radius=0):
     """Apply or clear Windows 10/11 Acrylic frosted glass on a native HWND.
 

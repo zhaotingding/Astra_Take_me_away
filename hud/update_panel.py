@@ -8,6 +8,7 @@ from urllib.error import HTTPError
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QProgressBar, QPushButton, QVBoxLayout)
+from native_window import sync_dark_frame
 import release
 from skin_art import dialog_edge
 from qt_controls import apply_skin_controls, ChoiceBox, HelpDot, control_styles
@@ -349,6 +350,7 @@ class Settings(QDialog):
     def apply_theme(self):
         self.theme.setCurrentIndex(self.theme.findData(self.hud.skin))
         t = self.hud._active_theme()
+        sync_dark_frame(int(self.winId()), bool(t.get('dark')))
         self._capture_theme = None
         self.setStyleSheet(f"""
             QDialog {{background:{t['surface']};{dialog_edge(t)}}}

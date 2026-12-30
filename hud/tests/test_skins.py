@@ -584,6 +584,26 @@ class QtViewModeStateTests(unittest.TestCase):
                 w.deleteLater()
                 app.sendPostedEvents(None, QEvent.DeferredDelete)
 
+    def test_cosmos_frame_and_dialog_edges_avoid_bright_white_rims(self):
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtWidgets import QApplication
+        from skin_art import dialog_edge
+        from skin_cosmos import shell
+        QApplication.instance() or QApplication([])
+        for skin in ('cosmos', 'ocean', 'pop', 'cyber', 'industrial', 'forest'):
+            theme = hud_theme(skin)
+            self.assertIn('border-radius:0px;', dialog_edge(theme))
+            if skin != 'forest':
+                self.assertNotIn('border-radius:0px;', dialog_edge(theme, frameless=True))
+        t = hud_theme('cosmos')
+        im = QImage(376, 596, QImage.Format_RGB32)
+        im.fill(0xff000003)
+        with QPainter(im) as p:
+            p.setRenderHint(QPainter.Antialiasing)
+            shell(p, 376, 596, t, False, False, ())
+        top_edge = [max(im.pixelColor(x, 1).getRgb()[:3]) for x in range(30, 346)]
+        self.assertLess(max(top_edge), 95)
+
 
 class TkMotionTests(unittest.TestCase):
     def test_final_speed_stays_still_and_running_motion_does_not_change_rate(self):

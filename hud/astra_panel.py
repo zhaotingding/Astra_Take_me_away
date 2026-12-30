@@ -1753,7 +1753,7 @@ class ModelPanel(QDialog):
         self.rendered = None
         surface, tile, fg, muted = (t[k] for k in ('surface', 'tile', 'fg', 'muted'))
         accent, edge = t['accent'], t['dim']
-        outline = dialog_edge(t, f'border:1px solid {edge};border-radius:15px;')
+        outline = dialog_edge(t, f'border:1px solid {edge};border-radius:15px;', frameless=True)
         self.setStyleSheet(f"""
             QWidget {{font-family: "Microsoft YaHei UI"; font-size: 12px; color:{fg};}}
             QWidget#shell {{background:{surface}; {outline}}}
