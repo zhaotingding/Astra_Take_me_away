@@ -404,7 +404,7 @@ def stamped_label(text, face, rgb, w, h, flags, scale):
             q.fillRect(rect, color)
         return result
 
-    bevel = 0.52 if face.pixelSize() >= 13 else 0.2
+    bevel = 0.65 if face.pixelSize() >= 13 else 0.46
     d = P(bevel * 0.7, bevel)
     c = QColor.fromRgba(rgb)
     metal_ink = c.darker(117 if c.saturation() > 98 else 142)
@@ -432,7 +432,7 @@ class StampedPainter(QPainter):
         if len(args) == 3 and isinstance(args[0], QRectF):
             rect, flags, text = args
             color = self.pen().color()
-            if self.font().pixelSize() >= 13 and not rect.isEmpty() and color.lightness() < 130 and rect.height() <= 58 and rect.width() <= 330:
+            if not rect.isEmpty() and color.lightness() < 130 and rect.height() <= 58 and rect.width() <= 330:
                 scale = self.deviceTransform().m11()
                 pix = stamped_label(
                     text,
@@ -635,8 +635,8 @@ def scuff(p, x, y, dx, dy, depth):
 
 def brass(box):
     g = QLinearGradient(box.topLeft(), box.bottomRight())
-    for stop, color in ((0, '#56391f'), (.26, '#bd9355'), (.42, '#f5db9c'),
-                        (.58, '#8d6336'), (.83, '#c8a165'), (1, '#513620')):
+    for stop, color in ((0, '#795022'), (.26, '#e5b867'), (.42, '#fff2bb'),
+                        (.58, '#ad7736'), (.83, '#e3ba73'), (1, '#735022')):
         g.setColorAt(stop, QColor(color))
     return g
 
@@ -667,11 +667,11 @@ def patina():
 def brushed_steel(p, box, name, source):
     p.save()
     g = QLinearGradient(box.topLeft(), box.bottomRight())
-    for pos, color in ((0, '#998e79'), (.22, '#d5cbb2'), (.43, '#aba699'),
-                       (.72, '#c9bfa7'), (1, '#898275')):
+    for pos, color in ((0, '#b2afa5'), (.22, '#e8e4d6'), (.43, '#c4c5be'),
+                       (.72, '#e1ded4'), (1, '#aaa9a3')):
         g.setColorAt(pos, QColor(color))
     p.fillRect(box, g)
-    p.setOpacity(.21)
+    p.setOpacity(.27)
     p.drawImage(box, steel_texture(name), source)
     p.setOpacity(1)
     p.fillRect(box, patina())
@@ -688,12 +688,10 @@ def shell(p, w, h, t, pill, compact, stops):
     if not pill:
         rim = outer.adjusted(3, 3, -3, -3)
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor('#39332a'), 5.4))
+        p.setPen(QPen(QColor('#514636'), 2))
         p.drawRoundedRect(rim, 3, 3)
         p.setPen(QPen(QBrush(brass(rim)), 1.2))
         p.drawRoundedRect(rim, 3, 3)
-        p.setPen(QPen(tint('#463421',170),.6))
-        p.drawRoundedRect(rim.adjusted(4,4,-4,-4),2,2)
         for x in (8, w - 8):
             for y in (8, h - 8):
                 bolt(p, x, y, 2.65)
@@ -702,122 +700,112 @@ def shell(p, w, h, t, pill, compact, stops):
     p.restore()
 
 
-def bakelite(rect):
-    # 边缘保留胶木在抛光后形成的窄亮线，中心压暗。
-    g = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-    for pos, ink in (
-        (0, '#171411'),
-        (0.045, '#75604c'),
-        (0.10, '#362b24'),
-        (0.60, '#241d1a'),
-        (0.94, '#433428'),
-        (1, '#130f0c'),
-    ):
-        g.setColorAt(pos, QColor(ink))
-    return g
+# 机芯采用同一模数，每枚轮的节圆半径为齿数的一半。
+TRAIN = ((13, 13, 24, 0), (33, 13, 16, 0.5), (33, 31, 20, 0), (17, 31, 12, 0.5), (47, 13, 12, 0))
 
 
-def knurl(p, radius, count):
-    # 在静态底图上刻出滚花，避免动画帧重复绘制整圈。
-    p.save()
-    for i in range(count):
-        p.setPen(QPen(tint('#392415', 185), 0.52))
-        p.drawLine(P(0, -radius), P(0.28, 1.9 - radius))
-        p.setPen(QPen(tint('#f6dfa6', 150), 0.38))
-        p.drawLine(P(0.66, -radius), P(0.94, 1.9 - radius))
-        p.rotate(360 / count)
-    p.restore()
-
-
-def telegraph(p, rect, code, fast):
-    # 保留状态文字，操纵杆的槽位只跟随已知状态，不从 tok/s 猜测订阅档位。
-    angle = {
-        'error': -66,
-        'timeout': -66,
-        'warning': -66,
-        'waiting': -34,
-        'loading': -34,
-        'tool': 66,
-        'running': 48 if fast else 25,
-    }.get(code, 0)
-    p.save()
-    p.setPen(QPen(QColor('#352419'), 1))
-    p.setBrush(brass(rect))
-    p.drawRoundedRect(rect, 3, 3)
-    p.setBrush(bakelite(rect))
-    p.drawRoundedRect(rect.adjusted(1.6, 1.6, -1.6, -1.6), 2, 2)
-    p.translate(rect.left() + 16, rect.bottom() - 4)
-    p.setBrush(Qt.NoBrush)
-    for a, c in (
-        (-67, '#c45a47'),
-        (-33, '#c19c61'),
-        (0, '#e4daba'),
-        (25, '#729b81'),
-        (48, '#79af92'),
-        (67, '#ba9250'),
-    ):
-        p.setPen(QPen(QColor(c), 2.6))
-        p.drawLine(dial_vector(a) * 8.5, dial_vector(a) * 11)
-    axis = dial_vector(angle)
-    p.setPen(QPen(QColor('#f0cf87'), 1.6))
-    p.drawLine(P(), axis * 10)
-    p.setBrush(QColor('#9e3822'))
-    p.setPen(QPen(QColor('#ffe0a7'), 0.8))
-    p.drawEllipse(axis * 10, 2, 2)
-    bolt(p, 0, 0, 1.95)
-    p.restore()
-
-
-@lru_cache(maxsize=1)
-def disc_case():
-    tile = QPixmap(162, 132)
-    tile.setDevicePixelRatio(3)
+@lru_cache(maxsize=4)
+def wheel_tile(teeth):
+    r = teeth / 2
+    side = int(r) + 2
+    tile = QPixmap(side * 8, side * 8)
+    tile.setDevicePixelRatio(4)
     tile.fill(Qt.transparent)
+    path = QPainterPath()
+    for i in range(teeth):
+        for u, dr in ((-.5, -.95), (-.30, -.95), (-.16, .8), (.16, .8), (.30, -.95)):
+            a = math.tau * (i+u) / teeth
+            pt = P(math.cos(a)*(r+dr), math.sin(a)*(r+dr))
+            (path.lineTo if path.elementCount() else path.moveTo)(pt)
+    path.closeSubpath()
+    path.addEllipse(P(), r*.70, r*.70)
     with QPainter(tile) as p:
         p.setRenderHint(QPainter.Antialiasing)
-        box = QRectF(1, 1, 52, 42)
-        p.setPen(QPen(QColor('#423021'), 1))
-        p.setBrush(bakelite(box))
-        p.drawRoundedRect(box, 5, 5)
+        p.translate(side, side)
+        alloy = metal(path.boundingRect()) if teeth == 16 else brass(path.boundingRect())
+        p.strokePath(path, QPen(QColor('#261b0b'), .75))
+        p.fillPath(path, alloy)
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QBrush(brass(box)), 0.75))
-        p.drawRoundedRect(box.adjusted(2, 2, -2, -2), 3, 3)
-        p.setPen(QColor('#e9cea1'))
-        p.setFont(font(8, QFont.Bold, 'Georgia'))
-        p.drawText(QRectF(0, 3, 54, 11), Qt.AlignCenter, 'U.S.D.')
-        for x in (7, 47):
-            bolt(p, x, 8, 1.65)
-        p.setPen(QPen(QColor('#9a8157'), 0.65))
-        p.setBrush(QColor('#100f0d'))
-        p.drawRoundedRect(QRectF(5, 14, 44, 17), 2, 2)
-        p.fillRect(QRectF(25, 15, 4, 14), metal(box, True))
-        p.setPen(QPen(QColor('#d1b07b'), 0.8))
-        for i in range(11):
-            x = 10 + i * 3.4
-            p.drawLine(P(x, 34), P(x, 38 if i % 5 == 0 else 36))
+        p.setPen(QPen(tint('#fff1bd', 205), .35))
+        p.drawEllipse(P(), r*.79, r*.79)
+        p.setPen(QPen(QBrush(alloy), r*.13))
+        for _ in range(6):
+            p.drawLine(P(), P(r*.76, 0))
+            p.rotate(60)
+        p.setBrush(alloy)
+        p.setPen(QPen(QColor('#4d341a'), .5))
+        p.drawEllipse(P(), r*.29, r*.29)
     return tile
 
 
-def meter_disc(p, origin, angle):
-    # 从斜上方看铝盘。刻线和朱红标记沿椭圆运动，背面的侧壁被盘面遮住。
+@lru_cache(maxsize=1)
+def movement_window():
+    # 沿钢板下沿铣开缺口，露出半藏在外壳下的轮组，左侧和底部与机箱接缝齐平。
+    cut = QPainterPath(P(-4, 10))
+    cut.lineTo(6, 10)
+    cut.cubicTo(16, 10, 13, 1, 24, 1)
+    cut.lineTo(34, 1)
+    cut.cubicTo(45, 1, 37, 12, 50, 14)
+    cut.lineTo(54, 14)
+    cut.lineTo(54, 22)
+    cut.cubicTo(39, 26, 49, 38, 34, 40)
+    cut.cubicTo(28, 40, 27, 43, 27, 46)
+    cut.lineTo(14, 46)
+    cut.cubicTo(14, 35, 7, 34, -4, 33)
+    cut.closeSubpath()
+    return cut
+
+
+def movement(p, origin, angle):
     p.save()
-    p.translate(origin + P(27, 21))
-    p.setBrush(metal(QRectF(-20, -4, 40, 12)))
-    p.setPen(QPen(QColor('#080704'), 0.6))
-    p.drawEllipse(QRectF(-20, -1, 40, 8))
-    p.setPen(Qt.NoPen)
-    p.drawRect(QRectF(-20, 0, 40, 3))
-    p.setBrush(metal(QRectF(-20, -5, 40, 10)))
-    p.drawEllipse(P(), 20, 4)
-    for i in range(24):
-        a = math.radians(angle + i * 15)
-        x, y = math.sin(a), math.cos(a)
-        marker = i == 0
-        p.setPen(QPen(QColor('#a52213' if marker else '#514537'), 2.6 if marker else 0.55))
-        p.drawLine(P(x * (6 if marker else 16), y * (1.2 if marker else 3.2)), P(x * 20, y * 4))
-        if marker and y > 0:
-            p.drawLine(P(x * 20, y * 4), P(x * 20, y * 4 + 2.9))
-    bolt(p, 0, 0, 2.25)
+    p.translate(origin)
+    cut = movement_window()
+    p.setClipPath(cut, Qt.IntersectClip)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    for x, y, teeth, phase in TRAIN:
+        p.save()
+        p.translate(x, y)
+        p.rotate(((-1 if phase else 1) * angle * 24 + 360 * phase) / teeth)
+        tile = wheel_tile(teeth)
+        side = tile.width() / (2 * tile.devicePixelRatio())
+        p.drawPixmap(P(-side, -side), tile)
+        p.restore()
+    # 蓝钢游丝和摆轮嵌在大轮内，跟随现有机芯时钟往复摆动。
+    p.save()
+    p.translate(13,13)
+    p.rotate(38*math.sin(math.radians(angle*12)))
+    p.setPen(QPen(QColor('#9ab7cf'),.55))
+    p.setBrush(Qt.NoBrush)
+    for i in range(3):
+        r = 4 + 1.3*i
+        p.drawArc(QRectF(-r,-r,2*r,2*r),20*16,315*16)
+    p.setPen(QPen(QColor('#dac089'),1.2))
+    p.drawLine(P(-8,0),P(8,0))
+    p.restore()
+    # 桥板固定在机壳上，不随轮组旋转。
+    bridge = QPainterPath(P(0, 7))
+    bridge.cubicTo(13, 6, 9, 19, 21, 20)
+    bridge.cubicTo(31, 21, 26, 33, 44, 34)
+    p.strokePath(bridge.translated(0, 1), QPen(tint('#070a0d', 198), 4.8))
+    p.strokePath(bridge, QPen(QBrush(metal(bridge.boundingRect())), 3.4))
+    p.strokePath(bridge.translated(0, -.7), QPen(tint('#fff5d4', 182), .55))
+    for x, y, teeth, _ in TRAIN:
+        if teeth >= 20:
+            p.setPen(QPen(QColor('#6c4e23'), .55))
+            p.setBrush(brass(QRectF(x-3, y-3, 6, 6)))
+            p.drawEllipse(P(x,y), 3, 3)
+            p.setBrush(QColor('#842038'))
+            p.drawEllipse(P(x,y), 1.64, 1.64)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor('#ffc0ae'))
+            p.drawEllipse(P(x-.6, y-.7), .54, .54)
+        else:
+            p.setPen(QPen(QColor('#a8bdc8'),.45))
+            p.setBrush(QColor('#18334a'))
+            p.drawEllipse(P(x,y),1.85,1.85)
+            p.drawLine(P(x-1,y+.7),P(x+1,y-.7))
+    p.fillPath(cut,tint('#1e2429',48))
+    p.strokePath(cut, QPen(tint('#080808', 160), 3.5))
     p.restore()
 
 
@@ -1027,16 +1015,16 @@ def gauge_face(ticks):
         p.setPen(QPen(QColor('#423925'), .9))
         p.setBrush(brass(frame))
         p.drawRoundedRect(frame, 4, 4)
-        p.setBrush(QColor('#ddd1b1'))
+        p.setBrush(QColor('#222728'))
         p.setPen(QPen(QColor('#fff2bd'), .6))
         p.drawRoundedRect(frame.adjusted(1.6, 1.6, -1.6, -1.6), 3, 3)
         p.fillRect(QRectF(-18.5, -15.6, 5.5, 31.2), QColor('#080e10'))
         for i in range(2*ticks+1):
             y = 15 - 15*i/ticks
-            p.setPen(QPen(QColor('#563619' if not i%2 else '#78643e'), .86 if not i%2 else .5))
+            p.setPen(QPen(QColor('#f2d397' if not i%2 else '#878273'), .86 if not i%2 else .5))
             p.drawLine(P(-12.6, y), P(-9 if not i%2 else -11, y))
         for y in (-11, 11):
-            p.setPen(QPen(QColor('#755537'), .7))
+            p.setPen(QPen(QColor('#98805a'), .7))
             p.drawLine(P(-6, y), P(16, y))
             bolt(p, 5, y, 1.9)
         p.setBrush(Qt.NoBrush)
@@ -1208,13 +1196,11 @@ def paint_paper(p, box):
             scuff(p, pt.x(), pt.y(), rng.uniform(-14,14), rng.uniform(-13,13), 42)
     for dy in (y, y+h-5):
         p.fillRect(QRectF(x, dy, w, 5), tint('#896031', 62))
+        for a in range(12, int(w)-8, 12):
+            p.fillRect(QRectF(x+a, dy+1.5, 2.6, 2.3), QColor('#61462d'))
     for a in (x, x+w-6):
         roller = QRectF(a, y, 6, h)
         p.fillRect(roller, metal(roller, True))
-        for v in (y+1,y+h-7):
-            collar=QRectF(a-.5,v,7,6)
-            p.fillRect(collar,brass(collar))
-            bolt(p,a+3,v+3,1.7)
     p.restore()
 
 
@@ -1484,7 +1470,7 @@ def clock_seconds(text):
 
 # 表盘底图只按量程缓存，不随每一笔读数重新生成。
 SPEED_HEIGHT = 120
-RULER_HEIGHT = 84
+RULER_HEIGHT = 56
 
 
 def pressure_limit(value):
@@ -1511,6 +1497,41 @@ def ivory(rect):
     ):
         g.setColorAt(stop, QColor(ink))
     return g
+
+
+def meter_brass(box):
+    g = QLinearGradient(box.topLeft(), box.bottomRight())
+    for stop, color in ((0, '#56391f'), (.26, '#bd9355'), (.42, '#f5db9c'),
+                        (.58, '#8d6336'), (.83, '#c8a165'), (1, '#513620')):
+        g.setColorAt(stop, QColor(color))
+    return g
+
+
+def bakelite(rect):
+    # 边缘保留胶木在抛光后形成的窄亮线，中心压暗。
+    g = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+    for pos, ink in (
+        (0, '#171411'),
+        (0.045, '#75604c'),
+        (0.10, '#362b24'),
+        (0.60, '#241d1a'),
+        (0.94, '#433428'),
+        (1, '#130f0c'),
+    ):
+        g.setColorAt(pos, QColor(ink))
+    return g
+
+
+def knurl(p, radius, count):
+    # 在静态底图上刻出滚花，避免动画帧重复绘制整圈。
+    p.save()
+    for i in range(count):
+        p.setPen(QPen(tint('#392415', 185), 0.52))
+        p.drawLine(P(0, -radius), P(0.28, 1.9 - radius))
+        p.setPen(QPen(tint('#f6dfa6', 150), 0.38))
+        p.drawLine(P(0.66, -radius), P(0.94, 1.9 - radius))
+        p.rotate(360 / count)
+    p.restore()
 
 
 def calibrate(p, center, sweep, radius, limit, fan):
@@ -1546,7 +1567,7 @@ def pressure_face(limit):
         # 双层车削黄铜压圈，内沿保留一圈暗色倒角。
         for r, paint, edge in (
             (55, metal(rim), '#342b20'),
-            (53, brass(rim), '#ffe5a1'),
+            (53, meter_brass(rim), '#ffe5a1'),
             (49, metal(rim), '#71461a'),
             (46, ivory(rim), '#3c2916'),
         ):
@@ -1635,14 +1656,14 @@ def needle(p, center, angle, fan):
     p.setBrush(QColor('#101615' if fan else '#98281c'))
     p.drawPolygon(hand)
     p.setPen(QPen(QColor('#392611'), 0.85))
-    p.setBrush(brass(QRectF(-4, -4, 8, 8)))
+    p.setBrush(meter_brass(QRectF(-4, -4, 8, 8)))
     r = 3.2 if fan else 4.5
     p.drawEllipse(P(), r, r)
     bolt(p, 0, 0, r * 0.5)
     p.restore()
 
 
-def fare_window(p, rect, label, selected, previous='', progress=1):
+def fare_window(p, rect, label, selected):
     p.save()
     window = rect.adjusted(0, 1, -2, -1)
     p.setPen(QPen(QColor('#89491b' if selected else '#41372a'), 1.2))
@@ -1660,135 +1681,66 @@ def fare_window(p, rect, label, selected, previous='', progress=1):
         else [(label[: match.start(1)], IRON), (match[1], '#8b271c'), (label[match.end(1) :], IRON)]
     )
     p.setClipRect(face, Qt.IntersectClip)
-    old = re.search(r'\$[\d,]+\.(\d+)', previous)
-    flags = Qt.AlignLeft | Qt.AlignVCenter
     for text, ink in chunks:
+        if text.startswith('.'):
+            u = x + metrics.horizontalAdvance('.')
+            for digit in text[1:]:
+                width = metrics.horizontalAdvance(digit)
+                p.fillRect(QRectF(u, face.y(), width, face.height()), tint('#a35425', 32))
+                p.fillRect(QRectF(u, face.y(), 0.45, face.height()), tint('#613923', 120))
+                u += width
         p.setPen(QColor(ink))
-        if not text.startswith('.'):
-            QPainter.drawText(p, QRectF(x, face.y(), face.width(), face.height()), flags, text)
-            x += metrics.horizontalAdvance(text)
-            continue
-        QPainter.drawText(p, QRectF(x, face.y(), face.width(), face.height()), flags, '.')
-        x += metrics.horizontalAdvance('.')
-        for index, digit in enumerate(text[1:]):
-            width = metrics.horizontalAdvance(digit)
-            r = QRectF(x, face.y(), width, face.height())
-            p.fillRect(r, tint('#a35425', 32))
-            p.fillRect(QRectF(x, face.y(), 0.5, face.height()), tint('#613923', 140))
-            if old and index < len(old[1]) and old[1][index] != digit:
-                dy = face.height() * (1 - progress) ** 2
-                QPainter.drawText(
-                    p, r.translated(0, dy - face.height()), flags | Qt.TextDontClip, old[1][index]
-                )
-                r = r.translated(0, dy)
-            QPainter.drawText(p, r, flags | Qt.TextDontClip, digit)
-            x += width
+        QPainter.drawText(
+            p, QRectF(x, face.y(), face.width(), face.height()), Qt.AlignLeft | Qt.AlignVCenter, text
+        )
+        x += metrics.horizontalAdvance(text)
     p.restore()
 
 
-@lru_cache(maxsize=1)
-def watch_face():
-    tile = QPixmap(152, 168)
-    tile.setDevicePixelRatio(2)
-    tile.fill(Qt.transparent)
-    with QPainter(tile) as p:
-        p.setRenderHint(QPainter.Antialiasing)
-        p.translate(38, 46)
-        p.setPen(QPen(QColor('#412b17'), 0.85))
-        p.setBrush(brass(QRectF(-5, -44, 10, 10)))
-        p.drawRoundedRect(QRectF(-5, -44, 10, 9), 1, 1)
-        for i in range(-3, 4, 2):
-            p.drawLine(P(i, -43), P(i, -39))
-        frame = QRectF(-35, -35, 70, 70)
-        for r, paint in ((35, brass(frame)), (31, ivory(frame))):
-            p.setBrush(paint)
-            p.drawEllipse(P(), r, r)
-        knurl(p, 34, 84)
-        p.setFont(font(7, QFont.Bold, 'Georgia'))
-        for i in range(60):
-            a = dial_vector(6 * i)
-            p.setPen(QPen(QColor('#3c3125'), 1 if i % 5 == 0 else 0.5))
-            p.drawLine(a * 29, a * (25.5 if i % 5 == 0 else 27.5))
-            if i % 10 == 0:
-                pt = a * 21
-                p.drawText(QRectF(pt.x() - 7, pt.y() - 5, 14, 10), Qt.AlignCenter, str(i or 60))
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(tint('#755022', 145), 0.55))
-        p.drawEllipse(P(), 15, 15)
-        for i in range(12):
-            a = dial_vector(i * 30)
-            p.drawLine(a * 15, a * 13.2)
-    return tile
-
-
-def stopwatch(p, ms):
-    # 使用已有快照中的毫秒数。外针每分钟一圈，内针每小时一圈。
-    p.drawPixmap(P(2, 0), watch_face())
-    if ms is None:
-        return
-    center = P(40, 46)
-    for period, radius, color, width in ((3600000, 14, '#1b3a50', 2.1), (60000, 27, '#962e20', 1.1)):
-        axis = dial_vector(360 * (ms % period) / period)
-        p.setPen(QPen(QColor(color), width))
-        p.drawLine(center - axis * 4, center + axis * radius)
-    bolt(p, 40, 46, 2.6)
-
-
 def time_rulers(p, box, entries, ui):
-    # 左侧独立怀表，右侧读数统一右对齐，下面三条尺共用最大时长。
+    # 四列共用本轮可见的最大时长。缺测不绘游标，零值停在起点。
+    maximum = max([ms for _, ms, _ in entries if ms is not None] + [1])
+    width = box.width() / 4
     p.save()
     p.translate(box.topLeft())
-    p.setRenderHint(QPainter.SmoothPixmapTransform)
-    stopwatch(p, entries[0][1])
-    plate = QRectF(80, 3, box.width() - 83, box.height() - 6)
-    p.setPen(QPen(QColor('#452d18'), 1))
+    plate = QRectF(2, 2, box.width() - 4, box.height() - 4)
     p.setBrush(ivory(plate))
-    p.drawRoundedRect(plate, 2, 2)
-    maximum = max([ms for _, ms, _ in entries[1:] if ms is not None] + [1])
-    for i, (label, ms, text) in enumerate(entries):
-        y = 4 + 19 * i
+    p.setPen(QPen(QColor('#60452b'), 0.9))
+    p.drawRect(plate)
+    for i, (name, ms, text) in enumerate(entries):
+        x = i * width
         if i:
-            p.fillRect(QRectF(82, y, plate.width() - 4, 0.6), tint('#624425', 110))
-        else:
-            p.fillRect(QRectF(81, y, plate.width() - 2, 19), QColor('#453628'))
-        p.setPen(QColor('#f6deb0' if not i else '#473522'))
+            p.fillRect(QRectF(x, 5, 0.7, box.height() - 10), tint('#664a2c', 140))
+        p.setPen(QColor('#4d371d'))
         p.setFont(font(11))
-        QPainter.drawText(p, QRectF(86, y, 74, 19), Qt.AlignVCenter | Qt.AlignLeft, ui(label))
-        p.setFont(font(13 if QFontMetricsF(font(13)).horizontalAdvance(text) < 75 else 10))
-        QPainter.drawText(p, QRectF(232, y, 75, 19), Qt.AlignVCenter | Qt.AlignRight, text)
-        if not i:
-            p.setPen(QColor('#d4b57c'))
-            p.setFont(font(8, QFont.Bold, 'Georgia'))
-            QPainter.drawText(p, QRectF(146, y, 80, 19), Qt.AlignCenter, 'CHRONOMETER')
-            continue
+        QPainter.drawText(p, QRectF(x + 1, 4, width - 2, 14), Qt.AlignCenter, ui(name))
+        p.setPen(QColor('#152b35'))
+        face = font(14)
+        if QFontMetricsF(face).horizontalAdvance(text) > width - 7:
+            face = font(11)
+        p.setFont(face)
+        QPainter.drawText(p, QRectF(x + 1, 17, width - 2, 18), Qt.AlignCenter, text)
+        span = width - 17
         p.setPen(QPen(QColor('#594424'), 0.7))
-        p.drawLine(P(158, y + 13), P(232, y + 13))
+        p.drawLine(P(x + 8, 46), P(x + 8 + span, 46))
         for j in range(11):
-            x = 158 + j * 7.4
-            p.drawLine(P(x, y + 13), P(x, y + (5 if j % 5 == 0 else 9)))
+            u = x + 8 + j * span / 10
+            p.drawLine(P(u, 46), P(u, 39 if j % 5 == 0 else 43))
         if ms is not None:
-            u = 158 + 74 * ms / maximum
-            p.setBrush(brass(QRectF(u - 3, y + 4, 6, 10)))
+            u = x + 8 + span * ms / maximum
+            p.setBrush(brass(QRectF(u - 3, 35, 6, 9)))
             p.setPen(QPen(QColor('#67421a'), 0.8))
             p.drawPolygon(
-                QPolygonF(
-                    [
-                        P(u - 3.5, y + 4),
-                        P(u + 3.5, y + 4),
-                        P(u + 3.5, y + 9),
-                        P(u, y + 14),
-                        P(u - 3.5, y + 9),
-                    ]
-                )
+                QPolygonF([P(u - 3.5, 35), P(u + 3.5, 35), P(u + 3.5, 39), P(u, 44), P(u - 3.5, 39)])
             )
-            p.fillRect(QRectF(u - 0.65, y + 5, 1.3, 6), QColor('#a3291b'))
+            p.fillRect(QRectF(u - 0.65, 36, 1.3, 5), QColor('#a3291b'))
     p.restore()
 
 
 class Scene(LayerScene):
     motion_key = 'steam_motion'
     textures = (worn_glass, aged_lens, chipped_paint, stamped_label, steel_texture,
-                grain, oxidation, gear_raster, disc_case, watch_face, steel_blank, bubble_strip, glyph_strip, gauge_face, patina,
+                grain, oxidation, gear_raster, wheel_tile, steel_blank, bubble_strip, glyph_strip, gauge_face, patina,
                 sight_glass, paper_surface, recorder_glass, trace_image, pressure_face, voltmeter_face)
 
     def __init__(self):
@@ -1796,8 +1748,6 @@ class Scene(LayerScene):
         self.drums = DrumRollState()
         self.clocks = {}
         self.angle = 0
-        self.disc_velocity = 0
-        self.disc_angle = 0
         self.fast_until = -math.inf
         self.source = None
 
@@ -1819,15 +1769,6 @@ class Scene(LayerScene):
             self.angle = (
                 self.angle + min(0.15, now - self.last) * min(95, max(15, 12 + 0.9 * self.speed))
             ) % 3600
-        # 按已经过的实际时间积分。停机时短暂滑行，关闭动效时立即停下。
-        dt = max(0, min(0.15, now - self.last))
-        if not self.enabled:
-            self.disc_velocity = 0
-        elif self.moving:
-            self.disc_velocity = min(270, 52 + 2 * self.speed)
-        else:
-            self.disc_velocity=max(0,self.disc_velocity-480*dt)
-        self.disc_angle=(self.disc_angle+self.disc_velocity*dt)%360
         self.last = now
 
     def scenery(self, p, w, h, t, pill, compact, layout):
@@ -1846,17 +1787,16 @@ class Scene(LayerScene):
             plate(p, panel, t, None, bolts=False)
         if layout.cost_title.height or layout.ant_footer.height:
             top = layout.scenery_top
-            origin = P(10, top - 1)
-            p.drawPixmap(origin, disc_case())
-            if self.moving or self.disc_velocity:
-                end = math.inf if self.moving else self.last + self.disc_velocity / 480
-                self.add(
-                    QRectF(origin + P(5, 14), origin + P(49, 30)),
-                    lambda painter, now: meter_disc(painter, origin, self.disc_angle),
-                    end,
-                )
+            origin = P(10, top - 2)
+            cut = movement_window().translated(origin)
+            p.strokePath(cut.translated(0,.7), QPen(tint('#fff6df',185),2.1))
+            p.strokePath(cut, QPen(QColor('#454340'),1.35))
+            p.fillPath(cut, QColor('#161b20'))
+            if self.moving:
+                self.add(cut.boundingRect().adjusted(-2,-2,2,2),
+                         lambda painter, now: movement(painter, origin, self.angle))
             else:
-                meter_disc(p,origin,self.disc_angle)
+                movement(p, origin, self.angle)
             if clear:
                 clockwork_ant(p, P(w-34, top+20))
                 return
@@ -1872,58 +1812,6 @@ class Scene(LayerScene):
             p.drawRect(plate_box.adjusted(1,1,-1,-1))
             clockwork_ant(p, P(w-34, top+20))
             p.restore()
-
-    def feed_paper(self, p, box, samples):
-        # 每次增加一轮才走纸一格，实时估算更新不会反复触发。坐标和命中区不跟着滚动。
-        paper(p, box)
-        number = samples[-1].get('number') if samples else None
-        previous, start = self.clocks.get('paper', (None, -math.inf))
-        if self.enabled and isinstance(previous, int) and number == previous + 1:
-            start = self.last
-        if not self.enabled or number is None:
-            start = -math.inf
-        self.clocks['paper'] = number, start
-
-        def holes(painter, now):
-            shift = 12 * max(0, 1 - (now - start) / 0.32) ** 2
-            painter.save()
-            painter.setClipRect(box.adjusted(7, 0, -7, 0), Qt.IntersectClip)
-            for offset in range(0, int(box.width()), 12):
-                for y in (box.top() + 1.5, box.bottom() - 3.5):
-                    painter.fillRect(QRectF(box.left() + offset + shift, y, 2.6, 2.3), QColor('#61462d'))
-            painter.restore()
-
-        if self.last < start + 0.32:
-            self.add(
-                QRectF(box.left(), box.top(), box.width(), 5),
-                holes,
-                start + 0.32,
-                extra=(QRectF(box.left(), box.bottom() - 5, box.width(), 5),),
-            )
-        else:
-            holes(p, self.last)
-
-    def fare(self, p, rect, key, label, selected):
-        # 小数轮只滚动变化的数字，金额格式、缺测和部分费用沿用外层原文。
-        previous, old, start = self.clocks.get(key, (label, label, -math.inf))
-        if previous != label:
-            old, start = previous, self.last
-        if not self.roll or '$' not in label or '$' not in old:
-            start = -math.inf
-        self.clocks[key] = (label, old, start)
-        if self.last < start + ROLL_SECONDS:
-            face = p.font()
-
-            def roll(painter, now):
-                painter.save()
-                painter.setFont(face)
-                fare_window(painter, rect, label, selected, old, (now - start) / ROLL_SECONDS)
-                painter.restore()
-
-            self.add(rect, roll, start + ROLL_SECONDS)
-            self.fast_until = max(self.fast_until, start + ROLL_SECONDS)
-        else:
-            fare_window(p, rect, label, selected)
 
     def point_gauge(self, p, key, center, value, limit, fan=False):
         # 只重绘指针区域。频繁到来的读数从上一帧的实际位置接续。
@@ -1970,7 +1858,7 @@ class Scene(LayerScene):
         readout = QRectF(center.x() - 27, center.y() + 11, 54, 18)
         if speed is not None:
             p.setPen(QColor('#4b3924'))
-            p.setFont(font(8,QFont.Bold,'Georgia'))
+            p.setFont(font(8, QFont.Bold, 'Georgia'))
             QPainter.drawText(p, QRectF(center.x() - 22, center.y() + 30, 44, 10), Qt.AlignCenter, 'tok/s')
         if spinning:
             self.spin(p, readout)
@@ -1994,7 +1882,7 @@ class Scene(LayerScene):
         # 里程计对齐个位，过万时扩位，不截断轮数。
         panel = QRectF(175, y + 83, 156, 29)
         p.setPen(QPen(QColor('#49351f'), 1))
-        p.setBrush(brass(panel))
+        p.setBrush(meter_brass(panel))
         p.drawRoundedRect(panel, 2, 2)
         p.fillRect(panel.adjusted(2, 2, -2, -2), QColor('#342f27'))
         p.setPen(QColor('#ffe8b6'))

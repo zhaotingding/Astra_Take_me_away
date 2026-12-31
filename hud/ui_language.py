@@ -453,7 +453,7 @@ EN = {
     "账户额度": "Quota",
     "周期的 1/7": "1/7 of the period",
     "圆环每格": "Each tick",
-    "怀表长针走秒，短针走分。三条标尺共用最大用时。": "The long hand shows seconds, the short hand minutes. All three scales share the same maximum.",
+    "四列共用刻度，最右端为四项中的最长用时": "All four scales end at the longest displayed duration.",
     "星座每条边": "Each constellation edge",
     "本周期已过": "Elapsed",
     "每格为总额度的 1/": "Each segment = 1/",
