@@ -734,8 +734,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             context_open=self.context_open and bool(snap.get('context_window')),
             context_rows=len(context_rows(snap)) if self.context_open else 0,
             has_context=context,
-            speed_height=76 if self.skin=='industrial' else SPEED_HEIGHT,
-            metrics_height=(51 if self.skin=='industrial' else METRICS_HEIGHT) if timing else 0,
+            speed_height=steam.SPEED_HEIGHT if self.skin=='industrial' else SPEED_HEIGHT,
+            metrics_height=(steam.RULER_HEIGHT if self.skin=='industrial' else METRICS_HEIGHT) if timing else 0,
             hidden=self.display_options['full'],
             limit=self.display_options['limit'] if limit is None else limit,
         )

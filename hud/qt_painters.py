@@ -1619,23 +1619,30 @@ class HUDPainting:
         max_width = 146
         marker_slot = 18
         digits_left, digits_width = pad + marker_slot, max_width - marker_slot
-        industrial = theme['shell']=='industrial'
-        drum_box = QRectF(digits_left,y+4,174-digits_left,52)
+        if theme['shell']=='industrial':
+            spinning = self._spinning_rate(snap)
+            count = turn['completed_turns'] if not self.loading else None
+            self._scene.instruments(p,y,turn,session,count,spinning,self.ui)
+            if turn.get('first_wait') and not spinning:
+                if self.display_options.get('wait_style') != 'timer':
+                    self._paint_activity(p,pad-1,y+58,26,theme,turn)
+                p.setPen(QColor(steam.IRON))
+                p.setFont(self._fit_font(turn['wait_text'],51,15,bold=True))
+                p.drawText(QRectF(72,y+70,54,18),Qt.AlignCenter,turn['wait_text'])
+            elif not turn.get('first_wait'):
+                self._paint_speed_marker(p,pad+2,y+59,20,theme,turn,ink)
+            self._hit_regions.append((QRectF(pad,y-4,155,layout.speed.height+3),'rate-info',self._rate_tip(turn)))
+            return
         if not turn.get('first_wait'):
-            self._paint_speed_marker(p, pad, y+(30 if industrial else 20), marker_slot-3, theme, turn, ink)
-        spinning = self._spinning_rate(snap)
-        if spinning:
-            self._scene.spin(p,drum_box)
-        elif turn.get('first_wait'):
+            self._paint_speed_marker(p,pad,y+20,marker_slot-3,theme,turn,ink)
+        if turn.get('first_wait'):
             timer = self.display_options.get('wait_style')=='timer'
-            center = y+(31 if industrial else 22)
+            center = y+22
             self._paint_activity(p,pad-2,center,48,theme,turn)
             wait_left = pad if timer else pad+48
             p.setPen(QColor(theme['fg']))
             p.setFont(self._fit_font(turn['wait_text'],pad+128-wait_left,38 if timer else 30,bold=True,mono=True, family=theme['numeric']))
             self._stat_text(p, QRectF(wait_left,center-22,pad+128-wait_left,45),Qt.AlignVCenter | Qt.AlignLeft,turn['wait_text'])
-        elif industrial:
-            self._scene.number(p,drum_box,speed)
         elif theme['shell']=='forest' and self.display_options.get('forest_digits',True) and speed.replace('.','').isdigit():
             forest.draw_number(p,QRectF(digits_left,y-1,digits_width,42),speed)
         elif theme['shell']=='cosmos' and self.display_options.get('constellation_digits',True):
@@ -1664,26 +1671,9 @@ class HUDPainting:
                 p.drawText(QRectF(digits_left, top, digits_width+2, 58), Qt.AlignVCenter | Qt.AlignLeft, speed)
         p.setFont(self._font(12, mono=True, family=theme['numeric']))
         p.setPen(QColor(theme['muted']))
-        if not turn.get('first_wait') and not spinning:
-            p.drawText(QRectF(digits_left+2, y+(58 if industrial else 41), digits_width-2, 16), Qt.AlignLeft | Qt.AlignVCenter, 'tok/s')
-        self._hit_regions.append((QRectF(pad,y-4,161 if industrial else max_width,79 if industrial else 62),'rate-info',self._rate_tip(turn)))
-        if industrial:
-            cache=session['cache_hit_text']
-            count=turn['completed_turns'] if not self.loading else None
-            ratio=session.get('cache_hit_percent')
-            ratio=ratio/100 if ratio is not None else None
-            plate=QRectF(180,y+4,w-196,54)
-            if not theme.get('scene_transparent'):
-                steam.plate(p,plate,theme,None)
-            p.setFont(self._font(11,bold=True))
-            p.setPen(QColor(theme['fg']))
-            p.drawText(QRectF(184,y+6,75,19),Qt.AlignCenter,self.ui('缓存命中'))
-            p.drawText(QRectF(265,y+6,60,19),Qt.AlignCenter,self.ui('已完成'))
-            self._scene.counter(p,QRectF(188,y+27,67,24),'cache',cache,ratio)
-            steam.gear(p,QPointF(274,y+39),11,10,0,'#323334')
-            value=(str(count)+('' if self.ui.en or count>=100 else '轮')) if count is not None else '—'
-            self._scene.counter(p,QRectF(287,y+27,39,24),'turns',value,count)
-            return
+        if not turn.get('first_wait'):
+            p.drawText(QRectF(digits_left+2, y+41, digits_width-2, 16), Qt.AlignLeft | Qt.AlignVCenter, 'tok/s')
+        self._hit_regions.append((QRectF(pad,y-4,max_width,62),'rate-info',self._rate_tip(turn)))
 
         x = pad + max_width + 4
         cw = (w - pad - x) / 2
@@ -1729,16 +1719,7 @@ class HUDPainting:
                        ('工具', timing.get('tool_ms'))]
             cell_w = box.width()/4
             if theme['shell']=='industrial':
-                for i,(label,duration) in enumerate(entries):
-                    x=box.left()+i*cell_w
-                    if i:
-                        p.fillRect(QRectF(x,y+5,1,box.height()-10),QColor('#61605a'))
-                        p.fillRect(QRectF(x+1,y+5,1,box.height()-10),QColor('#f5f2e8'))
-                    p.setPen(QColor(theme['fg']))
-                    p.setFont(self._fit_font(self.ui(label),cell_w-7,12,bold=True))
-                    p.drawText(QRectF(x,y+3,cell_w,16),Qt.AlignCenter,self.ui(label))
-                    self._scene.counter(p,QRectF(x+5,y+22,cell_w-10,22),'time'+str(i),
-                                        short_duration(duration),duration)
+                steam.time_rulers(p,box,[(name,ms,short_duration(ms)) for name,ms in entries],self.ui)
             if theme['shell']=='forest':
                 for column in range(1,4):
                     for dy in range(7,int(box.height()-6),4):
@@ -1758,6 +1739,8 @@ class HUDPainting:
                 p.setPen(QColor(theme['fg']))
                 self._stat_text(p, QRectF(x, y+20, cell_w, 20), Qt.AlignCenter, short_duration(duration))
             hint='均时取近 10 轮有效样本 · 模型用时≈本轮减工具（含网络等待）· 并行工具按重叠时间去重'
+            if theme['shell']=='industrial':
+                hint += '\n四列共用刻度，最右端为四项中的最长用时'
             self._hit_regions.append((box,'time-stats',hint))
 
         if layout.trend.height:
@@ -2053,8 +2036,12 @@ class HUDPainting:
             if selected or self._hover_target == action:
                 self._draw_rounded_box(p, rect, 4, _qcolor(theme['accent'], 24))
             p.setPen(QColor(theme['accent'] if selected or self._hover_target == action else theme['fg']))
-            if theme['shell'] in ('cosmos','ocean','forest','industrial'):
-                draw_icon = {'industrial':steam.icon,'cosmos':cosmos.icon,'ocean':ocean.icon,'forest':forest.icon}[theme['shell']]
+            if theme['shell']=='industrial':
+                label=label.lstrip('▸▾▴▶▼ ')
+                rect_text=rect.adjusted(5,0,-7,0)
+                p.setFont(self._fit_font(label,rect_text.width(),13,bold=True,family=theme['numeric']))
+            elif theme['shell'] in ('cosmos','ocean','forest'):
+                draw_icon = {'cosmos':cosmos.icon,'ocean':ocean.icon,'forest':forest.icon}[theme['shell']]
                 draw_icon(p,'coin',QPointF(rect.left()+6,rect.center().y()),10,theme['accent'])
                 label=label.lstrip('▸▾▴▶▼ ')
                 right_pad = 2 if cells else 4
@@ -2069,7 +2056,10 @@ class HUDPainting:
                 label = label.replace(',', '')
                 if QFontMetricsF(p.font()).horizontalAdvance(label) > rect_text.width():
                     label = self.ui('部分金额…' if '（部分）' in cost[scope] else '查看金额…')
-            self._stat_text(p, rect_text, Qt.AlignVCenter | Qt.TextSingleLine, label)
+            if theme['shell']=='industrial':
+                steam.fare_window(p, rect, label, selected or self._hover_target == action)
+            else:
+                self._stat_text(p, rect_text, Qt.AlignVCenter | Qt.TextSingleLine, label)
             self._hit_regions.append((rect, action, tip))
         if breakdown.height:
             title = self.ui(dict(amounts)[self.cost_scope].lstrip('▸▾▴▶▼ '))

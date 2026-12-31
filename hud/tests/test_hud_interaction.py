@@ -128,9 +128,9 @@ class HUDInteractionTests(unittest.TestCase):
                         reference = targets
                     expected = reference.copy()
                     if skin=='industrial':
-                        expected['rate-info']=reference['rate-info'].adjusted(0,0,15,17)
+                        expected['rate-info']=reference['rate-info'].adjusted(0,0,9,61)
                         for key in ('clock-0','quota-0'):
-                            expected[key]=reference[key].translated(0,22)
+                            expected[key]=reference[key].translated(0,71)
                     if skin=='cosmos':
                         expected['clock-0'] = reference['clock-0'].translated(0,19).adjusted(-7,-19,7,19)
                         expected['quota-0'] = reference['quota-0'].adjusted(0,0,0,44)
@@ -920,14 +920,14 @@ class HUDInteractionTests(unittest.TestCase):
         w._toast_until=0
         self.finish_animation()
         snap=w.hud_snapshot()
-        snap['turn'].update(speed_value='42.2',active=False)
+        snap['turn'].update(speed_value='42.2',speed_numeric=42.2,completed_turns=139,active=False)
         snap['quotas'][1]['clock_text']='6d20h'
         w._scene.clocks.clear()  # Establish a fresh initial reading for this fixture.
         with patch('skin_scene.motion_allowed',return_value=True), patch.object(w,'hud_snapshot',return_value=snap):
             w.draw()
             w.grab()
             self.assertFalse(w._activity_timer.isActive())
-            snap['turn']['speed_value']='42.3'
+            snap['turn'].update(speed_value='42.3',speed_numeric=42.3,completed_turns=140)
             snap['turn']['timing']['elapsed_ms']=18500
             snap['quotas'][1]['clock_text']='6d19h'
             snap['session'].update(cache_hit_text='81.2%',cache_hit_percent=81.2)
@@ -936,8 +936,10 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertEqual(set(w._scene.drums.slots),{-1})
             self.assertEqual({s.direction for s in w._scene.clocks[10080][2].values()},{-1})
             self.assertEqual(set(w._scene.clocks[10080][2]),{('h',0),('h',1)})
-            self.assertTrue(w._scene.clocks['cache'][2])
-            self.assertTrue(w._scene.clocks['time0'][2])
+            self.assertEqual(set(w._scene.clocks['turns'][2]),{('',0),('',1)})
+            self.assertAlmostEqual(w._scene.clocks['cache'][1],(2*.812-1)*65)
+            self.assertAlmostEqual(w._scene.clocks['pressure'][1],(2*.423-1)*96)
+            self.assertNotIn('time0',w._scene.clocks)
             self.assertTrue(w._activity_timer.isActive())
             self.assertEqual(w._activity_timer.interval(),16)
             w.repaint()
@@ -967,6 +969,47 @@ class HUDInteractionTests(unittest.TestCase):
             w._apply_demo_state('running')
             w.grab()
             self.assertFalse(w._activity_timer.isActive())
+
+    def test_steam_instrument_ranges_unknown_readings_and_live_needle(self):
+        from skin_industrial import pressure_limit
+        self.assertEqual([pressure_limit(n) for n in (0,100,101,346.2,401)], [100,100,200,400,800])
+        w = self.w
+        w._init_demo_data()
+        w.set_skin('industrial')
+        w.set_view_mode('expanded')
+        self.finish_animation()
+        snap = w.hud_snapshot()
+        snap['turn'].update(speed_value='346.2',speed_numeric=346.2,completed_turns=12345)
+        snap['session'].update(cache_hit_percent=0,cache_hit_text='0.0%')
+        with patch.object(w,'hud_snapshot',return_value=snap):
+            w.draw()
+            w.grab()
+            self.assertAlmostEqual(w._scene.clocks['pressure'][1],96*(2*346.2/400-1))
+            self.assertEqual(w._scene.clocks['cache'][1],-65)
+            self.assertEqual(w._scene.clocks['turns'][0],'12345')
+            snap['turn'].update(speed_value='--',speed_numeric=None)
+            snap['session'].update(cache_hit_percent=None,cache_hit_text='—')
+            w.draw()
+            w.grab()
+            self.assertNotIn('pressure',w._scene.clocks)
+            self.assertNotIn('cache',w._scene.clocks)
+            self.assertTrue(any(k=='time-stats' and '最长用时' in tip for _,k,tip in w._hit_regions))
+
+    def test_steam_rulers_share_scale_and_skip_unknowns(self):
+        from PySide6.QtCore import QRectF
+        from skin_industrial import time_rulers
+        from hud_model import short_duration
+        entries = [('Turn',0), ('Average',4000), ('Model',None), ('Tool',2000)]
+        image = QImage(632,112,QImage.Format_ARGB32)
+        image.fill(Qt.transparent)
+        with QPainter(image) as p:
+            p.scale(2,2)
+            time_rulers(p,QRectF(0,0,316,56),[(k,v,short_duration(v)) for k,v in entries],str)
+        # 在游标的红色中线处采样，区分 0、满刻度、缺测和半程。
+        marks = [x for x in range(632) if image.pixelColor(x,75).name()=='#a3291b']
+        self.assertEqual({x//158 for x in marks},{0,1,3})
+        for x in (16,298,552):
+            self.assertTrue(any(abs(x-u)<=1 for u in marks))
 
     def test_steam_movement_is_clipped_and_has_independent_rotors(self):
         import skin_industrial as steam
