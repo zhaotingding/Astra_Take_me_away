@@ -2311,6 +2311,50 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertEqual(snap['composer'], ('读取中', '慢点用', True))
         self.assertIn('本机未找到',snap['feedback']['message'])
 
+    def test_guard_dialog_open_during_identity_check_restores_saved_modes(self):
+        from accounts import AccountBoundary
+        w = self.w
+        auto = w.auto_probe
+        auto.home.mkdir(exist_ok=True,parents=True)
+        (auto.home/'auth.json').touch()
+        w.account_boundary = AccountBoundary(auto.home)
+        auto.reset_login()
+        auto.configure(False,False)
+        self.assertTrue(auto.configure_guard({300:'hello',10080:'probe'},[],interval=120))
+        auto.verify_account = True
+        auto.reset_login()
+        w.show_quota_guard()
+        dialog = w.guard_dialog
+        self.assertFalse(dialog.save_button.isEnabled())
+        with patch('auto_probe.read_account_key',return_value='f'*64):
+            auto.check_identity()
+            auto.identity_check.result(timeout=3)
+            auto.check_identity()
+        dialog.refresh()
+        self.assertTrue(dialog.save_button.isEnabled())
+        self.assertTrue(dialog.buttons[300,'hello'].isChecked())
+        self.assertTrue(dialog.buttons[10080,'probe'].isChecked())
+        self.assertEqual(dialog.intervals.checkedId(),120)
+        dialog.reject()
+
+    def test_quota_empty_refresh_does_not_enable_guard_or_probe(self):
+        from skins import SKINS
+        w = self.w
+        w.set_view_mode('expanded')
+        w.windows = []
+        with patch.object(w, 'request_quota_refresh') as refresh, patch('auto_probe.Detection') as probe:
+            for skin in SKINS:
+                w.set_skin(skin)
+                w.draw()
+                self.finish_animation()
+                point = self.hit('refresh-quota')
+                self.mouse(QEvent.MouseButtonPress, point)
+                self.mouse(QEvent.MouseButtonRelease, point)
+                refresh.assert_called_once_with()
+                refresh.reset_mock()
+            self.assertFalse(w.auto_probe.guard.enabled)
+            probe.assert_not_called()
+
     def test_pending_quota_scan_throttled_and_dropped_after_login_change(self):
         from accounts import AccountBoundary
         w = self.w

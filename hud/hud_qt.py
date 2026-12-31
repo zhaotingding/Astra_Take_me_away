@@ -288,7 +288,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._turn_rank = TurnRanking()
         self._install_settings = None
         self.install_reason = ''
-        self.auto_probe = AutoProbe(self.meter.home, self.meter.data, demo=self._demo_mode)
+        self.auto_probe = AutoProbe(self.meter.home, self.meter.data, demo=self._demo_mode,
+                                    verify_account=start_services and not release.TEST and os.name == 'nt')
         self._acrylic_key = None
         self._acrylic_active = False
         self._toast_text = ''
@@ -528,8 +529,9 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if not self.closed and not self._demo_mode:
             manual = self._watch_dialog and self._watch_dialog.task
             busy = bool(manual and not manual.manual)
-            self._check_install_probe(watch, busy)
             auto = self.auto_probe
+            auto.check_identity()
+            self._check_install_probe(watch, busy)
             recent = self.guard_poller.poll(auto)
             if recent and auto.login == self.account_boundary.signature:
                 self.refresh_official([recent], subscription=True)
@@ -566,6 +568,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if settings is None:
             return
         auto = self.auto_probe
+        if auto.identity_pending:
+            return
         if not auto.login and not auto.path.exists():
             return
         enabled = auto.enabled
@@ -639,6 +643,17 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
 
     def hud_snapshot(self):
         snap = super().hud_snapshot()
+        if not snap['quotas'] and not self._demo_mode:
+            if not self.account_boundary.signature:
+                snap['quota_empty_text'] = '等待确认 Codex 登录'
+            elif self.auto_probe.identity_pending:
+                snap['quota_empty_text'] = self.auto_probe.error or '正在核对账号，自动任务已暂停'
+            elif self.auto_probe.guard.enabled:
+                snap['quota_empty_text'] = '查询失败 · 等待重试' if self.guard_poller.error else '正在查询订阅额度…'
+            elif self.last_quota_observation and self.last_quota_observation.latest:
+                snap['quota_empty_text'] = '上次额度已过期，等待新记录'
+            else:
+                snap['quota_empty_text'] = '当前登录后暂无额度记录'
         if not self.ui.en:
             return snap
         for data, fields in ((snap, ['quota_caption', 'quota_empty_text']),
@@ -1378,7 +1393,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             latest = self._latest_probe(snap['watch'])
             key = (self.thread, snap['header'], snap['turn'], snap['session'], snap['watch'], snap['cost'],
                    snap['context_window'], snap['context_mix'], snap['mix_pending'], snap['compactions'],
-                   snap['feedback'], snap['quota_caption'], quota_key, latest, self.auto_probe.running,
+                   snap['feedback'], snap['quota_caption'], snap['quota_empty_text'], quota_key, latest, self.auto_probe.running,
                    self.auto_probe.guard.enabled, self.auto_probe.guard.error, self.auto_probe.guard_batch,
                    self.update_available, self.composer_strip, host.get('width'), host.get('height'), host.get('work'))
             # The regular UI heartbeat wakes a due meteor without animating between flights.
@@ -1742,6 +1757,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._show_context_menu(self.mapToGlobal((rect.bottomLeft()*self.render_scale).toPoint()))
         elif action == 'quota-guard':
             self.show_quota_guard()
+        elif action == 'refresh-quota':
+            self.request_quota_refresh()
         elif action == 'anttrail':
             self._show_anttrail()
         elif action.startswith('context-'):

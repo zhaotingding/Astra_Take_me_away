@@ -34,12 +34,97 @@ class AutoProbeTests(unittest.TestCase):
         self.auto = self.make_probe()
         self.now = int(time.time()) - 3
 
-    def make_probe(self, *, demo=False):
-        probe = AutoProbe(self.home, self.home, demo=demo)
+    def make_probe(self, *, demo=False, verify_account=False):
+        probe = AutoProbe(self.home, self.home, demo=demo, verify_account=verify_account)
         # 清理按逆序运行。等扫描线程释放 SQLite 句柄后，Windows 才能删除临时目录。
         self.addCleanup(probe.pool.shutdown, wait=True)
         self.addCleanup(probe.close)
         return probe
+
+    def identify(self, auto, user='user', workspace='workspace'):
+        from accounts import account_key
+        key = account_key(dict(account=dict(type='chatgpt'), userId=user,
+                               workspaceRouting=dict(chatgptAccountId=workspace)))
+        with patch('auto_probe.read_account_key', return_value=key):
+            auto.check_identity()
+            auto.identity_check.result(timeout=3)
+            auto.check_identity()
+
+    def test_verified_refresh_keeps_guard_and_explicit_auto_choices(self):
+        self.auto.configure(True,False,37,daily=True)
+        self.auto.configure_guard({300:'hello',10080:'probe'},[],interval=120)
+        self.auto.guard.due[300]=time.time()-5
+        self.auto.guard.handled[10080]=time.time()-10
+        self.auto.guard.save()
+        a=self.make_probe(verify_account=True)
+        self.assertFalse(a.enabled or a.guard.enabled)
+        self.identify(a)
+        self.assertTrue(a.enabled and a.guard.enabled)
+        old = (a.path.read_bytes(),a.guard.path.read_bytes())
+        (self.home/'auth.json').write_text('refreshed')
+        a.reset_login()
+        self.assertFalse(a.enabled or a.guard.enabled)
+        self.assertEqual(old,(a.path.read_bytes(),a.guard.path.read_bytes()))
+        self.identify(a)
+        self.assertEqual((a.new,a.random,a.percent,a.daily),(True,False,37,True))
+        self.assertEqual(a.guard.modes,{300:'hello',10080:'probe'})
+        self.assertEqual(a.guard.interval,120)
+        self.assertFalse(a.guard.due or a.guard.pending or a.queue)
+        self.assertIn(10080,a.guard.handled)
+        self.detect.assert_not_called()
+
+    def test_workspace_and_user_changes_do_not_inherit_or_erase_settings(self):
+        self.auto.configure(False,False)
+        self.auto.configure_guard({300:'hello',10080:'hello'},[],interval=15)
+        a=self.make_probe(verify_account=True)
+        self.identify(a)
+        path,guard=a.path,a.guard.path
+        old=path.read_bytes(),guard.read_bytes()
+        for i,(user,space) in enumerate([('user','other'),('other','workspace')]):
+            (self.home/'auth.json').write_text('new'+str(i))
+            a.reset_login()
+            self.identify(a,user,space)
+            self.assertFalse(a.guard.enabled or a.enabled)
+            a.configure(False,True,12)
+            a.configure_guard({300:'off',10080:'probe'},[])
+            self.assertEqual((path.read_bytes(),guard.read_bytes()),old)
+        (self.home/'auth.json').write_text('back')
+        restored=self.make_probe(verify_account=True)
+        self.identify(restored)
+        self.assertFalse(restored.enabled)
+        self.assertEqual(restored.guard.modes,{300:'hello',10080:'hello'})
+        self.assertEqual(restored.guard.interval,15)
+        self.detect.assert_not_called()
+
+    def test_unknown_or_late_identity_cannot_enable_or_overwrite_tasks(self):
+        self.auto.configure_guard({300:'off',10080:'hello'},[])
+        a=self.make_probe(verify_account=True)
+        before=a.path.read_bytes(),a.guard.path.read_bytes()
+        self.identify(a,workspace=None)
+        a.configure(True,True)
+        self.assertFalse(a.configure_guard({300:'off',10080:'off'},[]))
+        with patch('auto_probe.read_account_key') as lookup:
+            a.check_identity()
+            lookup.assert_not_called()
+        self.assertTrue(a.identity_pending)
+        a.identity_retry=0
+        with patch('auto_probe.read_account_key',return_value='a'*64):
+            a.check_identity()
+            a.identity_check.result(timeout=2)
+            (self.home/'auth.json').write_text('other')
+            a.check_identity()
+        self.assertTrue(a.identity_pending)
+        self.assertFalse(a.guard.enabled or a.enabled)
+        self.assertEqual(before,(a.path.read_bytes(),a.guard.path.read_bytes()))
+        self.detect.assert_not_called()
+
+    def test_unverified_legacy_file_does_not_attach_to_new_login(self):
+        self.auto.configure_guard({300:'hello',10080:'hello'},[])
+        (self.home/'auth.json').write_text('changed before upgrade')
+        a=self.make_probe(verify_account=True)
+        self.identify(a)
+        self.assertFalse(a.guard.enabled or a.enabled)
+        self.assertEqual(json.loads(self.auto.guard.path.read_bytes())['modes']['300'],'hello')
 
     def create(self, origin='Codex Desktop', source='user', age=1):
         thread = str(uuid4())

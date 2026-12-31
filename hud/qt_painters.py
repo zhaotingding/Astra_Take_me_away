@@ -1837,9 +1837,16 @@ class HUDPainting:
 
         quotas = snap['quotas']
         if not quotas:
-            p.setFont(self._font(12))
+            refresh = QRectF(w-pad-76, y, 76, 19)
+            message = QRectF(pad, y, refresh.left()-pad-5, 19)
+            p.setFont(self._fit_font(snap['quota_empty_text'], message.width(), 12))
             p.setPen(QColor(theme['muted']))
-            p.drawText(QRectF(pad, y, w - pad * 2, 18.0), Qt.AlignVCenter | Qt.AlignLeft, snap['quota_empty_text'])
+            p.drawText(message, Qt.AlignVCenter | Qt.AlignLeft, snap['quota_empty_text'])
+            if not self._demo_mode:
+                self._hit_regions.append((refresh, 'refresh-quota', self.ui('重读本地额度记录')))
+                p.setFont(self._fit_font(self.ui('本地刷新'), refresh.width(), 12))
+                p.setPen(QColor(theme['accent']))
+                p.drawText(refresh, Qt.AlignVCenter | Qt.AlignRight, self.ui('本地刷新'))
         else:
             for i, q in enumerate(quotas):
                 sky = theme['shell']=='cosmos'

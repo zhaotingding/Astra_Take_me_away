@@ -652,13 +652,14 @@ class QuotaGuardDialog(_ScrollableSettings):
     def __init__(self, hud):
         super().__init__(hud, 398, 18, 9)
         self.setWindowTitle('额度守护')
+        self.shown_guard = None
         self.buttons, self.times = {}, {}
         body = self.body
         title = QLabel('额度重置后自动发送')
         title.setObjectName('title')
         header = QHBoxLayout()
         header.addWidget(title)
-        header.addWidget(HelpDot('仅限本机 ChatGPT 订阅。浮窗收起后仍生效。\n首次读数只作对照。更换账号后自动关闭。\n'
+        header.addWidget(HelpDot('仅限本机 ChatGPT 订阅。浮窗收起后仍生效。\n首次读数只作对照。换号时暂停原账号任务，设置保留。\n'
                                  'HELLO 单独发送一条消息。独立抽检并发请求 3 次，含补测最多 6 次。两者均消耗额度，不发送当前聊天正文。'
                                  '\n同时到点只执行一次，优先抽检。超过重置时间 10 分钟不再补发。', '额度守护'))
         header.addStretch()
@@ -734,6 +735,13 @@ class QuotaGuardDialog(_ScrollableSettings):
     def refresh(self):
         auto = self.hud.auto_probe
         guard = auto.guard
+        # 打开窗口期间若后台刚完成身份核对，更新控件，避免保存过时的「关闭」。
+        if self.shown_guard is not guard:
+            self._load_guard(guard)
+        editable = not self.hud._demo_mode and not auto.identity_pending
+        self.save_button.setEnabled(editable)
+        for button in self.buttons.values():
+            button.setEnabled(editable)
         rows = {q['window_minutes']: q.get('resets_at') for q in self.hud.windows}
         for period, label in self.times.items():
             at = guard.due.get(period) or rows.get(period)
@@ -777,11 +785,15 @@ class QuotaGuardDialog(_ScrollableSettings):
         else:
             self.refresh()
 
-    def present(self):
-        self.intervals.button(self.hud.auto_probe.guard.interval).setChecked(True)
-        for p, mode in self.hud.auto_probe.guard.modes.items():
+    def _load_guard(self, guard):
+        self.shown_guard = guard
+        self.intervals.button(guard.interval).setChecked(True)
+        for p, mode in guard.modes.items():
             self.buttons[p, mode].setChecked(True)
         self.sync_intervals()
+
+    def present(self):
+        self._load_guard(self.hud.auto_probe.guard)
         self.refresh()
         self.apply_theme()
         self.show_beside_hud(bottom=True)

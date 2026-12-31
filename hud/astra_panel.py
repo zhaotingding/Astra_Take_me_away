@@ -1033,7 +1033,7 @@ class ModelPanel(QDialog):
         target_rows.setContentsMargins(12, 10, 12, 10)
         line.addWidget(target_card)
         auto = self.host.auto_probe
-        self.model_login = auto.login
+        self.model_login = (auto.login, auto.identity)
         self.model_input = QLineEdit(auto.override)
         self.model_input.setPlaceholderText('跟随对话 · 输入模型 ID 可固定')
         self.model_input.setAccessibleName('抽检模型')
@@ -1163,8 +1163,8 @@ class ModelPanel(QDialog):
             control.setEnabled(auto.random and not self.host._demo_mode)
         watch = visible_watch(self.host)
         target = auto.target(watch)
-        if auto.login != self.model_login:
-            self.model_login = auto.login
+        if (auto.login, auto.identity) != self.model_login:
+            self.model_login = (auto.login, auto.identity)
             self.model_input.setText(auto.override)
         with QSignalBlocker(self.effort_choice):
             self.effort_choice.setCurrentIndex(self.effort_choice.findData(auto.effort_mode))
@@ -1181,7 +1181,7 @@ class ModelPanel(QDialog):
         self.all_off.setEnabled((enabled or auto.review_enabled) and not self.host._demo_mode)
         for toggle, checked in zip(self.toggles, (auto.daily, auto.new, auto.random)):
             toggle.setChecked(checked)
-            toggle.setDisabled(self.host._demo_mode)
+            toggle.setDisabled(self.host._demo_mode or auto.identity_pending)
         hint = '自动抽检已关闭。'
         if enabled:
             hint = '启动自动抽检会消耗额度或 API 费用。'
