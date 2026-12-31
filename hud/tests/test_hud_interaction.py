@@ -132,7 +132,7 @@ class HUDInteractionTests(unittest.TestCase):
                         for key in ('clock-0','quota-0'):
                             expected[key]=reference[key].translated(0,22)
                     if skin=='cosmos':
-                        expected['clock-0'] = reference['clock-0'].translated(0,19).adjusted(-7,-7,7,7)
+                        expected['clock-0'] = reference['clock-0'].translated(0,19).adjusted(-7,-19,7,19)
                         expected['quota-0'] = reference['quota-0'].adjusted(0,0,0,44)
                     self.assertEqual(targets, expected)
                 if mode != 'auto' and skin != 'transparent':
@@ -573,8 +573,11 @@ class HUDInteractionTests(unittest.TestCase):
                 self.assertIn(value, texts)
             for value in ('186.0K', '$10.67', '$1,755.37'):
                 self.assertTrue(any(value in text for text in texts), value)
-            for quota in w._paint_snapshot['quotas']:
-                self.assertIn(quota['clock_text'], texts)
+            # 仙王座上下两行必须连续绘制，拼回完整读数。西鱼环保持单行。
+            hourly, weekly = w._paint_snapshot['quotas']
+            self.assertTrue(any(a.endswith('h') and a+b == hourly['clock_text']
+                                for a,b in zip(texts, texts[1:])))
+            self.assertIn(weekly['clock_text'], texts)
             self.assertFalse(any('GPT-' in text for text in texts))
             draw.reset_mock()
             w.display_options['constellation_digits'] = False
