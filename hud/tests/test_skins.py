@@ -318,22 +318,31 @@ class SkinTests(unittest.TestCase):
             self.assertLess(max(steps)/min(steps),1.1)
 
     def test_cosmos_digit_pitch_time_and_band_contrast(self):
-        from skin_cosmos import advance,dial_arcs,CONSTELLATION_SEGMENTS
+        from PySide6.QtCore import QLineF
+        from skin_cosmos import advance,dial_vertices,CONSTELLATION_SEGMENTS
+        from skin_scene import remaining_arcs
         from transparent import contrast
         t=hud_theme('cosmos')
         self.assertGreaterEqual(contrast(t['quota_ring'],t['track']),3)
-        self.assertLess(contrast(t['quota_ring'],t['bg']),contrast(t['green'],t['bg']))
+        self.assertLess(contrast(t['quota_ring'],t['bg']),contrast(t['fg'],t['bg']))
         self.assertGreaterEqual(contrast(t['series1'],t['track']),3)
         self.assertLess(contrast(t['series1'],t['bg']),contrast(t['green'],t['bg']))
         self.assertTrue(set('0123456789~')<=set(CONSTELLATION_SEGMENTS))
         self.assertEqual({advance(i) for i in '0123456789'},{.62})
         self.assertEqual(advance('.'),.26)
         for n in (5,7):
+            vertices = dial_vertices(n)
+            self.assertEqual(len(vertices), n)
+            self.assertEqual(vertices[0].x(), 0)
+            self.assertLess(vertices[0].y(), 0)
+            self.assertLess(vertices[1].x(), 0)
+            length = QLineF(vertices[0], vertices[1]).length()
+            self.assertGreater(length, 0)
+            for i, point in enumerate(vertices):
+                self.assertAlmostEqual(QLineF(point, vertices[i-1]).length(), length)
             for pct in (0,25,50,94,100):
-                arcs=list(dial_arcs(pct,n))
-                self.assertEqual(len(arcs),n)
-                self.assertAlmostEqual(sum(1-a[2] for a in arcs),pct*n/100)
-        self.assertAlmostEqual(next(dial_arcs(100*(1-4/168),7))[2],1/6)
+                self.assertAlmostEqual(sum(remaining_arcs(pct,n)),pct*n/100)
+        self.assertAlmostEqual(1-remaining_arcs(100*(1-4/168),7)[0],1/6)
         for level,color in t['quota_text'].items():
             self.assertGreaterEqual(contrast(color,t['surface']),4.5)
             self.assertGreaterEqual(contrast(t['quota_bar'][level],t['track']),3)

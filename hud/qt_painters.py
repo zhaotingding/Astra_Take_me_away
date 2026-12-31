@@ -1862,7 +1862,7 @@ class HUDPainting:
                 if not sea and not sky and theme['shell'] not in ('forest','industrial'):
                     self._paint_reset_clock(p, box, q.get('time_left_percent'), q.get('clock_text', '—'), theme, segments)
                 unit = {300: '1 小时', 10080: '1 天'}.get(q.get('window_minutes'), '周期的 1/7')
-                label = '潮汐环每格' if sea else '刻度柱每格' if theme['shell']=='industrial' else '圆环每格'
+                label = {'cosmos': '星座每条边', 'ocean': '潮汐环每格', 'industrial': '刻度柱每格'}.get(theme['shell'], '圆环每格')
                 clock_tip = f"{q['label']} · {label} {unit}"
                 if q['time_left_percent'] is not None:
                     period_seconds = q['window_minutes'] * 60

@@ -194,7 +194,7 @@ HUD_THEMES = {
         border='#85a7dc', border_alpha=60, fg='#d1e1f9', muted='#a2bce1', faint='#729ad4',
         dim='#0b1326', accent='#85a7dc', live='#59af9c', ok='#59af9c', warn='#cca76d',
         danger='#d87a89', hover_bg='#729ad4', hover_alpha=28, tooltip_bg='#030610',
-        green='#3cb393', quota_ring='#358f80', series1='#347f79', series2='#597ba5', series3='#846fa4', track='#151f32',
+        green='#3cb393', quota_ring='#89b6eb', series1='#347f79', series2='#597ba5', series3='#846fa4', track='#151f32',
         pixel_digits=False,
         quota_bar=dict(abundant='#319f7f', surplus='#6bb3a3', normal='#8499b7',
                        critical='#b97282', severe='#d0556a', unknown='#71859e'),

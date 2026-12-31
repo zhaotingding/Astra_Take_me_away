@@ -606,6 +606,10 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertEqual(rects['clock-1'].y()-rects['clock-0'].y(),82)
             for i in (0,1):
                 clock = rects[f'clock-{i}']
+                tip = next(tip for _, key, tip in w._hit_regions if key == f'clock-{i}')
+                self.assertIn(('星座每条边 1 小时', '星座每条边 1 天')[i], tip)
+                if lang == 'en':
+                    self.assertIn('Each constellation edge', w.ui(tip))
                 self.assertEqual((clock.width(), clock.height()), (52, 52))
                 self.assertLess(clock.right(), rects[f'quota-{i}'].left())
                 self.assertEqual(w._hit_test(clock.center()+QPointF(23,0))[0], f'clock-{i}')
@@ -1836,6 +1840,27 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertFalse(w._activity_timer.isActive())
         self.assertIsNone(w._activity_box)
 
+    def test_cosmos_countdown_marker_follows_edges_and_face_is_transparent(self):
+        from PySide6.QtCore import QRectF, QPointF
+        import skin_cosmos
+        from skins import hud_theme
+        for ticks in (5, 7):
+            vertices = skin_cosmos.dial_vertices(ticks)
+            for elapsed in (0, .5, 1, 1.5, ticks-.5, ticks, None):
+                image = QImage(380,380,QImage.Format_ARGB32_Premultiplied)
+                image.fill(Qt.transparent)
+                pct = None if elapsed is None else 100 * (1 - elapsed / ticks)
+                with QPainter(image) as p:
+                    skin_cosmos.polar_dial(p,QRectF(0,0,380,380),pct,ticks,'',hud_theme('cosmos'))
+                self.assertEqual(image.pixelColor(190,190).alpha(),0)
+                if elapsed is None or elapsed == ticks:
+                    self.assertFalse(any(image.pixelColor(190,y).red()>200 for y in range(45)))
+                    continue
+                i = int(elapsed)
+                a, b = vertices[i], vertices[(i+1)%ticks]
+                pos = QPointF(190,190) + (a + (b-a)*(elapsed-i))*10
+                self.assertEqual(image.pixelColor(pos.toPoint()).name(),'#ffffff')
+
     def test_quota_clocks_drain_from_top_or_left_of_twelve(self):
         from PySide6.QtCore import QRectF
         from PySide6.QtGui import QColor
@@ -1864,7 +1889,16 @@ class HUDInteractionTests(unittest.TestCase):
                         self.assertAlmostEqual(max(liquid), 41*6-1, delta=1)
                         self.assertFalse(any(image.pixelColor(156,y)==QColor(LEVEL) for y in range(320)))
                         continue
-                    green = QColor(theme.get('quota_ring', theme.get('tide_ring', theme['green'])))
+                    if key == 'cosmos':
+                        # 75% 时从顶星到左上角的一条边已暗，右上方最后一条边仍亮。
+                        points = skin_cosmos.dial_vertices(ticks)
+                        def edge_color(index):
+                            pos = (box.center() + (points[0]+points[index])*.5)*6
+                            return image.pixelColor(pos.toPoint())
+                        self.assertEqual(edge_color(-1), QColor(theme['quota_ring']))
+                        self.assertLess(edge_color(1).lightness(), edge_color(-1).lightness()/2)
+                        continue
+                    green = QColor(theme.get('tide_ring', theme['green']))
                     def green_pixels(start):
                         return sum(image.pixelColor(x,y)==green for x in range(start,start+55)
                                    for y in range(33,89))

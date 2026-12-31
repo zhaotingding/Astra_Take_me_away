@@ -451,6 +451,7 @@ EN = {
     "账户额度": "Quota",
     "周期的 1/7": "1/7 of the period",
     "圆环每格": "Each tick",
+    "星座每条边": "Each constellation edge",
     "本周期已过": "Elapsed",
     "每格为总额度的 1/": "Each segment = 1/",
     "等待 Codex 写入该周期的新额度。刷新只重读本机日志，不会请求服务器。": "Waiting for a new quota record. Refresh only checks local logs.",

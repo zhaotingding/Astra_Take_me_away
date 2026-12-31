@@ -621,10 +621,10 @@ def font(size, bold=False):
     return f
 
 
-def dial_arcs(percent, ticks):
-    step = 360 / ticks
-    for i, fraction in enumerate(remaining_arcs(percent, ticks)):
-        yield 90 + step * i + 3.75, step - 7.5, 1 - fraction
+@lru_cache(maxsize=2)
+def dial_vertices(ticks):
+    # 顶星是十二点。沿多边形逆时针，每条边对应一小时或一天。
+    return tuple(P(-16.5 * sin(tau * i / ticks), -16.5 * cos(tau * i / ticks)) for i in range(ticks))
 
 
 def compass_star(p, pt, radius, brass, fill='#eef5ff'):
@@ -643,44 +643,47 @@ def polar_dial(p, box, percent, ticks, text, t, rise=1, *, digits=True):
     p.save()
     p.translate(box.center())
     p.scale(box.width() / 38, box.width() / 38)
-    # The equatorial and ecliptic rings pass behind the opaque clock face.
-    p.setBrush(Qt.NoBrush)
-    for angle, ink, width in ((-26, tint(t['warn'], 138), 0.88), (26, tint('#729ad4', 122), 0.82)):
-        p.save()
-        p.rotate(angle)
-        p.setPen(stroke(ink, width))
-        p.drawEllipse(P(), 20, 7)
-        p.restore()
-    p.setPen(stroke('#4f73ab', 1))
-    p.setBrush(QColor(ATLAS_NIGHT if t['dark'] else t['surface']))
-    p.drawEllipse(P(), 17.8, 17.8)
-    p.setBrush(Qt.NoBrush)
-    p.setPen(stroke(tint('#729ad4', 46), 0.6))
-    p.drawEllipse(P(), 6.4, 12.4)
-    p.drawEllipse(P(), 12.4, 5.6)
-    ring = QRectF(-15.6, -15.6, 31.2, 31.2)
-    base_pen = QPen(QColor(t['track']), 2.9, Qt.SolidLine, Qt.FlatCap)
-    time_pen = QPen(QColor(t['quota_ring']), 2.9, Qt.SolidLine, Qt.FlatCap)
+    points = dial_vertices(ticks)
+    fractions = remaining_arcs(percent, ticks)
+    silver = t['quota_ring'] if t['dark'] else '#135b84'
+    faint = tint(silver, 85)
+    light = '#f1f8ff' if t['dark'] else t['fg']
     front = None
-    for i, (a, length, used) in enumerate(dial_arcs(percent, ticks)):
-        p.setPen(base_pen)
-        p.drawArc(ring, round(a * 16), round(length * 16))
-        start = a + length * used
-        if used < 1 and front is None:
+    # 亮线表示剩余时间。只在当前边上插值，跨过顶点时不会跳到外接圆上。
+    for i, fraction in enumerate(fractions):
+        a, b = points[i], points[(i + 1) % ticks]
+        p.setPen(stroke(faint, 0.75))
+        p.drawLine(a, b)
+        if fraction <= 0:
+            continue
+        start = b + (a - b) * fraction
+        if front is None:
             front = start
-        visible = length * (1 - used) * min(1, max(0, rise * ticks - i))
-        if visible > 0:
-            p.setPen(time_pen)
-            p.drawArc(ring, round(16 * start), round(16 * visible))
-    compass_star(p, P(0, -19.2), 3.2, t['warn'], '#fff5df')
-    if front is not None and percent and percent < 100 and rise == 1:
-        angle = radians(front)
-        pt = P(15.6 * cos(angle), -15.6 * sin(angle))
-        compass_star(p, pt, 3.3, t['warn'], '#ffffff')
+        reveal = min(1, max(0, rise * ticks - i))
+        if reveal:
+            p.setPen(stroke(silver, 0.95))
+            p.drawLine(start, start + (b - start) * reveal)
+
+    # 节点随重置依次点亮，靠近主星时合并星芒，避免叠成两颗。
+    for i, point in enumerate(points):
+        if front is not None and rise >= 1 and (point - front).manhattanLength() < 3:
+            continue
+        lit = fractions[i - 1] > 0 and rise * ticks >= i
+        if lit:
+            glow(p, point, 3, silver, 115)
+            star(p, point, 2.55 if i % 2 == 0 else 2.1, light)
+            disk(p, point, 0.85, light)
+        else:
+            disk(p, point, 1, tint(silver, 135))
+    if front is not None and rise >= 1:
+        glow(p, front, 4.6, silver, 185)
+        star(p, front, 3.35, light)
+        disk(p, front, 1.1, '#ffffff' if t['dark'] else light)
     f = font(11, True)
     p.setFont(f)
     p.setPen(QColor(t['fg'] if percent is not None else t['muted']))
-    p.scale(min(1, 24 / max(1, QFontMetricsF(f).horizontalAdvance(text))), 1)
+    width = 21 if ticks == 5 else 22
+    p.scale(min(1, width / max(1, QFontMetricsF(f).horizontalAdvance(text))), 1)
     rect = QRectF(-21, -9, 42, 18)
     if digits:
         draw_stat(p, rect, Qt.AlignCenter, text)
