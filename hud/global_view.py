@@ -21,6 +21,11 @@ PALETTES = {
     'cosmos': dict(variant='dark', surface=COSMOS_BLACK, ink='#FFFFFF', accent='#339CFF', contrast=60),
     'ocean': dict(variant='light', surface=OCEAN_WATER[1], ink=OCEAN_INK, accent=GREEN.upper(), contrast=45),
 }
+# Codex 桌面端对 ChromeTheme 做完整结构校验，缺少 semanticColors 或 fonts 时会丢弃整段主题。
+SEMANTIC_COLORS = {
+    'cosmos': dict(diffAdded='#40C977', diffRemoved='#FA423E', skill='#AD7BF9'),
+    'ocean': dict(diffAdded='#008651', diffRemoved='#BA2623', skill='#7240BD'),
+}
 
 # 星位间隔（秒）、流星与鱼群帧间隔（毫秒）。所有档位沿用同一份全尺寸绘制代码。
 SCENE_TIMING = {'quality': (15,33,33), 'balanced': (30,40,50), 'eco': (60,60,80)}
@@ -29,11 +34,9 @@ SCENE_TIMING = {'quality': (15,33,33), 'balanced': (30,40,50), 'eco': (60,60,80)
 def theme_code(skin):
     colors = PALETTES[skin].copy()
     variant = colors.pop('variant')
-    dark = variant == 'dark'
     colors.update(accentSource='custom', opaqueWindows=True,
                   fonts=dict(code=None, ui=None),
-                  semanticColors=dict(diffAdded='#40C977', diffRemoved='#FA423E', skill='#AD7BF9')
-                  if dark else dict(diffAdded='#008651', diffRemoved='#BA2623', skill='#7240BD'))
+                  semanticColors=SEMANTIC_COLORS[skin].copy())
     return 'codex-theme-v1:' + json.dumps(dict(codeThemeId='codex', theme=colors, variant=variant),
                                            separators=(',', ':'))
 

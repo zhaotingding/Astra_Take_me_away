@@ -129,6 +129,87 @@ class PaletteTests(unittest.TestCase):
             self.assertEqual(self.config.read_bytes(),raw)
             self.assertFalse(self.backup.exists())
 
+    def test_fresh_config_writes_required_codex_chrome_subtables_and_restores_cleanly(self):
+        fresh = b'[desktop]\r\nappearanceTheme = "system"\r\n'
+        self.config.write_bytes(fresh)
+        for scene, table in (('cosmos', 'appearanceDarkChromeTheme'), ('ocean', 'appearanceLightChromeTheme')):
+            change = PaletteChange(self.root, self.root, scene, automatic=True)
+            change.commit()
+            self.assertEqual(change.differences(), [])
+            chrome = tomllib.loads(self.config.read_text('utf-8-sig'))['desktop'][table]
+            self.assertIs(chrome['opaqueWindows'], True)
+            self.assertIsInstance(chrome.get('fonts'), dict)
+            semantic = chrome.get('semanticColors')
+            self.assertIsInstance(semantic, dict)
+            self.assertEqual(set(semantic), {'diffAdded', 'diffRemoved', 'skill'})
+            for color in semantic.values():
+                self.assertRegex(color, r'^#[0-9a-fA-F]{6}$')
+        PaletteChange(self.root, self.root, None, automatic=True).commit()
+        restored = tomllib.loads(self.config.read_text('utf-8-sig'))['desktop']
+        self.assertEqual(restored['appearanceTheme'], 'system')
+        self.assertNotIn('fonts', restored['appearanceDarkChromeTheme'])
+        self.assertNotIn('semanticColors', restored['appearanceDarkChromeTheme'])
+        self.assertNotIn('fonts', restored['appearanceLightChromeTheme'])
+        self.assertNotIn('semanticColors', restored['appearanceLightChromeTheme'])
+        self.assertFalse(self.backup.exists())
+
+    def test_existing_and_later_edited_fonts_or_semantic_colors_are_preserved(self):
+        custom = (b'[desktop]\r\nappearanceTheme = "system"\r\n'
+                  b'[desktop.appearanceDarkChromeTheme]\r\nsurface = "#181818"\r\n'
+                  b'[desktop.appearanceDarkChromeTheme.fonts]\r\nui = "Inter"\r\n'
+                  b'[desktop.appearanceDarkChromeTheme.semanticColors]\r\n'
+                  b'diffAdded = "#112233"\r\ndiffRemoved = "#445566"\r\nskill = "#778899"\r\n')
+        self.config.write_bytes(custom)
+        PaletteChange(self.root, self.root, 'cosmos', automatic=True).commit()
+        chrome = tomllib.loads(self.config.read_text('utf-8'))['desktop']['appearanceDarkChromeTheme']
+        self.assertEqual(chrome['fonts'], {'ui': 'Inter'})
+        self.assertEqual(chrome['semanticColors'], {'diffAdded': '#112233', 'diffRemoved': '#445566', 'skill': '#778899'})
+        PaletteChange(self.root, self.root, None, automatic=True).commit()
+        self.assertEqual(self.config.read_bytes(), custom)
+
+        # 未自定义过的机器应用后，若用户后来改了字体或某项语义色，且 Codex 将其余色值小写化，恢复时应保留用户改动。
+        self.config.write_bytes(b'[desktop]\r\nappearanceTheme = "system"\r\n')
+        PaletteChange(self.root, self.root, 'cosmos', automatic=True).commit()
+        edited = self.config.read_bytes().replace(
+            b'[desktop.appearanceDarkChromeTheme.fonts]\r\n',
+            b'[desktop.appearanceDarkChromeTheme.fonts]\r\nui = "Segoe UI"\r\n',
+        ).replace(b'#40C977', b'#00ff00').replace(b'#FA423E', b'#fa423e').replace(b'#AD7BF9', b'#ad7bf9')
+        self.config.write_bytes(edited)
+        PaletteChange(self.root, self.root, None, automatic=True).commit()
+        after = tomllib.loads(self.config.read_text('utf-8'))['desktop']['appearanceDarkChromeTheme']
+        self.assertEqual(after['fonts'], {'ui': 'Segoe UI'})
+        self.assertEqual(after['semanticColors'], {'diffAdded': '#00ff00'})
+        self.assertFalse(self.backup.exists())
+
+    def test_v142_backup_without_subtables_recovers_and_upgrades_cleanly(self):
+        self.config.write_bytes(
+            b'[desktop]\r\nappearanceTheme = "dark"\r\n'
+            b'[desktop.appearanceDarkChromeTheme]\r\nopaqueWindows = true\r\n'
+            b'accentSource = "custom"\r\ncontrast = 60\r\naccent = "#339CFF"\r\n'
+            b'ink = "#FFFFFF"\r\nsurface = "#000003"\r\n'
+        )
+        v142_backup = {
+            'appearanceTheme': None,
+            'appearanceDarkChromeTheme': {k: None for k in ('surface', 'ink', 'accent', 'accentSource', 'opaqueWindows', 'contrast')},
+            '_astra': {
+                'path': str(self.config.resolve()),
+                'applied': {
+                    'appearanceTheme': 'dark',
+                    'appearanceDarkChromeTheme': {
+                        'surface': '#000003', 'ink': '#FFFFFF', 'accent': '#339CFF',
+                        'contrast': 60, 'accentSource': 'custom', 'opaqueWindows': True,
+                    },
+                },
+            },
+        }
+        self.backup.write_text(json.dumps(v142_backup), 'utf-8')
+        PaletteChange(self.root, self.root, None, automatic=True).commit()
+        self.assertFalse(self.backup.exists())
+        PaletteChange(self.root, self.root, 'cosmos', automatic=True).commit()
+        chrome = tomllib.loads(self.config.read_text('utf-8'))['desktop']['appearanceDarkChromeTheme']
+        self.assertEqual(chrome['fonts'], {})
+        self.assertEqual(set(chrome['semanticColors']), {'diffAdded', 'diffRemoved', 'skill'})
+
 
 @unittest.skipUnless(os.name=='nt','Windows quit request')
 class QuitCommandTests(unittest.TestCase):
