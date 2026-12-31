@@ -495,7 +495,7 @@ class HUDPainting:
             self._paint_dragon(p, QRectF(x,y-size/2,size,size),theme,turn['dragon'])
         elif turn['speed_value'].startswith('~'):
             if self.skin=='industrial':
-                return steam.icon(p,'winding-key',QPointF(x+size/2,y),size)
+                return  # 估算标记放在读数窗下方。
             if theme['shell']=='cosmos' and self.display_options.get('constellation_digits',True):
                 return cosmos.icon(p,'pulse',QPointF(x+size/2,y),size,ink)
             if theme['shell']=='ocean':
@@ -1297,7 +1297,7 @@ class HUDPainting:
         """按所选测速方式绘制已结束轮次，默认选中最新一轮。"""
         p.save()
         if theme['shell']=='industrial' and not theme.get('scene_transparent'):
-            steam.paper(p,box)
+            self._scene.feed_paper(p,box,samples)
         else:
             skin_art.tile(p, box, theme, _qcolor(theme['tile'], theme['tile_alpha']), slot=2)
         if not samples:
@@ -1580,21 +1580,39 @@ class HUDPainting:
         p.drawText(QRectF(pad, y, 56.0, 18.0), Qt.AlignVCenter | Qt.AlignLeft, label)
 
         # 四列只随面板宽度和语言排版，生成、等用量和并行工具切换时共享边界。
-        sw = 86 if self.ui.en else 74
-        srect = QRectF(w-pad-sw, y, sw, 18)
-        badge = QRectF(srect.left()-92, y, 88, 18)
-        first = QRectF(pad+58, y, badge.left()-pad-62, 18)
+        engine = theme['shell'] == 'industrial'
+        sw = (86 if self.ui.en else 74) + (24 if engine else 0)
+        srect = QRectF(w - pad - sw, y, sw, 18)
+        badge = QRectF(srect.left() - 68, y, 64, 18) if engine else QRectF(srect.left() - 92, y, 88, 18)
+        first = QRectF(pad + 58, y, badge.left() - pad - 62, 18)
         timing = snap['turn']['timing']
         latency = short_duration(timing.get('ttft_ms'))
         prefix = '≈' if timing.get('approximate') and latency != '—' else ''
         status_pill = snap['header']['status_label']
-        p.setFont(self._fit_font(status_pill, sw-6, 12, medium=True))
-        skin_art.chip(p, srect, theme, dot_color)
-        p.setPen(QColor(dot_color))
-        p.drawText(srect, Qt.AlignCenter, QFontMetricsF(p.font()).elidedText(status_pill, Qt.ElideRight, sw-4))
         mode = snap['cost'].get('speed_mode')
-        standard = mode and mode.get('tier') == 'standard' and all(
-            mode.get(key) in (None, '', '1') for key in ('included', 'payg'))
+        if engine:
+            steam.telegraph(
+                p,
+                srect.adjusted(0, -2, 0, 2),
+                snap['header']['status_code'],
+                bool(mode and mode.get('tier') in ('fast', 'ultrafast')),
+            )
+            srect = srect.adjusted(29, 0, -3, 0)
+            p.setPen(QColor('#f6deb3'))
+        else:
+            skin_art.chip(p, srect, theme, dot_color)
+            p.setPen(QColor(dot_color))
+        p.setFont(self._fit_font(status_pill, srect.width() - 6, 12, medium=True))
+        p.drawText(
+            srect,
+            Qt.AlignCenter,
+            QFontMetricsF(p.font()).elidedText(status_pill, Qt.ElideRight, srect.width() - 4),
+        )
+        standard = (
+            mode
+            and mode.get('tier') == 'standard'
+            and all(mode.get(key) in (None, '', '1') for key in ('included', 'payg'))
+        )
         if mode and mode.get('tier') and not standard:
             text, tip = speed_label(mode)
             text = self.ui(text)
@@ -1740,7 +1758,7 @@ class HUDPainting:
                 self._stat_text(p, QRectF(x, y+20, cell_w, 20), Qt.AlignCenter, short_duration(duration))
             hint='均时取近 10 轮有效样本 · 模型用时≈本轮减工具（含网络等待）· 并行工具按重叠时间去重'
             if theme['shell']=='industrial':
-                hint += '\n四列共用刻度，最右端为四项中的最长用时'
+                hint += '\n怀表长针走秒，短针走分。三条标尺共用最大用时。'
             self._hit_regions.append((box,'time-stats',hint))
 
         if layout.trend.height:
@@ -2057,7 +2075,7 @@ class HUDPainting:
                 if QFontMetricsF(p.font()).horizontalAdvance(label) > rect_text.width():
                     label = self.ui('部分金额…' if '（部分）' in cost[scope] else '查看金额…')
             if theme['shell']=='industrial':
-                steam.fare_window(p, rect, label, selected or self._hover_target == action)
+                self._scene.fare(p, rect, action, label, selected or self._hover_target == action)
             else:
                 self._stat_text(p, rect_text, Qt.AlignVCenter | Qt.TextSingleLine, label)
             self._hit_regions.append((rect, action, tip))

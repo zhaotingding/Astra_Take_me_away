@@ -130,7 +130,7 @@ class HUDInteractionTests(unittest.TestCase):
                     if skin=='industrial':
                         expected['rate-info']=reference['rate-info'].adjusted(0,0,9,61)
                         for key in ('clock-0','quota-0'):
-                            expected[key]=reference[key].translated(0,71)
+                            expected[key]=reference[key].translated(0,99)
                     if skin=='cosmos':
                         expected['clock-0'] = reference['clock-0'].translated(0,19).adjusted(-7,-19,7,19)
                         expected['quota-0'] = reference['quota-0'].adjusted(0,0,0,44)
@@ -993,41 +993,110 @@ class HUDInteractionTests(unittest.TestCase):
             w.grab()
             self.assertNotIn('pressure',w._scene.clocks)
             self.assertNotIn('cache',w._scene.clocks)
-            self.assertTrue(any(k=='time-stats' and '最长用时' in tip for _,k,tip in w._hit_regions))
+            self.assertTrue(any(k=='time-stats' and '怀表长针走秒' in tip for _,k,tip in w._hit_regions))
 
-    def test_steam_rulers_share_scale_and_skip_unknowns(self):
+    def test_steam_watch_and_three_rulers_share_only_the_comparison_scale(self):
         from PySide6.QtCore import QRectF
         from skin_industrial import time_rulers
         from hud_model import short_duration
-        entries = [('Turn',0), ('Average',4000), ('Model',None), ('Tool',2000)]
-        image = QImage(632,112,QImage.Format_ARGB32)
-        image.fill(Qt.transparent)
-        with QPainter(image) as p:
-            p.scale(2,2)
-            time_rulers(p,QRectF(0,0,316,56),[(k,v,short_duration(v)) for k,v in entries],str)
-        # 在游标的红色中线处采样，区分 0、满刻度、缺测和半程。
-        marks = [x for x in range(632) if image.pixelColor(x,75).name()=='#a3291b']
-        self.assertEqual({x//158 for x in marks},{0,1,3})
-        for x in (16,298,552):
-            self.assertTrue(any(abs(x-u)<=1 for u in marks))
 
-    def test_steam_movement_is_clipped_and_has_independent_rotors(self):
-        import skin_industrial as steam
-        def image_at(angle):
-            image = QImage(240, 208, QImage.Format_ARGB32_Premultiplied)
+        def render(ms, model):
+            entries = [('Turn', ms), ('Average', 4000), ('Model', model), ('Tool', 2000)]
+            image = QImage(632, 168, QImage.Format_ARGB32)
             image.fill(Qt.transparent)
             with QPainter(image) as p:
-                p.scale(4,4)
-                p.setRenderHint(QPainter.Antialiasing)
-                steam.movement(p, QPointF(4,4), angle)
+                p.scale(2, 2)
+                time_rulers(p, QRectF(0, 0, 316, 84), [(k, v, short_duration(v)) for k, v in entries], str)
             return image
-        first, second = image_at(0), image_at(12)
-        self.assertEqual(first.pixelColor(12,12).alpha(),0)
-        self.assertEqual(first, image_at(0))
-        for x,y in ((13,13),(33,13),(33,31)):
-            cx, cy = (x+4)*4, (y+4)*4
-            self.assertEqual(first.pixelColor(cx,cy), second.pixelColor(cx,cy))
-            self.assertNotEqual(first.copy(cx-24,cy-24,48,48),second.copy(cx-24,cy-24,48,48))
+
+        current = render(15000, None)
+        later = render(75000, 0)
+        # 秒针同位，分针前进。最大刻度不受左侧怀表时长影响。
+        self.assertNotEqual(current.copy(48, 60, 64, 64), later.copy(48, 60, 64, 64))
+        for image, markers in ((current, [464, None, 390]), (later, [464, 316, 390])):
+            for i, x in enumerate(markers):
+                marks = [u for u in range(300, 470) if image.pixelColor(u, 60 + i * 38).name() == '#a3291b']
+                if x is None:
+                    self.assertFalse(marks)
+                else:
+                    self.assertTrue(any(abs(x - u) <= 1 for u in marks))
+
+    def test_steam_meter_disc_drives_by_generation_then_brakes(self):
+        import skin_industrial as steam
+        from PySide6.QtCore import QRectF
+
+        def image_at(angle):
+            image = QImage(216, 176, QImage.Format_ARGB32_Premultiplied)
+            image.fill(Qt.transparent)
+            with QPainter(image) as p:
+                p.scale(4, 4)
+                p.drawPixmap(QPointF(), steam.disc_case())
+                steam.meter_disc(p, QPointF(), angle)
+            return image
+
+        first, second = image_at(0), image_at(70)
+        self.assertEqual(first.copy(0, 0, 216, 55), second.copy(0, 0, 216, 55))
+        self.assertNotEqual(first, second)
+        scene = steam.Scene()
+        scene.enabled = scene.moving = True
+        scene.last = 100
+        with patch(
+            'skin_industrial.time.monotonic', side_effect=[100.1, 100.2, 100.3, 100.4, 100.5, 100.6, 100.7]
+        ):
+            scene.speed = 10
+            scene.advance()
+            slow = scene.disc_velocity
+            scene.speed = 50
+            scene.advance()
+            fast = scene.disc_velocity
+            self.assertGreater(fast, slow)
+            scene.moving = False
+            scene.advance()
+            self.assertTrue(0 < scene.disc_velocity < fast)
+            for _ in range(3):
+                scene.advance()
+            self.assertEqual(scene.disc_velocity, 0)
+            stopped = scene.disc_angle
+            scene.advance()
+            self.assertEqual(scene.disc_angle, stopped)
+        # 车钟的不同档位仅响应状态和加速档，不能改变原判定灯。
+        frames = set()
+        for code, fast in [
+            ('waiting', False),
+            ('running', False),
+            ('running', True),
+            ('tool', False),
+            ('calibrated', False),
+            ('error', False),
+        ]:
+            image = QImage(200, 48, QImage.Format_ARGB32)
+            image.fill(Qt.transparent)
+            with QPainter(image) as p:
+                p.scale(2, 2)
+                steam.telegraph(p, QRectF(1, 1, 98, 22), code, fast)
+            frames.add(bytes(image.constBits()))
+        self.assertEqual(len(frames), 6)
+
+    def test_steam_cost_and_feed_animate_only_after_change(self):
+        import skin_industrial as steam
+        from PySide6.QtCore import QRectF
+
+        scene = steam.Scene()
+        scene.enabled = scene.roll = True
+        scene.widget_scale = 1
+        scene.bounds = self.w.rect()
+        img = QImage(350, 150, QImage.Format_ARGB32)
+        with QPainter(img) as p:
+            for n, label in [(1, '$0.19'), (1, '$0.19'), (2, '$0.20')]:
+                scene.feed_paper(p, QRectF(10, 5, 316, 76), [{'number': n}])
+                scene.fare(p, QRectF(80, 95, 95, 22), 'cost-turn', label, False)
+                self.assertEqual(scene.running(), n == 2)
+            scene.last += 1
+            self.assertFalse(scene.running())
+            scene.enabled = scene.roll = False
+            scene.feed_paper(p, QRectF(10, 5, 316, 76), [{'number': 3}])
+            scene.fare(p, QRectF(80, 95, 95, 22), 'cost-turn', '$0.21', False)
+            self.assertFalse(scene.running())
 
     def test_steam_raised_labels_have_bold_faces_and_lit_upper_edges(self):
         from PySide6.QtGui import QColor,QFont
