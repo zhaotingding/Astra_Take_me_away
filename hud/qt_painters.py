@@ -1852,18 +1852,21 @@ class HUDPainting:
                 sky = theme['shell']=='cosmos'
                 row_height = cosmos.ROW_HEIGHT if sky else QUOTA_ROW_HEIGHT
                 y = layout.quotas.top + row_height * i
-                # 星空额度行较高，围绕原中心放大表盘、读数和悬停区域，保留星图位置。
+                segments = 5 if q.get('window_minutes') == 300 else 7
+                # 仙王座较高，利用额度行上下的留白，右侧星图保持原位。
                 if sky:
-                    box = QRectF(pad-4, y+(row_height-52)/2, 52, 52)
+                    height = 76 if segments == 5 else 52
+                    box = QRectF(pad-4, y+(row_height-height)/2, 52, height)
                 else:
                     box = QRectF(pad+3, y+3, 38, 38)
-                segments = 5 if q.get('window_minutes') == 300 else 7
                 sea = theme['shell']=='ocean'
                 if not sea and not sky and theme['shell'] not in ('forest','industrial'):
                     self._paint_reset_clock(p, box, q.get('time_left_percent'), q.get('clock_text', '—'), theme, segments)
                 unit = {300: '1 小时', 10080: '1 天'}.get(q.get('window_minutes'), '周期的 1/7')
                 label = {'cosmos': '星座每条边', 'ocean': '潮汐环每格', 'industrial': '刻度柱每格'}.get(theme['shell'], '圆环每格')
                 clock_tip = f"{q['label']} · {label} {unit}"
+                if sky:
+                    clock_tip += ' · 仙王座' if segments == 5 else ' · 双鱼座西鱼环'
                 if q['time_left_percent'] is not None:
                     period_seconds = q['window_minutes'] * 60
                     elapsed_seconds = round(period_seconds * (100 - q['time_left_percent']) / 100)

@@ -317,9 +317,39 @@ class SkinTests(unittest.TestCase):
                     steps.append(hypot(delta.x(),delta.y()))
             self.assertLess(max(steps)/min(steps),1.1)
 
+    def test_clock_figures_preserve_atlas_positions_and_magnitudes(self):
+        from itertools import combinations
+        from math import dist, hypot
+        from sky_atlas import catalog
+        from skin_cosmos import DIAL_STARS
+        stars, lines = catalog()
+        for name, indices in (
+            ('Cep', (25393, 24570, 23920, 22971, 23165)),
+            ('Psc', (25212, 25406, 25489, 25436, 25189, 25029, 25093)),
+        ):
+            shape = DIAL_STARS[len(indices)]
+            self.assertEqual([p[2] for p in shape], [stars[i][3] for i in indices])
+            self.assertEqual(shape[0][1], min(y for x,y,m in shape))
+            self.assertLess(sum(shape[i-1][0]*y - shape[i-1][1]*x
+                                for i,(x,y,m) in enumerate(shape)), 0)
+            for i, star in enumerate(indices):
+                self.assertIn(sorted((indices[i-1], star)), lines[name])
+
+            # 以星群平均方向为切面法向，比较所有点对（含对角线），允许平移、旋转与统一缩放。
+            vectors = [stars[i][:3] for i in indices]
+            total = tuple(map(sum, zip(*vectors)))
+            normal = tuple(x/hypot(*total) for x in total)
+            projected = []
+            for v in vectors:
+                denom = 1 + sum(a*b for a,b in zip(normal,v))
+                projected.append(tuple((a+b)/denom for a,b in zip(normal,v)))
+            scale = dist(shape[0][:2],shape[1][:2])/dist(projected[0],projected[1])
+            for i,j in combinations(range(len(shape)),2):
+                self.assertAlmostEqual(dist(shape[i][:2],shape[j][:2]),
+                                       scale*dist(projected[i],projected[j]), delta=.001)
+
     def test_cosmos_digit_pitch_time_and_band_contrast(self):
-        from PySide6.QtCore import QLineF
-        from skin_cosmos import advance,dial_vertices,CONSTELLATION_SEGMENTS
+        from skin_cosmos import advance,CONSTELLATION_SEGMENTS
         from skin_scene import remaining_arcs
         from transparent import contrast
         t=hud_theme('cosmos')
@@ -331,15 +361,6 @@ class SkinTests(unittest.TestCase):
         self.assertEqual({advance(i) for i in '0123456789'},{.62})
         self.assertEqual(advance('.'),.26)
         for n in (5,7):
-            vertices = dial_vertices(n)
-            self.assertEqual(len(vertices), n)
-            self.assertEqual(vertices[0].x(), 0)
-            self.assertLess(vertices[0].y(), 0)
-            self.assertLess(vertices[1].x(), 0)
-            length = QLineF(vertices[0], vertices[1]).length()
-            self.assertGreater(length, 0)
-            for i, point in enumerate(vertices):
-                self.assertAlmostEqual(QLineF(point, vertices[i-1]).length(), length)
             for pct in (0,25,50,94,100):
                 self.assertAlmostEqual(sum(remaining_arcs(pct,n)),pct*n/100)
         self.assertAlmostEqual(1-remaining_arcs(100*(1-4/168),7)[0],1/6)

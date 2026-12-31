@@ -621,10 +621,32 @@ def font(size, bold=False):
     return f
 
 
+# 从 sky_catalog.json.gz 的 HYG J2000 星位预投影，按原星图连线逆时针排列。
+# 每项为 x、y、视星等。球面中心立体投影后等比缩放，仙王座旋转 24°，西鱼环北朝上。
+# 来源及许可见 installer/THIRD-PARTY.md。仅用这 12 颗星，不为倒计时加载整份星表。
+DIAL_STARS = {
+    5: (
+        (0.0257, -23.5000, 3.21),
+        (-9.8084, 2.3839, 3.50),
+        (-9.5595, 23.5000, 3.39),
+        (7.7386, 18.6883, 2.45),
+        (9.8084, 0.3097, 3.23),
+    ),
+    7: (
+        (4.2833, -11.5881, 4.27),
+        (-9.1995, -8.1943, 4.13),
+        (-16.5000, 1.4623, 4.95),
+        (-11.6124, 9.2043, 4.49),
+        (5.4794, 11.5881, 4.95),
+        (16.5000, 2.3903, 3.70),
+        (12.8768, -7.0965, 5.05),
+    ),
+}
+
+
 @lru_cache(maxsize=2)
 def dial_vertices(ticks):
-    # 顶星是十二点。沿多边形逆时针，每条边对应一小时或一天。
-    return tuple(P(-16.5 * sin(tau * i / ticks), -16.5 * cos(tau * i / ticks)) for i in range(ticks))
+    return tuple(P(x, y) for x, y, _ in DIAL_STARS[ticks])
 
 
 def compass_star(p, pt, radius, brass, fill='#eef5ff'):
@@ -642,7 +664,8 @@ def compass_star(p, pt, radius, brass, fill='#eef5ff'):
 def polar_dial(p, box, percent, ticks, text, t, rise=1, *, digits=True):
     p.save()
     p.translate(box.center())
-    p.scale(box.width() / 38, box.width() / 38)
+    scale = min(box.width() / 38, box.height() / (56 if ticks == 5 else 38))
+    p.scale(scale, scale)
     points = dial_vertices(ticks)
     fractions = remaining_arcs(percent, ticks)
     silver = t['quota_ring'] if t['dark'] else '#135b84'
@@ -669,26 +692,37 @@ def polar_dial(p, box, percent, ticks, text, t, rise=1, *, digits=True):
         if front is not None and rise >= 1 and (point - front).manhattanLength() < 3:
             continue
         lit = fractions[i - 1] > 0 and rise * ticks >= i
+        # 压缩真实星等的亮度范围，让小尺寸下的暗星仍可辨认。
+        brightness = (5.5 - DIAL_STARS[ticks][i][2]) / 3.1
         if lit:
-            glow(p, point, 3, silver, 115)
-            star(p, point, 2.55 if i % 2 == 0 else 2.1, light)
-            disk(p, point, 0.85, light)
+            glow(p, point, 2.4 + brightness, silver, 65 + 95 * brightness)
+            star(p, point, 1.6 + 1.35 * brightness, tint(light, 170 + 85 * brightness))
+            disk(p, point, 0.68 + 0.34 * brightness, light)
         else:
-            disk(p, point, 1, tint(silver, 135))
+            disk(p, point, 0.72 + 0.45 * brightness, tint(silver, 115 + 45 * brightness))
     if front is not None and rise >= 1:
         glow(p, front, 4.6, silver, 185)
         star(p, front, 3.35, light)
         disk(p, front, 1.1, '#ffffff' if t['dark'] else light)
-    f = font(11, True)
+    # 仙王座纵向较窄，将读数放进屋身的两行，西鱼环保留单行。
+    parts = re.findall(r'\d+[hms]', text) if ticks == 5 else []
+    rows = parts if len(parts) == 2 else [text]
+    f = font(10 if ticks == 5 else 11, True)
     p.setFont(f)
     p.setPen(QColor(t['fg'] if percent is not None else t['muted']))
-    width = 21 if ticks == 5 else 22
-    p.scale(min(1, width / max(1, QFontMetricsF(f).horizontalAdvance(text))), 1)
-    rect = QRectF(-21, -9, 42, 18)
-    if digits:
-        draw_stat(p, rect, Qt.AlignCenter, text)
-    else:
-        p.drawText(rect, Qt.AlignCenter, text)
+    metrics = QFontMetricsF(f)
+    for j, part in enumerate(rows):
+        p.save()
+        if ticks == 5:
+            p.translate(-0.5, 4.5 + (j - (len(rows) - 1) / 2) * 10)
+        width = 12 if ticks == 5 else 21
+        p.scale(min(1, width / max(1, metrics.horizontalAdvance(part))), 1)
+        rect = QRectF(-21, -9, 42, 18)
+        if digits:
+            draw_stat(p, rect, Qt.AlignCenter, part)
+        else:
+            p.drawText(rect, Qt.AlignCenter, part)
+        p.restore()
     p.restore()
 
 

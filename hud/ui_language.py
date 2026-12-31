@@ -171,6 +171,8 @@ EN = {
     "宇宙动效": "Cosmos motion",
     "边缘动效": "Edge effects",
     "星座连线": "Constellation",
+    "仙王座": "Cepheus",
+    "双鱼座西鱼环": "Circlet of Pisces",
     "仙后座": "Cassiopeia",
     "北斗七星": "Big Dipper",
     "沿星座连线长度显示剩余额度": "Remaining quota by constellation path length",
