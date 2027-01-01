@@ -937,7 +937,7 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertEqual({s.direction for s in w._scene.clocks[10080][2].values()},{-1})
             self.assertEqual(set(w._scene.clocks[10080][2]),{('h',0),('h',1)})
             self.assertEqual(set(w._scene.clocks['turns'][2]),{('',0),('',1)})
-            self.assertAlmostEqual(w._scene.clocks['cache'][1],(2*.812-1)*65)
+            self.assertNotIn('cache', w._scene.clocks)
             self.assertAlmostEqual(w._scene.clocks['pressure'][1],(2*.423-1)*96)
             self.assertNotIn('time0',w._scene.clocks)
             self.assertTrue(w._activity_timer.isActive())
@@ -985,7 +985,7 @@ class HUDInteractionTests(unittest.TestCase):
             w.draw()
             w.grab()
             self.assertAlmostEqual(w._scene.clocks['pressure'][1],96*(2*346.2/400-1))
-            self.assertEqual(w._scene.clocks['cache'][1],-65)
+            self.assertNotIn('cache', w._scene.clocks)
             self.assertEqual(w._scene.clocks['turns'][0],'12345')
             snap['turn'].update(speed_value='--',speed_numeric=None)
             snap['session'].update(cache_hit_percent=None,cache_hit_text='—')
@@ -994,6 +994,43 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertNotIn('pressure',w._scene.clocks)
             self.assertNotIn('cache',w._scene.clocks)
             self.assertTrue(any(k=='time-stats' and '怀表长针走秒' in tip for _,k,tip in w._hit_regions))
+
+    def test_steam_session_plate_uses_unpadded_turns_and_static_cache(self):
+        from skin_industrial import Scene, ROLL_SECONDS
+        from ui_language import Language
+
+        scene = Scene()
+        scene.enabled = scene.roll = True
+        scene.widget_scale = 1
+        image = QImage(348, 136, QImage.Format_ARGB32_Premultiplied)
+        scene.bounds = image.rect()
+
+        def render(count, percent='99.8%', lang='zh'):
+            image.fill(Qt.transparent)
+            scene.jobs.clear()
+            with QPainter(image) as painter:
+                scene.session_plate(painter, 0, percent, count, Language(lang))
+            return image.copy()
+
+        first = render(22)
+        self.assertEqual(scene.clocks['turns'][0], '22')
+        for reading in ('0.0%', '100.0%', '—'):
+            other = render(22, reading)
+            self.assertFalse(scene.running())
+            self.assertNotEqual(first, other)
+            self.assertEqual(first.copy(156, 60, 176, 70), other.copy(156, 60, 176, 70))
+        for count in (0, 9, 10, 99, 100, 12345):
+            render(count)
+            text, _, slots = scene.clocks['turns']
+            self.assertEqual(text, str(count))
+            if count in (10, 100):
+                self.assertEqual(len(slots), len(text))
+                self.assertTrue(scene.running())
+            scene.last += ROLL_SECONDS + .01
+            self.assertFalse(scene.running())
+        render(None)
+        self.assertEqual(scene.clocks['turns'][0], '—')
+        self.assertNotEqual(render(22), render(22, lang='en'))
 
     def test_steam_stopwatch_and_rulers_use_distinct_times(self):
         from PySide6.QtCore import QRectF

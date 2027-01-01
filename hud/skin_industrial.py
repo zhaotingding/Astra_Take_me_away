@@ -1483,8 +1483,6 @@ SPEED_HEIGHT = 136
 RULER_HEIGHT = 98
 DIAL_CENTER = P(83,66)
 DIAL_RADIUS = 66
-CACHE_CENTER = P(88,72)
-CACHE_WIDTH = 176
 
 
 def pressure_limit(value):
@@ -1533,11 +1531,11 @@ def knurl(p, radius, count):
     p.restore()
 
 
-def calibrate(p, center, sweep, radius, limit, fan):
+def calibrate(p, center, sweep, radius, limit):
     # 指针停在刻线内侧，数字放在外侧，避免红针经过时盖住读数。
     p.save()
     p.translate(center)
-    face = font(12 if fan or limit < 1000 else 10)
+    face = font(12 if limit < 1000 else 10)
     metrics = QFontMetricsF(face)
     p.setFont(face)
     for i in range(51):
@@ -1549,11 +1547,10 @@ def calibrate(p, center, sweep, radius, limit, fan):
         if major:
             value = limit * i // 50
             label = str(value) if value < 1000 else f'{value / 1000:g}k'
-            gap = (16 if i in (0, 50) else 11) if fan else 12
-            pt = axis * (radius + gap)
+            pt = axis * (radius + 12)
             p.save()
             p.translate(pt)
-            width = 26 if fan else 19
+            width = 19
             p.scale(min(1, width / max(1, metrics.horizontalAdvance(label))), 1)
             p.drawText(QRectF(-38, -8, 76, 16), Qt.AlignCenter, label)
             p.restore()
@@ -1580,7 +1577,7 @@ def pressure_face(limit):
             p.setBrush(paint)
             p.drawEllipse(P(), r, r)
         knurl(p, 63, 160)
-        calibrate(p, P(), 96, 34, limit, False)
+        calibrate(p, P(), 96, 34, limit)
         for a in (-135, -45, 45, 135):
             v = dial_vector(a) * 61
             bolt(p, v.x(), v.y(), 1.85)
@@ -1592,52 +1589,21 @@ def pressure_face(limit):
     return face
 
 
-@lru_cache(maxsize=1)
-def voltmeter_face():
-    face = QPixmap(2 * CACHE_WIDTH, 176)
-    face.setDevicePixelRatio(2)
-    face.fill(Qt.transparent)
-    with QPainter(face) as p:
-        p.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(1, 1, CACHE_WIDTH - 2, 86)
-        for inset_width, paint, edge in (
-            (0, metal(rect), '#3d3329'),
-            (1.5, meter_brass(rect), '#574124'),
-            (3.2, ivory(rect), '#574124'),
-        ):
-            p.setBrush(paint)
-            p.setPen(QPen(QColor(edge), 0.8))
-            p.drawRoundedRect(rect.adjusted(inset_width, inset_width, -inset_width, -inset_width), 3, 3)
-        arc = QRectF(CACHE_CENTER - P(53, 53), CACHE_CENTER + P(53, 53))
-        for start, span, ink in ((-65, 39, '#9d3825'), (-26, 52, '#aa7b34'), (26, 39, '#245945')):
-            p.setPen(QPen(QColor(ink), 3))
-            p.drawArc(arc, (90 - start) * 16, -span * 16)
-        calibrate(p, CACHE_CENTER, 65, 50, 100, True)
-        for x in (10, CACHE_WIDTH - 10):
-            bolt(p, x, 10, 2)
-    return face
-
-
-def needle(p, center, angle, fan):
+def needle(p, center, angle):
     p.save()
     p.translate(center)
     p.rotate(angle)
-    radius = 52 if fan else 33
-    width = 0.96 if fan else 1.55
-    hand = QPolygonF([P(0, -radius), P(width, 0), P(0, 4 if fan else 8), P(-width, 0)])
+    hand = QPolygonF([P(0, -33), P(1.55, 0), P(0, 8), P(-1.55, 0)])
     p.setPen(Qt.NoPen)
     p.setBrush(tint('#4c3219', 70))
     p.drawPolygon(hand.translated(1.2, 1))
-    if fan:
-        p.setPen(QPen(QColor('#c5a473'), 0.48))
-    else:
-        p.setBrush(QColor('#7a2316'))
-        p.drawEllipse(P(0, 7), 2.45, 2.45)
-    p.setBrush(QColor('#101615' if fan else '#98281c'))
+    p.setBrush(QColor('#7a2316'))
+    p.drawEllipse(P(0, 7), 2.45, 2.45)
+    p.setBrush(QColor('#98281c'))
     p.drawPolygon(hand)
     p.setPen(QPen(QColor('#392611'), 0.85))
     p.setBrush(meter_brass(QRectF(-4, -4, 8, 8)))
-    r = 3.2 if fan else 4.5
+    r = 4.5
     p.drawEllipse(P(), r, r)
     bolt(p, 0, 0, r * 0.5)
     p.restore()
@@ -1770,7 +1736,7 @@ class Scene(LayerScene):
     motion_key = 'steam_motion'
     textures = (worn_glass, aged_lens, chipped_paint, stamped_label, steel_texture,
                 grain, oxidation, gear_raster, wheel_tile, steel_blank, bubble_strip, glyph_strip, gauge_face, patina,
-                sight_glass, paper_surface, recorder_glass, trace_image, pressure_face, voltmeter_face, watch_face)
+                sight_glass, paper_surface, recorder_glass, trace_image, pressure_face, watch_face)
 
     def __init__(self):
         super().__init__()
@@ -1842,14 +1808,14 @@ class Scene(LayerScene):
             clockwork_ant(p, P(w-34, top+20))
             p.restore()
 
-    def point_gauge(self, p, key, center, value, limit, fan=False):
+    def point_gauge(self, p, center, value, limit):
+        key = 'pressure'
         # 只重绘指针区域。频繁到来的读数从上一帧的实际位置接续。
         if value is None or not math.isfinite(value):
             self.clocks.pop(key, None)
             bolt(p, center.x(), center.y(), 3)
             return
-        sweep = 65 if fan else 96
-        target = (2 * max(0, min(1, value / limit)) - 1) * sweep
+        target = (2 * max(0, min(1, value / limit)) - 1) * 96
 
         def position(start, end, began, now):
             return end + (start - end) * max(0, 1 - (now - began) / ROLL_SECONDS) ** 3
@@ -1862,19 +1828,15 @@ class Scene(LayerScene):
         self.clocks[key] = start, end, began
         until = began + ROLL_SECONDS
         if self.last < until:
-            bounds = (
-                QRectF(center.x() - 54, center.y() - 55, 108, 63)
-                if fan
-                else QRectF(center.x() - 43, center.y() - 43, 86, 62)
-            )
+            bounds = QRectF(center.x() - 43, center.y() - 43, 86, 62)
             self.add(
                 bounds,
-                lambda painter, now: needle(painter, center, position(start, end, began, now), fan),
+                lambda painter, now: needle(painter, center, position(start, end, began, now)),
                 until,
             )
             self.fast_until = max(self.fast_until, until)
         else:
-            needle(p, center, target, fan)
+            needle(p, center, target)
 
     def instruments(self, p, y, turn, session, count, spinning, ui):
         p.save()
@@ -1883,7 +1845,7 @@ class Scene(LayerScene):
         limit = pressure_limit(speed)
         center = DIAL_CENTER + P(0, y)
         p.drawPixmap(center - P(DIAL_RADIUS, DIAL_RADIUS), pressure_face(limit))
-        self.point_gauge(p, 'pressure', center, speed, limit)
+        self.point_gauge(p, center, speed, limit)
         readout = QRectF(center.x() - 37, center.y() + 11, 74, 27)
         if speed is not None:
             p.setPen(QColor('#352719'))
@@ -1895,29 +1857,39 @@ class Scene(LayerScene):
         elif not turn.get('first_wait'):
             self.number(p, readout, turn['speed_value'].removeprefix('~'))
 
-        origin = P(156, y + 1)
-        p.drawPixmap(origin, voltmeter_face())
-        self.point_gauge(p, 'cache', origin + CACHE_CENTER, session.get('cache_hit_percent'), 100, True)
-        p.setPen(QColor('#2e2418'))
-        p.setFont(font(13))
-        QPainter.drawText(p, QRectF(161, y + 62, 69, 21), Qt.AlignCenter, ui('缓存命中'))
-        p.setFont(font(18))
-        QPainter.drawText(p, QRectF(259, y + 60, 69, 25), Qt.AlignCenter, session['cache_hit_text'])
-
-        # 与其余钢板复用同一纹理，只保留数字所在的黑色滚筒。
-        panel = QRectF(157, y + 93, 174, 38)
-        p.drawPixmap(panel.topLeft() - P(2, 2), steel_blank(panel.width(), panel.height(), True))
-        p.setFont(font(14))
-        p.setPen(QColor(IRON))
-        QPainter.drawText(p, QRectF(164, y + 97, 64, 30), Qt.AlignCenter, ui('已完成'))
-        self.counter(
-            p,
-            QRectF(231, y + 97, 92, 30),
-            'turns',
-            str(count).zfill(4) if count is not None else '—',
-            count,
-        )
+        self.session_plate(p, y, session['cache_hit_text'], count, ui)
         p.restore()
+
+    def session_plate(self, p, y, cache_text, count, ui):
+        # 右侧共用钢板，缓存只保留静态铭牌，数值变化时无需启动指针动画。
+        panel = QRectF(157, y + 13, 174, 106)
+        p.drawPixmap(panel.topLeft() - P(2, 2), steel_blank(panel.width(), panel.height(), True))
+        plaque = panel.adjusted(10, 9, -10, -65)
+        p.setPen(QPen(QColor('#60452b'), 1))
+        p.setBrush(meter_brass(plaque))
+        p.drawRoundedRect(plaque, 2, 2)
+        p.setPen(QPen(QColor('#886a40'), .65))
+        p.setBrush(ivory(plaque))
+        p.drawRect(plaque.adjusted(2, 2, -2, -2))
+        p.setPen(QColor('#382816'))
+        p.setFont(font(13))
+        QPainter.drawText(p, plaque.adjusted(11, 0, -78, 0), Qt.AlignVCenter | Qt.AlignLeft, ui('缓存命中'))
+        p.setFont(font(19))
+        QPainter.drawText(p, plaque.adjusted(70, 0, -11, 0), Qt.AlignVCenter | Qt.AlignRight, cache_text)
+
+        # 数字和单位作为一组居中。轮数按实际位数进位，单位始终在滚筒以外。
+        text = str(count) if count is not None else '—'
+        unit = 'turn' if ui.en and count == 1 else ui('轮')
+        height = 44
+        unit_width = 42 if ui.en else 23
+        width = min(len(text) * .55 * height, panel.width() - unit_width - 29)
+        x = panel.center().x() - (width + 9 + unit_width) / 2
+        drums = QRectF(x, panel.top() + 50, width, height)
+        self.counter(p, drums, 'turns', text, count)
+        p.setFont(font(16 if ui.en else 20))
+        p.setPen(QColor(IRON))
+        QPainter.drawText(p, QRectF(drums.right()+9, drums.y(), unit_width, height),
+                          Qt.AlignCenter, unit)
 
     def spin(self, p, box):
         self.drums = DrumRollState()
