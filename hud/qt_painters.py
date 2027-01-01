@@ -1633,13 +1633,13 @@ class HUDPainting:
             self._scene.instruments(p,y,turn,session,count,spinning,self.ui)
             if turn.get('first_wait') and not spinning:
                 if self.display_options.get('wait_style') != 'timer':
-                    self._paint_activity(p,pad-1,y+58,26,theme,turn)
+                    self._paint_activity(p,pad-1,y+14,21,theme,turn)
                 p.setPen(QColor(steam.IRON))
-                p.setFont(self._fit_font(turn['wait_text'],51,15,bold=True))
-                p.drawText(QRectF(72,y+70,54,18),Qt.AlignCenter,turn['wait_text'])
+                p.setFont(self._fit_font(turn['wait_text'],70,18,bold=True))
+                p.drawText(QRectF(46,y+77,74,27),Qt.AlignCenter,turn['wait_text'])
             elif not turn.get('first_wait'):
-                self._paint_speed_marker(p,pad+2,y+59,20,theme,turn,ink)
-            self._hit_regions.append((QRectF(pad,y-4,155,layout.speed.height+3),'rate-info',self._rate_tip(turn)))
+                self._paint_speed_marker(p,pad,y+12,18,theme,turn,ink)
+            self._hit_regions.append((QRectF(pad,y-4,137,layout.speed.height+3),'rate-info',self._rate_tip(turn)))
             return
         if not turn.get('first_wait'):
             self._paint_speed_marker(p,pad,y+20,marker_slot-3,theme,turn,ink)
@@ -1748,7 +1748,7 @@ class HUDPainting:
                 self._stat_text(p, QRectF(x, y+20, cell_w, 20), Qt.AlignCenter, short_duration(duration))
             hint='均时取近 10 轮有效样本 · 模型用时≈本轮减工具（含网络等待）· 并行工具按重叠时间去重'
             if theme['shell']=='industrial':
-                hint += '\n四列共用刻度，最右端为四项中的最长用时'
+                hint += '\n怀表长针走秒，短针走分。三条标尺共用最大用时。'
             self._hit_regions.append((box,'time-stats',hint))
 
         if layout.trend.height:
@@ -2046,8 +2046,10 @@ class HUDPainting:
             p.setPen(QColor(theme['accent'] if selected or self._hover_target == action else theme['fg']))
             if theme['shell']=='industrial':
                 label=label.lstrip('▸▾▴▶▼ ')
-                rect_text=rect.adjusted(5,0,-7,0)
-                p.setFont(self._fit_font(label,rect_text.width(),13,bold=True,family=theme['numeric']))
+                # 两格同字号、同基线。为较长的部分费用预留横向压缩余量。
+                rect_text=QRectF(rect)
+                rect_text.setWidth((rect.width()-10)/.65)
+                p.setFont(self._font(13,bold=True))
             elif theme['shell'] in ('cosmos','ocean','forest'):
                 draw_icon = {'cosmos':cosmos.icon,'ocean':ocean.icon,'forest':forest.icon}[theme['shell']]
                 draw_icon(p,'coin',QPointF(rect.left()+6,rect.center().y()),10,theme['accent'])

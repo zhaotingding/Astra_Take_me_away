@@ -128,9 +128,9 @@ class HUDInteractionTests(unittest.TestCase):
                         reference = targets
                     expected = reference.copy()
                     if skin=='industrial':
-                        expected['rate-info']=reference['rate-info'].adjusted(0,0,9,61)
+                        expected['rate-info']=reference['rate-info'].adjusted(0,0,-9,77)
                         for key in ('clock-0','quota-0'):
-                            expected[key]=reference[key].translated(0,71)
+                            expected[key]=reference[key].translated(0,129)
                     if skin=='cosmos':
                         expected['clock-0'] = reference['clock-0'].translated(0,19).adjusted(-7,-19,7,19)
                         expected['quota-0'] = reference['quota-0'].adjusted(0,0,0,44)
@@ -993,23 +993,65 @@ class HUDInteractionTests(unittest.TestCase):
             w.grab()
             self.assertNotIn('pressure',w._scene.clocks)
             self.assertNotIn('cache',w._scene.clocks)
-            self.assertTrue(any(k=='time-stats' and '最长用时' in tip for _,k,tip in w._hit_regions))
+            self.assertTrue(any(k=='time-stats' and '怀表长针走秒' in tip for _,k,tip in w._hit_regions))
 
-    def test_steam_rulers_share_scale_and_skip_unknowns(self):
+    def test_steam_stopwatch_and_rulers_use_distinct_times(self):
         from PySide6.QtCore import QRectF
         from skin_industrial import time_rulers
         from hud_model import short_duration
-        entries = [('Turn',0), ('Average',4000), ('Model',None), ('Tool',2000)]
-        image = QImage(632,112,QImage.Format_ARGB32)
-        image.fill(Qt.transparent)
-        with QPainter(image) as p:
-            p.scale(2,2)
-            time_rulers(p,QRectF(0,0,316,56),[(k,v,short_duration(v)) for k,v in entries],str)
-        # 在游标的红色中线处采样，区分 0、满刻度、缺测和半程。
-        marks = [x for x in range(632) if image.pixelColor(x,75).name()=='#a3291b']
-        self.assertEqual({x//158 for x in marks},{0,1,3})
-        for x in (16,298,552):
-            self.assertTrue(any(abs(x-u)<=1 for u in marks))
+
+        def render(elapsed, model):
+            entries = [('Turn', elapsed), ('Average', 4000), ('Model', model), ('Tool', 2000)]
+            image = QImage(632, 196, QImage.Format_ARGB32)
+            image.fill(Qt.transparent)
+            with QPainter(image) as p:
+                p.scale(2, 2)
+                time_rulers(p, QRectF(0, 0, 316, 98), [(k, v, short_duration(v)) for k, v in entries], str)
+            return image
+
+        current = render(15000, None)
+        later = render(75000, 0)
+        # 经过一分钟，秒针仍在右边，分针前进，三条标尺不受怀表时间影响。
+        self.assertNotEqual(current.copy(63, 60, 62, 55), later.copy(63, 60, 62, 55))
+        self.assertEqual(current.copy(130, 84, 18, 12), later.copy(130, 84, 18, 12))
+        self.assertNotEqual(current.copy(130, 84, 18, 12), render(30000, None).copy(130, 84, 18, 12))
+        for image, markers in ((current, [606, None, 407]), (later, [606, 208, 407])):
+            for i, x in enumerate(markers):
+                marks = [u for u in range(200, 615) if image.pixelColor(u, 48 + 60 * i).name() == '#a3291b']
+                if x is None:
+                    self.assertFalse(marks)
+                else:
+                    self.assertTrue(any(abs(x - u) <= 1 for u in marks))
+
+    def test_steam_cost_fraction_and_whole_share_baseline(self):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QFontMetricsF
+        from skin_industrial import fare_window
+
+        # 只比较数字的墨迹，排除本身有上下延伸的美元符号。
+        face = self.w._font(13, bold=True)
+        metrics = QFontMetricsF(face)
+        for text in ('本轮  $22.22', '本对话  $222.22', 'Chat  $222.22'):
+            image = QImage(484, 88, QImage.Format_RGB32)
+            image.fill(Qt.white)
+            with QPainter(image) as p:
+                p.scale(4, 4)
+                p.setFont(face)
+                fare_window(p, QRectF(0, 0, 121, 22), text, False)
+            origin = 59.5 - metrics.horizontalAdvance(text) / 2
+
+            def bounds(start, end):
+                x0 = round(4 * (origin + metrics.horizontalAdvance(text[:start])))
+                x1 = round(4 * (origin + metrics.horizontalAdvance(text[:end])))
+                pixels = [
+                    y for x in range(x0, x1) for y in range(14, 74) if image.pixelColor(x, y).green() < 75
+                ]
+                return min(pixels), max(pixels)
+
+            integer = bounds(text.index('$') + 1, text.index('.'))
+            fraction = bounds(text.index('.') + 1, len(text))
+            for left, right in zip(integer, fraction):
+                self.assertAlmostEqual(left, right, delta=1)
 
     def test_steam_movement_is_clipped_and_has_independent_rotors(self):
         import skin_industrial as steam
