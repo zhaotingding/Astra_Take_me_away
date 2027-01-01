@@ -995,7 +995,7 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertNotIn('cache',w._scene.clocks)
             self.assertTrue(any(k=='time-stats' and '怀表长针走秒' in tip for _,k,tip in w._hit_regions))
 
-    def test_steam_session_plate_uses_unpadded_turns_and_static_cache(self):
+    def test_steam_session_plate_shows_three_or_more_digits_and_cache_thermometer(self):
         from skin_industrial import Scene, ROLL_SECONDS
         from ui_language import Language
 
@@ -1005,28 +1005,38 @@ class HUDInteractionTests(unittest.TestCase):
         image = QImage(348, 136, QImage.Format_ARGB32_Premultiplied)
         scene.bounds = image.rect()
 
-        def render(count, percent='99.8%', lang='zh'):
+        def render(count, percent=99.8, lang='zh'):
             image.fill(Qt.transparent)
             scene.jobs.clear()
             with QPainter(image) as painter:
-                scene.session_plate(painter, 0, percent, count, Language(lang))
+                session = dict(
+                    cache_hit_percent=percent, cache_hit_text='—' if percent is None else f'{percent:.1f}%'
+                )
+                scene.session_plate(painter, 0, session, count, Language(lang))
             return image.copy()
 
         first = render(22)
-        self.assertEqual(scene.clocks['turns'][0], '22')
-        for reading in ('0.0%', '100.0%', '—'):
-            other = render(22, reading)
+        self.assertEqual(scene.clocks['turns'][0], '022')
+        # 60、80、100 的标线在 x=188、247.5、307。只数玻璃管中的红色，不含球泡。
+        for percent, end in ((None, None), (0, None), (59.9, None), (60, 188), (80, 247.5), (100, 307)):
+            other = render(22, percent)
             self.assertFalse(scene.running())
             self.assertNotEqual(first, other)
-            self.assertEqual(first.copy(156, 60, 176, 70), other.copy(156, 60, 176, 70))
-        for count in (0, 9, 10, 99, 100, 12345):
+            self.assertEqual(first.copy(156, 75, 176, 58), other.copy(156, 75, 176, 58))
+            self.assertEqual(other.pixelColor(178, 60).green() < 80, percent is not None)
+            liquid = [x for x in range(185, 312) if other.pixelColor(x, 60).green() < 80]
+            if end is None:
+                self.assertFalse(liquid)
+            else:
+                self.assertAlmostEqual(max(liquid) + 1, end, delta=1)
+        for count in (0, 9, 10, 99, 100, 999, 1000, 12345):
             render(count)
             text, _, slots = scene.clocks['turns']
-            self.assertEqual(text, str(count))
-            if count in (10, 100):
-                self.assertEqual(len(slots), len(text))
+            self.assertEqual(text, str(count).zfill(3))
+            if count in (10, 100, 1000):
+                self.assertEqual(len(slots), len(str(count)))
                 self.assertTrue(scene.running())
-            scene.last += ROLL_SECONDS + .01
+            scene.last += ROLL_SECONDS + 0.01
             self.assertFalse(scene.running())
         render(None)
         self.assertEqual(scene.clocks['turns'][0], '—')

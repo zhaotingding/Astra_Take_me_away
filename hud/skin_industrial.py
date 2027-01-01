@@ -1609,6 +1609,58 @@ def needle(p, center, angle):
     p.restore()
 
 
+def cache_thermometer(p, plaque, session, ui):
+    """固定 60%–100% 刻度，低于下限时只保留红色球泡，缺测时完全留空。"""
+    p.save()
+    p.translate(plaque.topLeft())
+    w, h = plaque.width(), plaque.height()
+    bounds = QRectF(0, 0, w, h)
+    p.setPen(QPen(QColor('#60452b'), 1))
+    p.setBrush(meter_brass(bounds))
+    p.drawRoundedRect(bounds, 2, 2)
+    p.setPen(QPen(QColor('#886a40'), 0.65))
+    p.setBrush(ivory(bounds))
+    p.drawRect(bounds.adjusted(2, 2, -2, -2))
+    p.setPen(QColor('#382816'))
+    p.setFont(font(13))
+    QPainter.drawText(p, QRectF(10, 3, 68, 22), Qt.AlignLeft | Qt.AlignVCenter, ui('缓存命中'))
+    p.setFont(font(19))
+    QPainter.drawText(
+        p, QRectF(w - 80, 3, 70, 22), Qt.AlignRight | Qt.AlignVCenter, session['cache_hit_text']
+    )
+
+    # 主刻度每 10%，分刻度每 2%。刻度和液柱使用同一段有效管长。
+    start, end, y = 22, w - 15, h - 11
+    p.setFont(font(9))
+    for i in range(21):
+        x = start + (end - start) * i / 20
+        major = i % 5 == 0
+        p.setPen(QPen(QColor('#4e3924'), 1 if major else 0.65))
+        p.drawLine(P(x, y - 5), P(x, y - (10 if major else 8)))
+        if major:
+            QPainter.drawText(p, QRectF(x - 12, y - 22, 24, 11), Qt.AlignCenter, str(60 + i * 2))
+
+    bulb = P(12, y)
+    tube = QRectF(bulb.x(), y - 3.5, end - bulb.x() + 3.5, 7)
+    p.setPen(QPen(QColor('#65533e'), 0.9))
+    p.setBrush(QColor('#d3c3a5'))
+    p.drawRoundedRect(tube, 3.5, 3.5)
+    p.drawEllipse(bulb, 6.4, 6.4)
+    percent = session.get('cache_hit_percent')
+    if percent is not None:
+        level = start + (end - start) * max(0, min(1, (percent - 60) / 40))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor('#9c271b'))
+        p.drawEllipse(bulb, 5, 5)
+        if percent >= 60:
+            p.drawRoundedRect(QRectF(bulb.x(), y - 2.1, level - bulb.x(), 4.2), 2, 2)
+    p.setPen(Qt.NoPen)
+    p.setBrush(tint('#fff8df', 175))
+    p.drawEllipse(bulb - P(1.6, 2), 1.6, 1)
+    p.fillRect(tube.adjusted(6, 1.6, -2, -4.55), tint('#fffdf6', 128))
+    p.restore()
+
+
 def fare_window(p, rect, label, selected):
     p.save()
     window = rect.adjusted(0, 1, -2, -1)
@@ -1857,34 +1909,23 @@ class Scene(LayerScene):
         elif not turn.get('first_wait'):
             self.number(p, readout, turn['speed_value'].removeprefix('~'))
 
-        self.session_plate(p, y, session['cache_hit_text'], count, ui)
+        self.session_plate(p, y, session, count, ui)
         p.restore()
 
-    def session_plate(self, p, y, cache_text, count, ui):
-        # 右侧共用钢板，缓存只保留静态铭牌，数值变化时无需启动指针动画。
-        panel = QRectF(157, y + 13, 174, 106)
+    def session_plate(self, p, y, session, count, ui):
+        # 只利用右侧钢板原有的上下留白，不改变仪表行高。
+        panel = QRectF(157, y + 2, 174, 130)
         p.drawPixmap(panel.topLeft() - P(2, 2), steel_blank(panel.width(), panel.height(), True))
-        plaque = panel.adjusted(10, 9, -10, -65)
-        p.setPen(QPen(QColor('#60452b'), 1))
-        p.setBrush(meter_brass(plaque))
-        p.drawRoundedRect(plaque, 2, 2)
-        p.setPen(QPen(QColor('#886a40'), .65))
-        p.setBrush(ivory(plaque))
-        p.drawRect(plaque.adjusted(2, 2, -2, -2))
-        p.setPen(QColor('#382816'))
-        p.setFont(font(13))
-        QPainter.drawText(p, plaque.adjusted(11, 0, -78, 0), Qt.AlignVCenter | Qt.AlignLeft, ui('缓存命中'))
-        p.setFont(font(19))
-        QPainter.drawText(p, plaque.adjusted(70, 0, -11, 0), Qt.AlignVCenter | Qt.AlignRight, cache_text)
+        cache_thermometer(p, panel.adjusted(9, 8, -9, -61), session, ui)
 
-        # 数字和单位作为一组居中。轮数按实际位数进位，单位始终在滚筒以外。
-        text = str(count) if count is not None else '—'
+        # 三位起步，进位超过 999 后保留所有数字，单位始终在滚筒外。
+        text = str(count).zfill(3) if count is not None else '—'
         unit = 'turn' if ui.en and count == 1 else ui('轮')
         height = 44
         unit_width = 42 if ui.en else 23
         width = min(len(text) * .55 * height, panel.width() - unit_width - 29)
         x = panel.center().x() - (width + 9 + unit_width) / 2
-        drums = QRectF(x, panel.top() + 50, width, height)
+        drums = QRectF(x, panel.top() + 77, width, height)
         self.counter(p, drums, 'turns', text, count)
         p.setFont(font(16 if ui.en else 20))
         p.setPen(QColor(IRON))
