@@ -912,7 +912,7 @@ class HUDInteractionTests(unittest.TestCase):
                 self.assertEqual(w._scene.drums.text,'42.2')
 
     def test_steam_rolling_counters_and_motion_controls(self):
-        from skin_industrial import ROLL_SECONDS
+        from skin_industrial import ROLL_SECONDS, SCALE_SWEEP
         w=self.w
         w._init_demo_data()
         w.set_skin('industrial')
@@ -938,7 +938,7 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertEqual(set(w._scene.clocks[10080][2]),{('h',0),('h',1)})
             self.assertEqual(set(w._scene.clocks['turns'][2]),{('',0),('',1)})
             self.assertNotIn('cache', w._scene.clocks)
-            self.assertAlmostEqual(w._scene.clocks['pressure'][1],(2*.423-1)*96)
+            self.assertAlmostEqual(w._scene.clocks['pressure'][1],(2*.423-1)*SCALE_SWEEP)
             self.assertNotIn('time0',w._scene.clocks)
             self.assertTrue(w._activity_timer.isActive())
             self.assertEqual(w._activity_timer.interval(),16)
@@ -971,7 +971,7 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertFalse(w._activity_timer.isActive())
 
     def test_steam_instrument_ranges_unknown_readings_and_live_needle(self):
-        from skin_industrial import pressure_limit
+        from skin_industrial import pressure_limit, SCALE_SWEEP
         self.assertEqual([pressure_limit(n) for n in (0,100,101,346.2,401)], [100,100,200,400,800])
         w = self.w
         w._init_demo_data()
@@ -984,7 +984,7 @@ class HUDInteractionTests(unittest.TestCase):
         with patch.object(w,'hud_snapshot',return_value=snap):
             w.draw()
             w.grab()
-            self.assertAlmostEqual(w._scene.clocks['pressure'][1],96*(2*346.2/400-1))
+            self.assertAlmostEqual(w._scene.clocks['pressure'][1],SCALE_SWEEP*(2*346.2/400-1))
             self.assertNotIn('cache', w._scene.clocks)
             self.assertEqual(w._scene.clocks['turns'][0],'12345')
             snap['turn'].update(speed_value='--',speed_numeric=None)
@@ -994,6 +994,50 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertNotIn('pressure',w._scene.clocks)
             self.assertNotIn('cache',w._scene.clocks)
             self.assertTrue(any(k=='time-stats' and '怀表长针走秒' in tip for _,k,tip in w._hit_regions))
+
+    def test_steam_speed_window_and_outer_ticks_clear_each_other(self):
+        import skin_industrial as steam
+        from PySide6.QtCore import QRectF
+        from ui_language import Language
+
+        scene = steam.Scene()
+        scene.roll = False
+        frame = QImage(348, 136, QImage.Format_ARGB32_Premultiplied)
+        session = dict(cache_hit_text='99.8%', cache_hit_percent=99.8)
+        with QPainter(frame) as painter:
+            for rate in (0, 4.8, 52.2, 100, 346.2):
+                frame_rects = []
+                turn = dict(speed_numeric=rate, speed_value=f'{rate:.1f}')
+                with patch.object(steam, 'counter_cell', wraps=steam.counter_cell) as cells:
+                    scene.instruments(painter, 0, turn, session, 22, False, Language('zh'))
+                count = len(turn['speed_value']) - 1
+                for part in (cells.call_args_list[:count], cells.call_args_list[count:]):
+                    bounds = QRectF()
+                    for cell in part:
+                        bounds = bounds.united(cell.args[1])
+                    frame_rects.append(bounds)
+                speed, rounds = frame_rects
+                self.assertGreater(speed.height(), rounds.height())
+                self.assertGreater(speed.width(), rounds.width())
+                self.assertLess(abs(speed.center().x() - steam.DIAL_CENTER.x()), 1)
+        # 端点和中间刻度均在铜圈内侧；活动指针包括其配重不能刷到滚筒。
+        for step in range(51):
+            image = QImage(140, 140, QImage.Format_ARGB32_Premultiplied)
+            image.fill(Qt.transparent)
+            center = QPointF(70, 70)
+            angle = steam.SCALE_SWEEP * (step / 25 - 1)
+            with QPainter(image) as painter:
+                painter.setRenderHint(QPainter.Antialiasing)
+                steam.needle(painter, center, angle)
+            tip = center + steam.dial_vector(angle) * 53
+            self.assertTrue(
+                any(
+                    image.pixelColor(tip.toPoint() + QPoint(x, y)).alpha()
+                    for x in (-1, 0, 1)
+                    for y in (-1, 0, 1)
+                )
+            )
+            self.assertFalse(any(image.pixelColor(x, 61).alpha() for x in range(140)))
 
     def test_steam_session_plate_shows_three_or_more_digits_and_cache_thermometer(self):
         from skin_industrial import Scene, ROLL_SECONDS

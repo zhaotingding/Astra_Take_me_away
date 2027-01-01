@@ -1635,8 +1635,8 @@ class HUDPainting:
                 if self.display_options.get('wait_style') != 'timer':
                     self._paint_activity(p,pad-1,y+14,21,theme,turn)
                 p.setPen(QColor(steam.IRON))
-                p.setFont(self._fit_font(turn['wait_text'],70,18,bold=True))
-                p.drawText(QRectF(46,y+77,74,27),Qt.AlignCenter,turn['wait_text'])
+                p.setFont(self._fit_font(turn['wait_text'],78,23,bold=True))
+                p.drawText(steam.SPEED_WINDOW.translated(steam.DIAL_CENTER + QPointF(0,y)),Qt.AlignCenter,turn['wait_text'])
             elif not turn.get('first_wait'):
                 self._paint_speed_marker(p,pad,y+12,18,theme,turn,ink)
             self._hit_regions.append((QRectF(pad,y-4,137,layout.speed.height+3),'rate-info',self._rate_tip(turn)))

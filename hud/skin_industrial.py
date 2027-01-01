@@ -1483,6 +1483,10 @@ SPEED_HEIGHT = 136
 RULER_HEIGHT = 98
 DIAL_CENTER = P(83,66)
 DIAL_RADIUS = 66
+SCALE_RADIUS = 55
+SCALE_SWEEP = 67
+PIVOT_RISE = 19
+SPEED_WINDOW = QRectF(-41, -9, 82, 48)
 
 
 def pressure_limit(value):
@@ -1532,7 +1536,7 @@ def knurl(p, radius, count):
 
 
 def calibrate(p, center, sweep, radius, limit):
-    # 指针停在刻线内侧，数字放在外侧，避免红针经过时盖住读数。
+    # 从压圈内沿向内刻线，刻度值留在内圈，给下方滚筒让出完整宽度。
     p.save()
     p.translate(center)
     face = font(12 if limit < 1000 else 10)
@@ -1547,10 +1551,13 @@ def calibrate(p, center, sweep, radius, limit):
         if major:
             value = limit * i // 50
             label = str(value) if value < 1000 else f'{value / 1000:g}k'
-            pt = axis * (radius + 12)
+            pt = axis * (radius - 14)
+            # 两端的读数避让窗框和第一、最后一条长刻度。
+            if i in (0, 50):
+                pt += P(3 if i == 0 else -3, -2.5)
             p.save()
             p.translate(pt)
-            width = 19
+            width = 17
             p.scale(min(1, width / max(1, metrics.horizontalAdvance(label))), 1)
             p.drawText(QRectF(-38, -8, 76, 16), Qt.AlignCenter, label)
             p.restore()
@@ -1577,35 +1584,40 @@ def pressure_face(limit):
             p.setBrush(paint)
             p.drawEllipse(P(), r, r)
         knurl(p, 63, 160)
-        calibrate(p, P(), 96, 34, limit)
+        calibrate(p, P(), SCALE_SWEEP, SCALE_RADIUS, limit)
         for a in (-135, -45, 45, 135):
             v = dial_vector(a) * 61
             bolt(p, v.x(), v.y(), 1.85)
-        p.setPen(QPen(tint('#947344', 165), 0.8))
-        p.drawLine(P(-13, -13), P(-5, -13))
-        p.drawLine(P(5, -13), P(13, -13))
-        p.setBrush(QColor('#947344'))
-        p.drawPolygon(QPolygonF([P(-3, -13), P(0, -15), P(3, -13), P(0, -11)]))
     return face
 
 
 def needle(p, center, angle):
+    # 表轴上移后按刻线位置定位针尖。刻度数字上只经过细针杆，避免遮住字形。
     p.save()
-    p.translate(center)
-    p.rotate(angle)
-    hand = QPolygonF([P(0, -33), P(1.55, 0), P(0, 8), P(-1.55, 0)])
+    pivot = center - P(0, PIVOT_RISE)
+    axis = dial_vector(angle)
+    tip = center + axis * SCALE_RADIUS
+    heading = tip - pivot
+    direction = heading / math.hypot(heading.x(), heading.y())
+    normal = P(-direction.y(), direction.x())
+    hand = QPolygonF(
+        [tip - direction * 21, pivot + normal * 1.6, pivot - direction * 5, pivot - normal * 1.6]
+    )
     p.setPen(Qt.NoPen)
     p.setBrush(tint('#4c3219', 70))
-    p.drawPolygon(hand.translated(1.2, 1))
-    p.setBrush(QColor('#7a2316'))
-    p.drawEllipse(P(0, 7), 2.45, 2.45)
+    p.drawPolygon(hand.translated(1, 1))
+    p.setPen(QPen(tint('#a12013', 185), 0.85))
+    p.drawLine(pivot, tip)
+    p.setPen(Qt.NoPen)
     p.setBrush(QColor('#98281c'))
     p.drawPolygon(hand)
+    p.drawEllipse(pivot - direction * 5, 1.8, 1.8)
+    base = tip - direction * 5.8
+    p.drawPolygon(QPolygonF([tip, base + normal * 2.3, base - normal * 2.3]))
     p.setPen(QPen(QColor('#392611'), 0.85))
-    p.setBrush(meter_brass(QRectF(-4, -4, 8, 8)))
-    r = 4.5
-    p.drawEllipse(P(), r, r)
-    bolt(p, 0, 0, r * 0.5)
+    p.setBrush(meter_brass(QRectF(pivot - P(4, 4), pivot + P(4, 4))))
+    p.drawEllipse(pivot, 4, 4)
+    bolt(p, pivot.x(), pivot.y(), 2)
     p.restore()
 
 
@@ -1865,9 +1877,9 @@ class Scene(LayerScene):
         # 只重绘指针区域。频繁到来的读数从上一帧的实际位置接续。
         if value is None or not math.isfinite(value):
             self.clocks.pop(key, None)
-            bolt(p, center.x(), center.y(), 3)
+            bolt(p, center.x(), center.y() - PIVOT_RISE, 3)
             return
-        target = (2 * max(0, min(1, value / limit)) - 1) * 96
+        target = (2 * max(0, min(1, value / limit)) - 1) * SCALE_SWEEP
 
         def position(start, end, began, now):
             return end + (start - end) * max(0, 1 - (now - began) / ROLL_SECONDS) ** 3
@@ -1880,7 +1892,7 @@ class Scene(LayerScene):
         self.clocks[key] = start, end, began
         until = began + ROLL_SECONDS
         if self.last < until:
-            bounds = QRectF(center.x() - 43, center.y() - 43, 86, 62)
+            bounds = QRectF(center.x() - 54, center.y() - 57, 108, 47)
             self.add(
                 bounds,
                 lambda painter, now: needle(painter, center, position(start, end, began, now)),
@@ -1898,12 +1910,12 @@ class Scene(LayerScene):
         center = DIAL_CENTER + P(0, y)
         p.drawPixmap(center - P(DIAL_RADIUS, DIAL_RADIUS), pressure_face(limit))
         self.point_gauge(p, center, speed, limit)
-        readout = QRectF(center.x() - 37, center.y() + 11, 74, 27)
+        readout = SPEED_WINDOW.translated(center)
         if speed is not None:
             p.setPen(QColor('#352719'))
             p.setFont(font(12))
             unit = '≈ tok/s' if turn['speed_value'].startswith('~') else 'tok/s'
-            QPainter.drawText(p, QRectF(center.x() - 29, center.y() + 39, 58, 16), Qt.AlignCenter, unit)
+            QPainter.drawText(p, QRectF(center.x() - 29, center.y() + 40, 58, 16), Qt.AlignCenter, unit)
         if spinning:
             self.spin(p, readout)
         elif not turn.get('first_wait'):
@@ -1948,23 +1960,22 @@ class Scene(LayerScene):
             return
         state = self.drums
         state.sync(text, self.last, self.roll)
-        # 窗内只移动发生进位的滚筒，小数点单独固定在玻璃上。
+        # 固定窗框，短读数也使用整个窗口，进位时只调整数字间距。
         chars = text.replace('.', '')
-        width = min(18, (box.width() - 6) / len(chars))
-        strip = QRectF(0, 0, width * len(chars) + 6, box.height())
-        strip.moveCenter(box.center())
-        inset(p, strip, 1.5)
-        decimal = strip.right() - width - 3
+        width = (box.width() - 7) / len(chars)
+        inset(p, box, 1.5)
+        decimal = box.right() - width - 3.5
+        p.fillRect(QRectF(decimal - 3.5, box.top(), 7, box.height()), QColor('#161719'))
         p.setPen(Qt.NoPen)
         p.setBrush(QColor('#ffe6a4'))
-        p.drawEllipse(P(decimal, strip.bottom() - 6), 2, 2)
+        p.drawEllipse(P(decimal, box.bottom() - 10), 2.65, 2.65)
         for i, ch in enumerate(chars):
             key = len(chars) - 2 - i
             rect = QRectF(
-                strip.left() + i * width + (6 if key == -1 else 0),
-                strip.top(),
+                box.left() + i * width + (7 if key == -1 else 0),
+                box.top(),
                 width - 0.45,
-                strip.height(),
+                box.height(),
             )
             slot = state.slots.get(key)
             if slot and self.last < slot.start + ROLL_SECONDS:
