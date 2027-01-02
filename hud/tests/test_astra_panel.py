@@ -1509,6 +1509,21 @@ class PanelTests(unittest.TestCase):
         self.assertIn('本对话暂无抽检', panel.probe_status.text())
         self.assertFalse(panel.probe_records.topLevelItem(0).font(0).bold())
 
+    def test_timeout_is_only_pinned_for_its_own_turn(self):
+        from auto_probe import Probe, Turn
+        w = self.win
+        self.load_turn()
+        failed = Probe(Turn(w.thread, 'current', 1, False, 'high'), '随机 20%', '超时',
+                       attempts=1, finished_at=2)
+        w.auto_probe.history.append(failed)
+        self.assertIs(w._latest_probe(), failed)
+        failed.source.turn = 'previous'
+        self.assertIsNone(w._latest_probe())
+        self.click_region('model-probe')
+        item = w._watch_dialog.probe_records.topLevelItem(0)
+        self.assertEqual(item.text(4), '超时')
+        self.assertFalse(item.font(0).bold())
+
     def test_history_and_summary_pin_hud_completion_across_threads_and_pending_jobs(self):
         import time
         from auto_probe import Probe, Turn, probe_time

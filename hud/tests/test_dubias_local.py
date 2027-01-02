@@ -15,6 +15,16 @@ from astra_watch import TARGET
 
 
 class DetectionTests(unittest.TestCase):
+    def test_timeout_origin_is_safe_and_distinct(self):
+        for error, reason in [('request timed out SECRET', '线路'),
+                              ('Timed out after 180s waiting for codex exec.', '本机')]:
+            raw = json.dumps(dict(rounds=[dict(samples=[dict(error=error)])]))
+            with self.assertRaises(ProbeError) as caught:
+                read_result(raw, 1)
+            self.assertEqual(caught.exception.status, '超时')
+            self.assertIn(reason, str(caught.exception))
+            self.assertNotIn('SECRET', str(caught.exception))
+
     def test_reconnect_before_success_does_not_discard_or_retry_a_sample(self):
         import worker
         from score import Engine

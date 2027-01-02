@@ -31,7 +31,8 @@ REVIEW = 'ModelBank 复核'
 BANK_REASONS = ('ModelBank 原题', REVIEW)
 HIGH_CONFIDENCE = .95
 MIN_LEAD = .50
-CONTEXT_WAIT = 90
+# 长会话恢复时 turn_context 可能晚于任务起点近两分钟。只延长本地配对，不重发请求。
+CONTEXT_WAIT = 180
 GRADE_RULE = (f'需 {PROBE_COUNT} 组有效。领先 ≥ {MIN_LEAD*100:g} 点或首选 > {HIGH_CONFIDENCE:.0%} 才判定。'
               '首测不同仅提示疑似，双库冲突保留存疑。')
 INSTALL_REASONS = {'install': '安装抽检', 'update': '更新抽检'}

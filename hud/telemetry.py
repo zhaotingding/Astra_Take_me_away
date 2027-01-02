@@ -365,6 +365,8 @@ def _rollout_api(library):
         return None
     import ctypes
     try:
+        # 原生提纯会丢弃原文。计数自检失败时必须保留原文供 tiktoken 回退。
+        context_mix._CompactEncoder(library)
         dll = ctypes.CDLL(str(library))
         new = dll.astra_rollout_new_v1
         free = dll.astra_rollout_free_v1
@@ -373,7 +375,7 @@ def _rollout_api(library):
         line = dll.astra_rollout_line_v1
         scratch = dll.astra_rollout_scratch_v1
         count = dll.astra_rollout_count_v1
-    except (OSError, AttributeError):
+    except (OSError, AttributeError, ValueError):
         return None
     c_char_ptr = ctypes.POINTER(ctypes.c_char)
     c_size_ptr = ctypes.POINTER(ctypes.c_size_t)

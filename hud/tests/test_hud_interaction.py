@@ -3303,6 +3303,29 @@ with TemporaryDirectory() as temp:
         self.assertEqual((normal.value(), tight.value()), (5, 10))
         self.assertNotIn('compaction_limits', read_preferences(w.preferences_path)['display'])
 
+    def test_context_categories_without_hover_expansion(self):
+        from skins import SKINS
+        w = self.w
+        w._init_demo_data()
+        snap = w.hud_snapshot()
+        snap['context_window'] = dict(used=8100, limit=10000, free=1900, percent=81)
+        snap['context_mix'] = dict(counts=dict(exchange=6000, tools=2100), overflow=False)
+        w.set_hover_opens_panel(False)
+        with patch.object(w, 'hud_snapshot', return_value=snap):
+            w.set_view_mode('expanded')
+            self.finish_animation()
+            for skin in SKINS:
+                w.set_skin(skin)
+                self.finish_animation()
+                self.mouse(QEvent.MouseMove, self.hit('context-bar-exchange'))
+                self.assertTrue(w._tooltip.isVisible(), skin)
+                self.assertIn('工具交互', w._tooltip._text)
+                self.assertIn('60.00%', w._tooltip._text)
+                self.mouse(QEvent.MouseMove, self.hit('context-share'))
+                self.assertIn('系统工具', w._tooltip._text)
+                self.mouse(QEvent.MouseMove, self.hit('quota-0'))
+                self.assertFalse(w._tooltip.isVisible(), skin)
+
     def test_hover_over_ranked_segments_on_both_sides_of_expansion(self):
         w = self.w
         snap = w.hud_snapshot()

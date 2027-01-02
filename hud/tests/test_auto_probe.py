@@ -587,6 +587,8 @@ class AutoProbeTests(unittest.TestCase):
         _, path = self.create()
         turn = self.append(path, effort=None)
         self.assertEqual(reader.scan(), [])
+        with patch('auto_probe.time.time', return_value=self.now+115):
+            self.assertEqual(reader.scan(), [])
         _, second = self.create()
         self.append(second, turn=turn, effort='max')
         self.assertEqual([t.effort for t in reader.scan()], ['max'])
@@ -594,7 +596,7 @@ class AutoProbeTests(unittest.TestCase):
             stream.write(json.dumps(dict(type='turn_context', payload=dict(turn_id=turn, effort='high', model=TARGET))) + '\n')
         self.assertEqual([t.effort for t in reader.scan()], ['high'])
         self.append(path, effort=None)
-        with patch('auto_probe.time.time', return_value=self.now+91):
+        with patch('auto_probe.time.time', return_value=self.now+181):
             t, = reader.scan()
         self.assertEqual(t.effort, '')
         self.auto.configure(False, True, 100)

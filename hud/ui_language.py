@@ -954,6 +954,8 @@ EN = {
     "已用 ": "Elapsed ",
     "抽测超时，可重新取样。": "Probe timed out. You can sample again.",
     "检测超时": "Probe timeout",
+    "本机等待 Codex CLI 超时，未自动重试。": "Timed out locally waiting for Codex CLI. No automatic retry.",
+    "CLI 报告线路请求超时，未自动重试。": "Codex CLI reported a request timeout. No automatic retry.",
     "已停止本批请求。": "Batch stopped.",
     "无法读取检测结果。": "Cannot read the probe result.",
     "本地复测": "Local check",

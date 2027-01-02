@@ -1650,7 +1650,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
 
     def _update_pointer_target(self, lpos):
         action, tip, rect = self._hit_test(lpos)
-        if not self.hover_opens_panel:
+        # 在已打开的面板上，分类读数独立于悬停展开和一般提示。
+        if not self.hover_opens_panel and not (action or '').startswith(('context-bar-', 'context-part-', 'context-share')):
             tip = ''
         if action != self._hover_target or tip != self._hover_tooltip:
             self._hover_target = action
@@ -1979,7 +1980,11 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             model = watch.get('probe_model')
             if not model or watch.get('state') == 'conflict':
                 return None
-            return self.auto_probe.latest(self.thread, model, watch.get('provider', ''))
+            latest = self.auto_probe.latest(self.thread, model, watch.get('provider', ''))
+            # 旧轮次的超时仅留在历史，不能替当前轮亮灯，也不倒退到更早的成功结果。
+            if latest and latest.status == '超时' and latest.source.turn != watch['turn']:
+                return None
+            return latest
         # 未读到当前轮次时仅在历史表中回看，不让固定型号或旧线路给主灯背书。
         return None
 

@@ -1078,6 +1078,13 @@ class HUDPainting:
             # 同一组累计边界同时用于绘制、鼠标命中和明细高亮，不放大小项。
             scaled = bool(rows and mix['overflow'])
             segments = context_segments(rows, ctx, color, theme['track'])
+            # 总占比提供概览，窄色段也能从这里读取。各色段仍显示精确 Token 数。
+            if rows:
+                summary = '\n'.join(f"{name} · {value * 100 / ctx['limit']:.2f}%"
+                                    for _, name, _, value in segments if value)
+                if scaled:
+                    summary += '\n按快照比例折算'
+                self._hit_regions.append((QRectF(pct_x, y+2, pct_width, 18), 'context-share', summary))
             p.save()
             mask = QPainterPath()
             sky = theme['shell']=='cosmos'

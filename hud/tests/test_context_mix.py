@@ -493,6 +493,12 @@ class ContextMixTests(unittest.TestCase):
         self.assertNotIn('other', t.context_mix.snapshot['counts'])
         self.assertEqual(t.window_usage['used'], 100)
 
+    def test_scanner_keeps_source_for_encoder_fallback(self):
+        from telemetry import _rollout_api
+        # 模拟计数接口不兼容、提纯接口仍可调用的 DLL。
+        with patch('ctypes.CDLL'), patch('context_mix._token_function', side_effect=ValueError):
+            self.assertIsNone(_rollout_api(Path('incompatible.dll')))
+
     def test_native_rollout_scanner_matches_python_across_compactions_tools_and_truncation(self):
         import context_mix
         from backports import zstd
