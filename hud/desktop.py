@@ -8,6 +8,16 @@ import sys
 import time
 import traceback
 
+# 打包自检使用随包运行时，离线验证更新器依赖，不触碰用户配置或现有实例。
+if __name__ == '__main__' and sys.argv[1:] == ['--check-https']:
+    try:
+        import ssl
+        from urllib.request import HTTPSHandler
+        HTTPSHandler(context=ssl.create_default_context())
+    except (ImportError, OSError):
+        sys.exit(1)
+    sys.exit(0)
+
 # 子任务必须在读取桌面配置和创建单实例锁之前退出。
 if __name__ == '__main__' and sys.argv[1:2] in (['--run-dubias'], ['--run-bank']):
     try:

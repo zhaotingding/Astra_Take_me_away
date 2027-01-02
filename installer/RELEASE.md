@@ -90,6 +90,10 @@ v1.4.0、beta.1 和 beta.2 的发现逻辑要求标准 EXE 文件名。beta.3 �
 
 ## 构建
 
+**Windows 更新检查。** 正式、内测和本地预览包都通过 [build.py](build.py) 的 `freeze` 收集依赖。PyInstaller 优先搜索当前解释器的 `Library/bin`。构建时比对包内 `libcrypto-3-x64.dll`、`libssl-3-x64.dll` 和该目录中对应文件的大小与 SHA-256，再用受限的 PATH 运行 `AstraHUD.exe --check-https`。任一步失败都会中止打包。
+
+自检只在随包运行时创建默认 TLS 上下文和 HTTPS 处理器，不联网，也不启动浮窗。失败时检查 `work/build/AstraHUD/Analysis-00.toc` 中的 DLL 来源，排除 Conda base 混入后重新构建。联网验收需在安装版点击「检查更新」，确认请求完成并返回版本结果。2027-01-02 实测，1.4.3 本地预览包的 Python 3.11.17 扩展与 base 的 OpenSSL 3.0.16 混用时无法加载，正式包使用项目环境的 3.5.10 后检查正常。
+
 **可选 Rust 上下文计数与长日志排序。** 构建时加 `--rust-token`，与 `--rust-launcher` 独立。先按[原生分词说明](../native/README.md#windows-上下文分词)核对原生计数与 tiktoken。检查 `_internal/AstraToken.dll`、`licenses/RustToken.txt` 及原始离线词表。回环升级验证实际加载的编码器及同一 DLL 的事件排序入口，覆盖缺失时间与相同排序键。保留 tiktoken 和 Python 排序回退路径。
 
 **可选 Rust 登录启动器。** 构建命令加 `--rust-launcher` 时，[打包脚本](build.py)单独构建 [AstraLauncher](../native/astra-launcher/src/main.rs)，并按实际应用 ID 绑定启动互斥锁。完整清单含 `AstraLauncher.exe` 和 `licenses/RustLauncher.txt`。不开此选项时保留 Python 启动器。该开关与采集器选择独立。用户入口、后台主进程、回执和 `--shutdown` 仍由 `AstraHUD.exe` 负责。

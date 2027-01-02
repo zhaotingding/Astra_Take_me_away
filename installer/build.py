@@ -177,6 +177,10 @@ def freeze(work, version, test, pub, *, rust_capture=True, rust_launcher=False, 
  mask=63,flags=0,OS=262148,fileType=1,subtype=0,date=(0,0)),
  kids=[StringFileInfo([StringTable('040904B0',[{strings}])]),
  VarFileInfo([VarStruct('Translation',[1033,1200])])])""")
+    # 直接调用环境中的 python.exe 时，PATH 仍可能优先指向 base 的旧版 OpenSSL。
+    dll_dir = Path(sys.prefix)/'Library'/'bin'
+    build_env = os.environ.copy()
+    build_env['PATH'] = str(dll_dir) + os.pathsep + build_env.get('PATH', '')
     subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--windowed', '--onedir',
                     '--name', 'AstraHUD', '--icon', 'astra.ico', '--version-file', 'version.txt',
                     '--hidden-import', '_cffi_backend', '--exclude-module', 'cryptography',
@@ -185,8 +189,15 @@ def freeze(work, version, test, pub, *, rust_capture=True, rust_launcher=False, 
                     '--hidden-import', 'tiktoken_ext.openai_public', '--add-data', 'astra.ico:.',
                     '--log-level', 'WARN',
                     '--exclude-module', 'tkinter', '--exclude-module', 'tk_hud',
-                    '--exclude-module', 'PySide6.QtWebEngineCore', str(src/'desktop.py')], cwd=work, check=True)
+                    '--exclude-module', 'PySide6.QtWebEngineCore', str(src/'desktop.py')],
+                   cwd=work, env=build_env, check=True)
     app = work/'dist'/'AstraHUD'
+    # 在生成安装清单前核对实际收集的 DLL，避免开发机 PATH 掩盖缺件或混装。
+    for name in ('libcrypto-3-x64.dll', 'libssl-3-x64.dll'):
+        if asset(app/'_internal'/name) != asset(dll_dir/name):
+            raise RuntimeError(f'Bundled {name} does not match {dll_dir}')
+    subprocess.run([str(app/'AstraHUD.exe'), '--check-https'], cwd=app, check=True, timeout=30,
+                   env=dict(os.environ, PATH=str(Path(os.environ['SystemRoot'])/'System32')))
     if any((app/'_internal'/name).exists() for name in ('_tkinter.pyd', '_tk_data', '_tcl_data')):
         raise RuntimeError('Unexpected Tcl/Tk dependencies in the Qt distribution')
     for name in THEME_ASSETS:
