@@ -1,10 +1,10 @@
 {
   "release": {
-    "version": "1.4.4-beta.1",
+    "version": "1.4.4-beta.2",
     "repo": "zhaotingding/Astra_Take_me_away",
-    "file": "Astra_Take_me_away-1.4.4-beta.1-windows-x64.exe",
-    "size": 12190407,
-    "sha256": "43b3c67a48f1f1e4a99ae2c26aadd441745dd585d4c40b321f50711a2a564239",
+    "file": "Astra_Take_me_away-1.4.4-beta.2-windows-x64.exe",
+    "size": 12191004,
+    "sha256": "471ffaeaf6f141675c37796c6e04e8717580f9fa124ec74293804cd64cff78f4",
     "channel": "Beta",
     "delta_only": true,
     "compat_from": [
@@ -13,52 +13,59 @@
       "1.4.2",
       "1.4.3",
       "1.4.3-beta.1",
-      "1.4.3-beta.2"
+      "1.4.3-beta.2",
+      "1.4.4-beta.1"
     ],
     "delta": {
       "from": "1.4.0",
-      "file": "Astra_Take_me_away-delta-1.4.0-to-1.4.4-beta.1-windows-x64.exe",
-      "size": 9429156,
-      "sha256": "1c94dbc03ce94099a298e529a359c03f484186cbb91ce6d1a6907814f2a2a122"
+      "file": "Astra_Take_me_away-delta-1.4.0-to-1.4.4-beta.2-windows-x64.exe",
+      "size": 9423248,
+      "sha256": "b6269361b2434af001c98ac6897e492c06fe6ae832821160099c02e11abc4ca1"
     },
     "deltas": [
       {
         "from": "1.4.0",
-        "file": "Astra_Take_me_away-delta-1.4.0-to-1.4.4-beta.1-windows-x64.exe",
-        "size": 9429156,
-        "sha256": "1c94dbc03ce94099a298e529a359c03f484186cbb91ce6d1a6907814f2a2a122"
+        "file": "Astra_Take_me_away-delta-1.4.0-to-1.4.4-beta.2-windows-x64.exe",
+        "size": 9423248,
+        "sha256": "b6269361b2434af001c98ac6897e492c06fe6ae832821160099c02e11abc4ca1"
       },
       {
         "from": "1.4.1",
-        "file": "Astra_Take_me_away-delta-1.4.1-to-1.4.4-beta.1-windows-x64.exe",
-        "size": 9122996,
-        "sha256": "00f98c5e3717346cabe42a3743a440797093cdd00feb77f8ea31f053a1f5e19a"
+        "file": "Astra_Take_me_away-delta-1.4.1-to-1.4.4-beta.2-windows-x64.exe",
+        "size": 9122464,
+        "sha256": "50da73984202e1c5f7ce98a60f5959320855c994ed88748f77dfeda5bec79cae"
       },
       {
         "from": "1.4.2",
-        "file": "Astra_Take_me_away-delta-1.4.2-to-1.4.4-beta.1-windows-x64.exe",
-        "size": 9122605,
-        "sha256": "161a62c86ecb513b6f90e2b1db4dcc494a43fd53428644bf6b814cb7613de1f2"
+        "file": "Astra_Take_me_away-delta-1.4.2-to-1.4.4-beta.2-windows-x64.exe",
+        "size": 9120974,
+        "sha256": "a7497a7fca1b7096ed007bbb57ce3faef19046acef3f6012321ffae6c4fe23b3"
       },
       {
         "from": "1.4.3",
-        "file": "Astra_Take_me_away-delta-1.4.3-to-1.4.4-beta.1-windows-x64.exe",
-        "size": 6734224,
-        "sha256": "ec4806e8bd6150a00a6ecd95db7155320beb3b82e9ffefe8c1df7155b56d5786"
+        "file": "Astra_Take_me_away-delta-1.4.3-to-1.4.4-beta.2-windows-x64.exe",
+        "size": 6733796,
+        "sha256": "f0a343e37e3cbbdbb15bfdfe1b7572c07d29007e9f1715fa849079aef2a4d0a1"
       },
       {
         "from": "1.4.3-beta.1",
-        "file": "Astra_Take_me_away-delta-1.4.3-beta.1-to-1.4.4-beta.1-windows-x64.exe",
-        "size": 11888081,
-        "sha256": "af852c06375b60f602783e367b730808c91ebf8c346165159aea0f0dd22a6fda"
+        "file": "Astra_Take_me_away-delta-1.4.3-beta.1-to-1.4.4-beta.2-windows-x64.exe",
+        "size": 11889344,
+        "sha256": "c778b3b5556500213278ae46bc9c9168553cfaa83a3714b51d84da337d1e7bda"
       },
       {
         "from": "1.4.3-beta.2",
-        "file": "Astra_Take_me_away-delta-1.4.3-beta.2-to-1.4.4-beta.1-windows-x64.exe",
-        "size": 9122439,
-        "sha256": "2c38a636b4897629b2161431e5af5193ea7c882aa5e768c5d4e54ad898d4fe3c"
+        "file": "Astra_Take_me_away-delta-1.4.3-beta.2-to-1.4.4-beta.2-windows-x64.exe",
+        "size": 9122278,
+        "sha256": "8aceebad9af8d5e620880ec31834d78f2554a19d374e28f122c24c4633c6b0f2"
+      },
+      {
+        "from": "1.4.4-beta.1",
+        "file": "Astra_Take_me_away-delta-1.4.4-beta.1-to-1.4.4-beta.2-windows-x64.exe",
+        "size": 6733778,
+        "sha256": "a45a81cbaae102a3905b039bf6bef2b346dc2e0dcf35d471d9e56af06511e405"
       }
     ]
   },
-  "signature": "lc5ossVg7Ru4JSFMUl4XatMTa43002FlW2vx5tuKil/CdpUx3lpMoGmWLUqnZq7b1ZkUIkibo2vOh5EQYo5DAw=="
+  "signature": "JXbBVUrHQYZZ8cY5dU/X7VBJKWV8kFOZyu+14TywpFoNeTeeGW2g1GxsXwaWsQKvdrdO7LZGhm/01FsHFi2KCg=="
 }
