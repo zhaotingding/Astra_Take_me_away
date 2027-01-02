@@ -4514,6 +4514,106 @@ with TemporaryDirectory() as temp:
         w.repaint()
         self.assertFalse(any(k.startswith('resize-') for _,k,_ in w._hit_regions))
 
+    def test_all_eight_resize_handles_cursors_anchors_hover_visuals_and_release_recovery(self):
+        from PySide6.QtGui import QImage, QPainter, QRegion
+        from PySide6.QtWidgets import QWidget
+        from types import SimpleNamespace
+
+        w = self.w
+        w.set_skin('ocean')
+        w._init_demo_data()
+        w.set_view_mode('expanded')
+        w.draw()
+        self.finish_animation()
+        w.repaint()
+
+        # 1. All 8 resize edges/corners exist and map to exact cursors without overlapping × or anttrail.
+        expected_cursors = {
+            'resize-top': Qt.SizeVerCursor,
+            'resize-bottom': Qt.SizeVerCursor,
+            'resize-w': Qt.SizeHorCursor,
+            'resize-e': Qt.SizeHorCursor,
+            'resize-nw': Qt.SizeFDiagCursor,
+            'resize-se': Qt.SizeFDiagCursor,
+            'resize-ne': Qt.SizeBDiagCursor,
+            'resize-sw': Qt.SizeBDiagCursor,
+        }
+        collapse_rect = next(r for r, k, _ in w._hit_regions if k == 'collapse')
+        for r, k, _ in w._hit_regions:
+            if k == 'resize-ne':
+                self.assertFalse(r.intersects(collapse_rect))
+        for action, cursor_shape in expected_cursors.items():
+            with self.subTest(cursor_action=action):
+                self.mouse(QEvent.MouseMove, self.hit(action))
+                self.assertEqual(w._hover_target, action)
+                self.assertEqual(w.cursor().shape(), cursor_shape)
+
+        # 2. Outermost rounded corner pixels have alpha >= 1 so Windows never clicks through.
+        im = QImage(QWidget.width(w), QWidget.height(w), QImage.Format_ARGB32_Premultiplied)
+        im.fill(Qt.transparent)
+        ev = SimpleNamespace(region=lambda: QRegion(im.rect()), rect=lambda: im.rect())
+        with QPainter(im) as p:
+            w._paint_frame(p, ev)
+        for cx, cy in ((0, 0), (im.width() - 1, 0), (0, im.height() - 1), (im.width() - 1, im.height() - 1)):
+            self.assertGreaterEqual(im.pixelColor(cx, cy).alpha(), 1, (cx, cy))
+
+        # 3. Ocean top/bottom grip visibly changes on hover and animates only while hovered.
+        w._hover_target = None
+        w._resize_hover_phase = 0.0
+        idle_im = w.grab().toImage()
+        with patch('hud_qt.motion_allowed', return_value=True):
+            self.mouse(QEvent.MouseMove, self.hit('resize-bottom'))
+            self.assertTrue(w._resize_anim_timer.isActive())
+            w._on_resize_hover_tick()
+            hover_im = w.grab().toImage()
+            self.assertNotEqual(hover_im, idle_im)
+            self.mouse(QEvent.MouseMove, self.hit('drag-title'))
+            self.assertFalse(w._resize_anim_timer.isActive())
+            self.assertEqual(w.cursor().shape(), Qt.OpenHandCursor)
+
+        # 4. Left/right/SW/NE drag scaling keeps opposite anchor fixed (position inside host with room to expand).
+        host_x = w.host['x'] + 120
+        host_y = w.host['y'] + 120
+        cases = [
+            ('resize-w', QPoint(-40, 0), lambda a, b: (a.width() > b.width(), a.right() == b.right(), a.top() == b.top())),
+            ('resize-e', QPoint(40, 0), lambda a, b: (a.width() > b.width(), a.left() == b.left(), a.top() == b.top())),
+            ('resize-sw', QPoint(-36, 48), lambda a, b: (a.width() > b.width(), a.right() == b.right(), a.top() == b.top())),
+            ('resize-ne', QPoint(36, -48), lambda a, b: (a.width() > b.width(), a.left() == b.left(), a.bottom() == b.bottom())),
+        ]
+        for action, delta, check in cases:
+            with self.subTest(scale_action=action):
+                w.set_scale(1.0)
+                self.finish_animation()
+                w.move(host_x, host_y)
+                w.repaint()
+                before = w.geometry()
+                start = self.hit(action)
+                self.mouse(QEvent.MouseMove, start)
+                self.mouse(QEvent.MouseButtonPress, start)
+                self.mouse(QEvent.MouseMove, start + delta)
+                self.mouse(QEvent.MouseButtonRelease, start + delta)
+                self.assertTrue(all(check(w.geometry(), before)), (action, before, w.geometry()))
+
+        # 5. Releasing a drag or vertical resize restores cursor accurately instead of sticking on ArrowCursor.
+        w.set_scale(1.0)
+        self.finish_animation()
+        w.move(host_x, host_y)
+        w.repaint()
+        title_pt = self.hit('drag-title')
+        self.mouse(QEvent.MouseButtonPress, title_pt)
+        self.mouse(QEvent.MouseMove, title_pt + QPoint(-30, -24))
+        self.mouse(QEvent.MouseButtonRelease, title_pt + QPoint(-30, -24))
+        self.assertEqual(w.cursor().shape(), Qt.OpenHandCursor)
+
+        # Vertical resize release refreshes _hit_regions synchronously.
+        start = self.hit('resize-bottom')
+        self.mouse(QEvent.MouseButtonPress, start)
+        self.mouse(QEvent.MouseMove, start + QPoint(0, -140))
+        self.mouse(QEvent.MouseButtonRelease, start + QPoint(0, -140))
+        self.assertTrue(w._toast_text)
+        self.mouse(QEvent.MouseMove, self.hit('resize-bottom'))
+        self.assertEqual(w.cursor().shape(), Qt.SizeVerCursor)
+
     def test_module_editor_updates_views_and_survives_restart(self):
         w = self.w
         w._init_demo_data()

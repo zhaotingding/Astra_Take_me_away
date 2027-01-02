@@ -31,11 +31,20 @@ def effective_scale(preferred,base_width,base_height,frame=None):
 
 
 def compute_drag_resize(state, x, y):
-    """Project the pointer delta onto the fixed aspect-ratio diagonal."""
+    """Project the pointer delta onto fixed aspect-ratio scaling for corners (nw/ne/sw/se) and sides (w/e)."""
     w, h = state['base']
     x0, y0 = state['pointer']
-    sign = -1 if state['corner'] == 'nw' else 1
-    return normalize_scale(state['scale'] + sign * ((x-x0)*w + (y-y0)*h) / (w*w + h*h))
+    dx, dy = x - x0, y - y0
+    edge = state['corner']
+    if edge == 'w':
+        delta = -dx / w
+    elif edge == 'e':
+        delta = dx / w
+    else:
+        sx = -1 if 'w' in edge else 1
+        sy = -1 if 'n' in edge else 1
+        delta = (sx * dx * w + sy * dy * h) / (w * w + h * h)
+    return normalize_scale(state['scale'] + delta)
 
 
 def __getattr__(name):

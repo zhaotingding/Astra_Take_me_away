@@ -379,6 +379,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._toast_text = ''
         self._toast_until = 0.0
         self._pulse_phase = 0.0
+        self._resize_hover_phase = 0.0
         self._margin_motion = False
         self._strip_paint_key = None
         self._morph_start_geom: QRect | None = None
@@ -390,6 +391,20 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._morph_anim.setEndValue(1.0)
         self._morph_anim.valueChanged.connect(self._on_morph_step)
         self._morph_anim.finished.connect(self._on_morph_finished)
+
+        self._height_start_geom: QRect | None = None
+        self._height_end_geom: QRect | None = None
+        self._height_anim = QVariantAnimation(self)
+        self._height_anim.setDuration(125)
+        self._height_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._height_anim.setStartValue(0.0)
+        self._height_anim.setEndValue(1.0)
+        self._height_anim.valueChanged.connect(self._on_height_step)
+        self._height_anim.finished.connect(self._on_height_finished)
+
+        self._resize_anim_timer = QTimer(self)
+        self._resize_anim_timer.setInterval(33)
+        self._resize_anim_timer.timeout.connect(self._on_resize_hover_tick)
 
         self._expand_timer = QTimer(self)
         self._expand_timer.setSingleShot(True)
@@ -537,7 +552,13 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self.panel_open = self.composer_clicked
         self._hold_pill = False
         self.hover = False
+        self._hover_target = None
+        self._hover_tooltip = ''
         self._morph_anim.stop()
+        self._height_anim.stop()
+        self._height_start_geom = self._height_end_geom = None
+        self._resize_anim_timer.stop()
+        self._resize_hover_phase = 0.0
         if self.isVisible():
             self.hide()
         self.visible = False
@@ -1558,6 +1579,71 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         steps[max(steps)] = 0  # 拉满后自动接纳后续出现的曲线等新数据。
         return steps
 
+    def _on_height_step(self, value):
+        if self._height_start_geom is None or self._height_end_geom is None:
+            return
+        t = float(value)
+        s, e = self._height_start_geom, self._height_end_geom
+        geom = QRect(
+            round(s.x() + (e.x() - s.x()) * t),
+            round(s.y() + (e.y() - s.y()) * t),
+            round(s.width() + (e.width() - s.width()) * t),
+            round(s.height() + (e.height() - s.height()) * t),
+        )
+        self.setGeometry(geom)
+        self.update()
+
+    def _on_height_finished(self):
+        if self._height_end_geom is not None:
+            self.setGeometry(self._height_end_geom)
+            self._height_start_geom = self._height_end_geom = None
+            self.update()
+
+    def _finish_height_anim(self):
+        if self._height_anim.state() != QVariantAnimation.Stopped:
+            self._height_anim.stop()
+            self._on_height_finished()
+
+    def _sync_resize_hover_timer(self):
+        active = bool(
+            self.visible and self.app_active and not self.pin
+            and ((self._hover_target or '').startswith('resize-') or self.resize_state is not None)
+            and motion_allowed()
+        )
+        if active:
+            if not self._resize_anim_timer.isActive():
+                self._resize_anim_timer.start()
+        else:
+            if self._resize_anim_timer.isActive():
+                self._resize_anim_timer.stop()
+            self._resize_hover_phase = 0.0
+
+    def _on_resize_hover_tick(self):
+        if not (self.visible and self.app_active and not self.pin
+                and ((self._hover_target or '').startswith('resize-') or self.resize_state is not None)):
+            self._resize_anim_timer.stop()
+            self._resize_hover_phase = 0.0
+            return
+        self._resize_hover_phase = (self._resize_hover_phase + 0.22) % math.tau
+        self.update()
+
+    def _cursor_for_action(self, action):
+        if action in ('resize-top', 'resize-bottom'):
+            return Qt.SizeVerCursor
+        if action in ('resize-w', 'resize-e'):
+            return Qt.SizeHorCursor
+        if action in ('resize-nw', 'resize-se'):
+            return Qt.SizeFDiagCursor
+        if action in ('resize-ne', 'resize-sw'):
+            return Qt.SizeBDiagCursor
+        if action and action.startswith('trend-'):
+            return Qt.CrossCursor
+        if action and action != 'drag-title':
+            return Qt.PointingHandCursor
+        if not self.pin:
+            return Qt.OpenHandCursor
+        return Qt.ArrowCursor
+
     def _resize_height(self, state, gp):
         top = state['corner'] == 'top'
         dy = gp.y() - state['pointer'][1]
@@ -1566,7 +1652,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         logical = min(steps, key=lambda h: abs(h * scale - desired))
         if logical == self.logical_height:
             return
-        self.display_options['limit'] = steps[logical]
+        limit = steps[logical]
+        self.display_options['limit'] = limit
         self._expanded_cache = None
         self.logical_height = logical
         self.height = round(logical * scale)
@@ -1574,8 +1661,23 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if top:
             y += state['size'][1] - self.height
         x, y = OverlayPlacement().move(self._placement_frame(), x, y, self.width, self.height)
-        self.setGeometry(x, y, self.width, self.height)
+        target_geom = QRect(x, y, self.width, self.height)
         state['position'] = (x, y)
+        total = len(DISPLAY_GROUPS['full'])
+        if limit == 0 or limit >= total:
+            self._toast_text = self.ui('已显示全部模块')
+        else:
+            self._toast_text = self.ui(f'显示 {limit}/{total} 模块')
+        self._toast_until = time.monotonic() + 1.1
+        if not release.TEST and motion_allowed():
+            self._height_anim.stop()
+            self._height_start_geom = QRect(self.geometry())
+            self._height_end_geom = target_geom
+            self._height_anim.start()
+        else:
+            self._height_anim.stop()
+            self._height_start_geom = self._height_end_geom = None
+            self.setGeometry(target_geom)
         self.update()
 
     def _move_pointer(self, gp):
@@ -1619,8 +1721,10 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             nw, nh = round(bw * self.render_scale), round(bh * self.render_scale)
             self.width, self.height = nw, nh
             ox, oy = state['origin']
-            if state['corner'] == 'nw':
+            corner = state['corner']
+            if corner in ('nw', 'sw', 'w'):
                 ox += state['size'][0] - nw
+            if corner in ('nw', 'ne'):
                 oy += state['size'][1] - nh
             if self.host:
                 ox, oy = OverlayPlacement().move(self.host, ox, oy, nw, nh)
@@ -1650,22 +1754,16 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
 
     def _update_pointer_target(self, lpos):
         action, tip, rect = self._hit_test(lpos)
-        # 在已打开的面板上，分类读数独立于悬停展开和一般提示。
-        if not self.hover_opens_panel and not (action or '').startswith(('context-bar-', 'context-part-', 'context-share')):
+        # 在已打开的面板上，分类读数与边角缩放提示独立于悬停展开设置。
+        if not self.hover_opens_panel and not (action or '').startswith(('context-bar-', 'context-part-', 'context-share', 'resize-')):
             tip = ''
+        cursor = self._cursor_for_action(action)
+        if self.cursor().shape() != cursor:
+            self.setCursor(cursor)
         if action != self._hover_target or tip != self._hover_tooltip:
             self._hover_target = action
             self._hover_tooltip = tip
-            if action and action.startswith('resize-'):
-                self.setCursor(Qt.SizeVerCursor if action in ('resize-top', 'resize-bottom') else Qt.SizeFDiagCursor)
-            elif action and action.startswith('trend-'):
-                self.setCursor(Qt.CrossCursor)
-            elif action and action != 'drag-title':
-                self.setCursor(Qt.PointingHandCursor)
-            elif not self.pin:
-                self.setCursor(Qt.OpenHandCursor)
-            else:
-                self.setCursor(Qt.ArrowCursor)
+            self._sync_resize_hover_timer()
             if tip and rect is not None:
                 center = QPoint(
                     round(rect.center().x() * self.render_scale),
@@ -1708,21 +1806,33 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 size=(shown.width(), shown.height()),
                 base=(self.logical_width, self.logical_height),
             )
+            self._finish_height_anim()
             self._refresh_acrylic(force_disable=True)
             if corner in ('top', 'bottom'):
                 self.resize_state['steps'] = self._height_steps()
-                self.setCursor(Qt.SizeVerCursor)
-            else:
-                self.setCursor(Qt.SizeFDiagCursor)
+            self.setCursor(self._cursor_for_action(action))
+            self._sync_resize_hover_timer()
 
     def mouseDoubleClickEvent(self, event):
         action, _, _ = self._hit_test(self._logical_pos(event.position()))
         if event.button() == Qt.LeftButton and action in ('resize-top', 'resize-bottom'):
+            before_geom = QRect(self.geometry())
             self.display_options['limit'] = 0
+            self._expanded_cache = None
             if self.display_dialog:
                 self.display_dialog.sync()
             self.save_preferences()
+            self._toast_text = self.ui('已显示全部模块')
+            self._toast_until = time.monotonic() + 1.1
             self.draw()
+            if not release.TEST and motion_allowed():
+                target_geom = QRect(self.geometry())
+                if target_geom != before_geom:
+                    self._height_anim.stop()
+                    self._height_start_geom = before_geom
+                    self._height_end_geom = target_geom
+                    self.setGeometry(before_geom)
+                    self._height_anim.start()
             event.accept()
             return
         if event.button() == Qt.LeftButton and action and action.startswith('cost-') and action != 'cost-note':
@@ -1746,11 +1856,10 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 self._trigger_action('expand-pill')
         if not self.closed:
             self._hover_after_input()
-            # 缩放可能移动了窗口原点，按释放后的实际坐标恢复指针。
-            if action and action.startswith('resize-'):
-                pos = self.mapFromGlobal(event.globalPosition())
-                if self.rect().contains(pos.toPoint()):
-                    self._update_pointer_target(self._logical_pos(pos))
+            # 缩放或拖动结束后按最新热区和实际坐标同步指针，避免滞后或卡在默认箭头。
+            pos = self.mapFromGlobal(event.globalPosition())
+            if self.rect().contains(pos.toPoint()):
+                self._update_pointer_target(self._logical_pos(pos))
 
     def wheelEvent(self, event):
         if event.modifiers() & Qt.ControlModifier:
@@ -1771,7 +1880,9 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
 
     def leaveEvent(self, event):
         self._hover_target = None
+        self._hover_tooltip = ''
         self._tooltip.hide()
+        self._sync_resize_hover_timer()
         if not self._pointer_inside():
             self._set_hover(False)
         self.update()
@@ -1783,12 +1894,15 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self._press_pos = None
         self._pressed_action = None
         # 缩放或移动后重算指针；原地点击仍保留上下文命中，以便静止时刷新提示。
-        if self.resize_state or self.drag_offset is not None:
+        moved_or_resized = bool(self.resize_state or self.drag_offset is not None)
+        if moved_or_resized:
             self._hover_target = None
-            self.setCursor(Qt.ArrowCursor)
+            self._hover_tooltip = ''
+            self.setCursor(Qt.OpenHandCursor if not self.pin else Qt.ArrowCursor)
         if self.resize_state:
             state = self.resize_state
             self.resize_state = None
+            self._finish_height_anim()
             if 'position' in state:
                 self.placement.move(self._placement_frame(), *state['position'], self.width, self.height)
                 self.manual = True
@@ -1798,9 +1912,11 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                     if self.display_dialog:
                         self.display_dialog.sync()
             self._refresh_acrylic()
+            self.repaint()
         if self.drag_offset is not None:
             self.drag_offset = None
             self.save_preferences()
+        self._sync_resize_hover_timer()
         if self._morph_anim.state() == QVariantAnimation.Paused:
             self._morph_anim.resume()
 
@@ -2151,6 +2267,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._collapse_timer,
             self._pulse_timer,
             self._activity_timer,
+            self._resize_anim_timer,
+            self._height_anim,
             self._pump_timer,
             self._tick_timer,
             self._poll_timer,

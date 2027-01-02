@@ -314,42 +314,144 @@ class HUDPainting:
             if sea:
                 ocean.icon(p,'anchor',QPointF(w-10,h-11),14)
             return
+
+        dragging = self.resize_state['corner'] if self.resize_state else None
+        phase = getattr(self, '_resize_hover_phase', 0.0)
+        pulse = 0.5 + 0.5 * math.sin(phase)
+
+        def is_active(tag, key):
+            return self._hover_target == tag or dragging == key
+
+        # 透明圆角最外缘像素 alpha=0 会被 Windows 穿透，用最低非零 alpha 托住四角热区。
         if self._display_state == 'expanded':
-            for edge, y in (('top', 0), ('bottom', h-10)):
-                tag = 'resize-' + edge
-                rect = QRectF(24, y, w-48, 10)
-                self._hit_regions.append((rect, tag, '上下拖动调整显示模块 · 双击显示全部已选模块'))
-                active = self._hover_target == tag
-                ink = _qcolor(theme['accent'] if active else theme['muted'], 230 if active else 95)
-                if theme['shell']=='forest':
-                    qt_scenes.forest.px(p,w/2-20,y+3,40,4,'#2c6b41')
-                    qt_scenes.forest.px(p,w/2-20,y+3,40,2,theme['accent'] if active else theme['border_hi'])
-                elif theme['shell']=='cosmos':
-                    p.setPen(qt_scenes.cosmos.stroke(ink,1.35))
-                    qt_scenes.cosmos.line(p,w/2-16,y+5,w/2+16,y+5)
-                elif sea:
-                    p.strokePath(ocean.wave(34,1.4,17).translated(w/2-17,y+5),ocean.stroke(theme['accent'],1.45))
-                else:
-                    self._draw_rounded_box(p, QRectF(w/2-17, y+4, 34, 2.5), 1.25, ink)
-        # 热区从第一帧就覆盖可见圆角，角标仍向内缩，避免首个鼠标事件落空。
-        for corner, rect in (('nw', QRectF(0, 0, 24, 22)), ('se', QRectF(w-24, h-22, 24, 22))):
-            tag = 'resize-' + corner
-            self._hit_regions.append((rect, tag, '拖动等比缩放（也可 Ctrl+滚轮）'))
-            hovered = self._hover_target == tag
-            if not (hovered or self.hover):
-                continue
-            alpha = 215 if hovered else 120
             p.save()
-            pen = QPen(_qcolor(theme['accent'] if hovered else theme['muted'], alpha), 1.35, Qt.SolidLine, Qt.RoundCap)
-            p.setPen(pen)
-            if corner == 'se':
-                p.translate(w, h)
-                p.scale(-1, -1)
-            for end in (10.5, 14.5):
-                if sea or theme['shell']=='cosmos':
-                    p.drawArc(QRectF(3,3,2*end-9,2*end-9),-70*16,50*16)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 1))
+            for catch in (
+                QRectF(0, 0, 20, 20),
+                QRectF(w - 20, 0, 20, 8),
+                QRectF(w - 10, 0, 10, 20),
+                QRectF(0, h - 20, 20, 20),
+                QRectF(w - 20, h - 20, 20, 20),
+            ):
+                p.drawRect(catch)
+            p.restore()
+
+            # 上下边：保留模块折叠/展开，全主题（含海洋）均补齐悬停高亮与动态反馈。
+            for edge, y in (('top', 0.0), ('bottom', h - 10.0)):
+                tag = 'resize-' + edge
+                rect = QRectF(24, y, w - 48, 10)
+                self._hit_regions.append((rect, tag, '上下拖动调整显示模块 · 双击显示全部已选模块'))
+                active = is_active(tag, edge)
+                span = 46.0 + 4.0 * pulse if active else 34.0
+                ink = _qcolor(theme['accent'] if active else theme['muted'], round(225 + 30 * pulse) if active else 95)
+                if active:
+                    glow_rect = QRectF(w / 2 - span / 2 - 14, y + 0.5, span + 28, 9.0)
+                    self._draw_rounded_box(p, glow_rect, 4.5, _qcolor(theme['accent'], round(34 + 26 * pulse)))
+                if theme['shell'] == 'forest':
+                    bw = round(48 if active else 40)
+                    qt_scenes.forest.px(p, w / 2 - bw / 2, y + 3, bw, 4, '#2c6b41')
+                    qt_scenes.forest.px(p, w / 2 - bw / 2, y + 3, bw, 2, theme['accent'] if active else theme['border_hi'])
+                elif theme['shell'] == 'cosmos':
+                    p.setPen(qt_scenes.cosmos.stroke(ink, 2.1 if active else 1.35))
+                    qt_scenes.cosmos.line(p, w / 2 - span / 2, y + 5, w / 2 + span / 2, y + 5)
+                elif sea:
+                    amp = 2.0 + 0.5 * pulse if active else 1.4
+                    wave_shift = math.sin(phase) * 3.0 if active else 0.0
+                    wave_col = _qcolor(theme['accent'], 255 if active else 175)
+                    p.strokePath(
+                        ocean.wave(span, amp, 17).translated(w / 2 - span / 2 + wave_shift, y + 5),
+                        ocean.stroke(wave_col, 2.25 if active else 1.45),
+                    )
                 else:
-                    p.drawLine(QPointF(end, 9), QPointF(9, end))
+                    bh = 3.2 if active else 2.5
+                    self._draw_rounded_box(p, QRectF(w / 2 - span / 2, y + 5 - bh / 2, span, bh), bh / 2, ink)
+                if active:
+                    # 悬停或拖动上下边时在波浪/横条两侧显示方向微箭头，明确可上下折叠。
+                    p.save()
+                    p.setPen(QPen(ink, 1.45, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                    for side in (-1, 1):
+                        ax = w / 2 + side * (span / 2 + 7.5)
+                        ay = y + 5.0
+                        dy = (-1.6 if edge == 'top' else 1.6) * (0.85 + 0.35 * pulse)
+                        p.drawLine(QPointF(ax - 2.6, ay - dy * 0.4), QPointF(ax, ay + dy))
+                        p.drawLine(QPointF(ax, ay + dy), QPointF(ax + 2.6, ay - dy * 0.4))
+                    p.restore()
+
+            # 左右边：支持直接水平拖拉等比缩放，热区完全避开内部卡片（pad=16）。
+            for edge, rect, bx in (
+                ('w', QRectF(0, 22, 10, max(12.0, h - 44)), 3.0),
+                ('e', QRectF(w - 10, 22, 10, max(12.0, h - 44)), w - 5.5),
+            ):
+                tag = 'resize-' + edge
+                self._hit_regions.append((rect, tag, '拖动等比缩放（也可 Ctrl+滚轮）'))
+                active = is_active(tag, edge)
+                if not (active or self.hover):
+                    continue
+                bar_h = (44.0 + 6.0 * pulse) if active else 24.0
+                bar_w = 3.2 if active else 2.0
+                bar_x = (2.5 if edge == 'w' else w - 2.5 - bar_w)
+                bar_y = h / 2 - bar_h / 2
+                if active:
+                    glow_x = 0.5 if edge == 'w' else w - 8.5
+                    self._draw_rounded_box(p, QRectF(glow_x, bar_y - 6, 8.0, bar_h + 12), 4.0,
+                                           _qcolor(theme['accent'], round(34 + 26 * pulse)))
+                bar_ink = _qcolor(theme['accent'] if active else theme['muted'], round(225 + 30 * pulse) if active else 90)
+                self._draw_rounded_box(p, QRectF(bar_x, bar_y, bar_w, bar_h), bar_w / 2, bar_ink)
+
+        # 四角等比缩放热区：保留 nw/se 原尺寸（不压占 anttrail），新增 sw 与外缘 L 形 ne（避让 × 按钮）。
+        corners = [('nw', [QRectF(0, 0, 24, 22)]), ('se', [QRectF(w - 24, h - 22, 24, 22)])]
+        if self._display_state == 'expanded':
+            corners.extend([
+                ('sw', [QRectF(0, h - 22, 24, 22)]),
+                ('ne', [QRectF(w - 22, 0, 22, 8), QRectF(w - 11, 0, 11, 22)]),
+            ])
+        for corner, rects in corners:
+            tag = 'resize-' + corner
+            for rect in rects:
+                self._hit_regions.append((rect, tag, '拖动等比缩放（也可 Ctrl+滚轮）'))
+            active = is_active(tag, corner)
+            if not (active or self.hover):
+                continue
+            alpha = round(225 + 30 * pulse) if active else 115
+            p.save()
+            # 将四角统一映射到左上角坐标系绘制，确保圆弧与折角方向在全部主题完全准确。
+            tx = w if 'e' in corner else 0.0
+            ty = h if 's' in corner else 0.0
+            sx = -1.0 if 'e' in corner else 1.0
+            sy = -1.0 if 's' in corner else 1.0
+            p.translate(tx, ty)
+            p.scale(sx, sy)
+            if active:
+                p.setPen(Qt.NoPen)
+                p.setBrush(_qcolor(theme['accent'], round(36 + 28 * pulse)))
+                p.drawEllipse(QPointF(8.5, 8.5), 8.5 + 1.2 * pulse, 8.5 + 1.2 * pulse)
+            pen = QPen(
+                _qcolor(theme['accent'] if active else theme['muted'], alpha),
+                2.1 if active else 1.35,
+                Qt.SolidLine,
+                Qt.RoundCap,
+                Qt.RoundJoin,
+            )
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            reach = (13.5 + 1.5 * pulse) if active else 11.0
+            inset = 4.5
+            if sea or theme['shell'] == 'cosmos':
+                # 贴合圆角内轮廓的 90° 弧线（左上角为 90°→180°），方向准确且清晰可见。
+                arc_r = reach - inset
+                p.drawArc(QRectF(inset, inset, arc_r * 2, arc_r * 2), 95 * 16, 80 * 16)
+                if active:
+                    inner_r = max(3.5, arc_r - 3.5)
+                    p.drawArc(QRectF(inset + 3.5, inset + 3.5, inner_r * 2, inner_r * 2), 100 * 16, 70 * 16)
+            else:
+                path = QPainterPath(QPointF(inset, reach))
+                path.lineTo(inset, inset + 3.0)
+                path.quadTo(inset, inset, inset + 3.0, inset)
+                path.lineTo(reach, inset)
+                p.drawPath(path)
+                if active:
+                    p.drawLine(QPointF(inset + 4.2, inset + 8.8), QPointF(inset + 8.8, inset + 4.2))
             p.restore()
 
     def _draw_feedback_banner(self, p: QPainter, w: float, y: float, snap: dict, theme: dict):

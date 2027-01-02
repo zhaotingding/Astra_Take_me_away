@@ -37,6 +37,7 @@ def english(text):
     text = re.sub(r'(\d+) (秒|分钟|小时|天)(?!\w)', lambda m: m[1]+EN[m[2]], text)
     text = re.sub(r'(\d+) 个(?=\s|$)', r'\1', text)
     text = re.sub(r'(\d+) 条(?=\s|$)', r'\1', text)
+    text = re.sub(r'显示 (\d+)/(\d+) 模块', r'Showing \1/\2 modules', text)
     text = re.sub(r'压缩(?:记录)? (\d+) 次', r'Compactions: \1', text)
     text = re.sub(r'^压缩(\d+)次：', lambda m: m[1] + (' compaction: ' if m[1] == '1' else ' compactions: '), text)
     text = re.sub(r'每次命中会向 (.+?) 并发请求 (\d+) 次。', r'Each trigger sends \2 parallel requests to \1. ', text)
@@ -821,6 +822,7 @@ EN = {
     "视图：": "View: ",
     "缩放：": "Zoom: ",
     "缩放 ": "Zoom ",
+    "已显示全部模块": "All modules shown",
     "位置已锁定": "Position locked",
     "位置已解锁（可拖动）": "Unlocked · Drag to move",
     "已模拟恢复正常读取": "Simulated recovery",
