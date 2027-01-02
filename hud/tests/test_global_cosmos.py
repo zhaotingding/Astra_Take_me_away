@@ -81,11 +81,16 @@ class SkyTests(unittest.TestCase):
                     self.assertGreater(alpha.count(0), len(alpha)*.90)
                     self.assertLessEqual(max(alpha), 85 if name == 'sidebar' else 64)
                     self.assertGreater(sum(a > floor+9 for a in alpha), len(alpha)//1500)
-            # 底部仍有星空，不能出现连续的月面或亮边。
-            bottom = image.copy(width//4, height-8, width//2, 8)
-            alpha = bytes(bottom.constBits())[3::4]
-            self.assertEqual(min(alpha), 0)
-            self.assertLess(max(alpha), 50)
+            # 四周边缘仍只有稀疏星光，不能在宿主客户区外圈画连续的月面或亮白描边。
+            for edge_box in ((width//4, 0, width//2, 4),
+                             (0, height//4, 4, height//2),
+                             (width-4, height//4, 4, height//2),
+                             (width//4, height-8, width//2, 8)):
+                edge = image.copy(*edge_box)
+                alpha = bytes(edge.constBits())[3::4]
+                self.assertEqual(min(alpha), 0)
+                self.assertGreater(alpha.count(0), len(alpha)*.85)
+                self.assertLess(max(alpha), 90)
 
     def test_catalog_and_sidereal_rotation(self):
         stars, lines = catalog()
@@ -139,6 +144,16 @@ class SkyTests(unittest.TestCase):
         self.assertNotEqual(stars,render(False,True)[0])
         with patch('global_cosmos.project',return_value=(dots,{})):
             self.assertEqual(stars,render(False,False)[0])
+
+    def test_sky_catalog_retained_on_suspend_and_released_after_dispose(self):
+        sky = SkyFrame()
+        try:
+            catalog()
+            sky.suspend()
+            self.assertEqual(catalog.cache_info().currsize,1)
+        finally:
+            sky.dispose()
+        self.assertEqual(catalog.cache_info().currsize,0)
 
     def test_chart_refresh_and_location_changes(self):
         sky = SkyFrame()

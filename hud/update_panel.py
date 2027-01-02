@@ -8,6 +8,7 @@ from urllib.error import HTTPError
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QProgressBar, QPushButton, QVBoxLayout)
+from native_window import sync_dark_frame
 import release
 from skin_art import dialog_edge
 from qt_controls import apply_skin_controls, ChoiceBox, HelpDot, control_styles
@@ -57,7 +58,7 @@ class Settings(QDialog):
     result = Signal(object, str)
     progress = Signal(int)
 
-    def __init__(self, hud):
+    def __init__(self, hud, *, defer_controls=False):
         super().__init__(hud, Qt.Dialog | Qt.WindowStaysOnTopHint)
         self.hud = hud
         self.ui = hud.ui
@@ -87,6 +88,7 @@ class Settings(QDialog):
         channel = '稳定版和内测版' if hud.beta_updates else '稳定版'
         self.status = QLabel(f'启动时及每 {CHECK_SECONDS//60} 分钟检查一次{channel}' if getattr(hud, 'resident', False)
                              else '开发预览 · 自动安装仅适用于 Windows 安装版')
+        self._initial_status = self.status.text()
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.PlainText)
         body.addWidget(self.status)
@@ -104,6 +106,29 @@ class Settings(QDialog):
         self.install.hide()
         actions.addWidget(self.install)
         body.addLayout(actions)
+        # 后台仍按原节拍检查并记录更新。首次打开时再创建下面的设置项和原生窗口。
+        self._controls_ready = False
+        if not defer_controls:
+            self._ensure_controls()
+        self.result.connect(self.finish)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.check_if_due)
+        if getattr(hud, 'resident', False):
+            # 墙钟时间包含系统休眠，唤醒后无需再等一个完整检查周期。
+            self.timer.start(30_000)
+            QTimer.singleShot(1800, self, self.check_if_due)
+
+    def _ensure_controls(self):
+        if self._controls_ready:
+            return
+        hud, body = self.hud, self.layout()
+        # 与直接打开一致，先按启动提示完成标签换行测量，再显示最新的后台检查结果。
+        current = self.status.property('uiText')
+        install_visible = not self.install.isHidden()
+        if install_visible:
+            self.install.hide()
+        if current is not None:
+            self.ui.set(self.status, self._initial_status)
         row = QHBoxLayout()
         row.addWidget(QLabel('浮窗主题'))
         row.addStretch()
@@ -149,6 +174,7 @@ class Settings(QDialog):
         beta_row.addWidget(QLabel('内测计划'))
         beta_row.addStretch()
         self.beta = QPushButton()
+        self.beta.setEnabled(not self.working or self.checking)
         self.beta.clicked.connect(self.confirm_beta)
         beta_row.addWidget(self.beta)
         body.addLayout(beta_row)
@@ -190,23 +216,26 @@ class Settings(QDialog):
         self.about.clicked.connect(lambda: self.hud._open_homepage())
         footer.addWidget(self.about)
         body.addLayout(footer)
+        self._controls_ready = True
         self.apply_theme()
         self.ui.apply(self)
         self.sync_language()
         self.refresh_capture()
-        self.result.connect(self.finish)
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.check_if_due)
-        if getattr(hud, 'resident', False):
-            # 墙钟时间包含系统休眠，唤醒后无需再等一个完整检查周期。
-            self.timer.start(30_000)
-            QTimer.singleShot(1800, self, self.check_if_due)
+        if current is not None:
+            self.ui.set(self.status, current)
+        if install_visible:
+            self.install.show()
+        if current is not None and not self.working:
+            self.adjustSize()
 
     def sync_proxy(self):
+        if not self._controls_ready:
+            return
         mode = self.hud.auto_probe.proxy
         self.ui.set(self.proxy, PROXY_MODES.get(mode, PROXY_MODES['custom']))
 
     def choose_proxy(self):
+        self._ensure_controls()
         auto = self.hud.auto_probe
         login = auto.login
         dialog = QDialog(self, Qt.Dialog | Qt.WindowStaysOnTopHint)
@@ -292,6 +321,7 @@ class Settings(QDialog):
     def confirm_beta(self):
         if self.working and not self.checking:
             return
+        self._ensure_controls()
         joining = not self.hud.beta_updates
         dialog = QDialog(self if self.isVisible() else self.hud, Qt.Dialog | Qt.WindowStaysOnTopHint)
         dialog.setWindowTitle(self.ui('参加内测' if joining else '退出内测'))
@@ -337,6 +367,8 @@ class Settings(QDialog):
             self.check()
 
     def sync_language(self):
+        if not self._controls_ready:
+            return
         self.sync_proxy()
         self.ui.set(self.beta, '已加入内测' if self.hud.beta_updates else '参加内测')
         self.beta.setToolTip(self.ui('点击退出内测' if self.hud.beta_updates else '点击了解内测计划'))
@@ -347,8 +379,11 @@ class Settings(QDialog):
         self.adjustSize()
 
     def apply_theme(self):
+        if not self._controls_ready:
+            return
         self.theme.setCurrentIndex(self.theme.findData(self.hud.skin))
         t = self.hud._active_theme()
+        sync_dark_frame(int(self.winId()), bool(t.get('dark')))
         self._capture_theme = None
         self.setStyleSheet(f"""
             QDialog {{background:{t['surface']};{dialog_edge(t)}}}
@@ -367,6 +402,8 @@ class Settings(QDialog):
         apply_skin_controls(self,t)
 
     def refresh_capture(self):
+        if not self._controls_ready:
+            return
         diag = self.hud.capture_diagnostic
         state = diag.get('state')
         failed = state in CAPTURE_FAILURES
@@ -415,6 +452,7 @@ class Settings(QDialog):
         self.refresh_capture()
 
     def present(self):
+        self._ensure_controls()
         self.apply_theme()
         self.sync_proxy()
         self.refresh_capture()
@@ -451,7 +489,8 @@ class Settings(QDialog):
         self.checking = item is None
         beta = self.hud.beta_updates
         self.checking_beta = beta
-        self.beta.setEnabled(self.checking)
+        if self._controls_ready:
+            self.beta.setEnabled(self.checking)
         self.refresh.setEnabled(False)
         self.install.hide()
         self.bar.setValue(0)
@@ -552,9 +591,10 @@ class Settings(QDialog):
         self.full_fallback = None
         self.working = False
         self.refresh.setEnabled(True)
-        self.beta.setEnabled(True)
         self.install.setVisible(bool(self.hud.update_available and getattr(self.hud, 'resident', False)))
-        self.adjustSize()
+        if self._controls_ready:
+            self.beta.setEnabled(True)
+            self.adjustSize()
 
     def monitor_install(self):
         # NSIS asks this instance to close only after staging the replacement.

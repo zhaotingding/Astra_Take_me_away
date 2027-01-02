@@ -4,6 +4,7 @@ import os
 import json
 from pathlib import Path
 import queue
+import subprocess
 import sys
 import threading
 import tempfile
@@ -90,6 +91,11 @@ class CaptureRecoveryTests(unittest.TestCase):
                     patch('runtime.subprocess.Popen', side_effect=launch) as popen:
                 w.capture_loop()
             self.assertEqual([c.args[0][0] for c in popen.call_args_list], ['native','classic','classic'])
+            self.assertEqual([c.kwargs['creationflags'] for c in popen.call_args_list],
+                             [subprocess.DETACHED_PROCESS, subprocess.CREATE_NO_WINDOW, subprocess.CREATE_NO_WINDOW])
+            native = popen.call_args_list[0].kwargs
+            self.assertEqual((native['stdin'], native['stdout'], native['stderr']),
+                             (subprocess.PIPE, subprocess.PIPE, subprocess.STDOUT))
             self.assertEqual([f['_backend'] for kind,f in w.q.queue if kind=='frames'][-2:], ['bundled']*2)
 
     def test_native_mode_sender_only_writes_changes_and_explicit_wakes(self):

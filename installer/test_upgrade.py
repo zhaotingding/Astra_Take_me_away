@@ -216,6 +216,31 @@ def snapshot():
     return files, values
 
 
+def check_launcher(pid, version):
+    # 以目标完整清单判断入口，旧包回滚时仍应由 AstraHUD 自身监管。
+    inventory = DIST/version/'work'/'files.tsv'
+    if not inventory.is_file():
+        return
+    native = any(row.endswith('\tAstraLauncher.exe') for row in inventory.read_text('utf8').splitlines())
+    expected = EXE.with_name('AstraLauncher.exe') if native else EXE
+    assert expected.is_file()
+    if native:
+        assert (EXE.parent/'licenses/RustLauncher.txt').stat().st_size > 0
+    command = """
+    $ErrorActionPreference = 'Stop'
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:ASTRA_TEST_LINK)
+    $hud = Get-CimInstance Win32_Process -Filter "ProcessId=$env:ASTRA_TEST_PID"
+    $owner = Get-Process -Id $hud.ParentProcessId
+    if ($link.TargetPath -ne $env:ASTRA_TEST_OWNER -or $link.Arguments -ne '--startup' -or
+        $owner.Path -ne $env:ASTRA_TEST_OWNER) { throw 'Wrong startup link or supervisor' }
+    """
+    subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command],
+                   env=dict(os.environ, ASTRA_TEST_LINK=str(DEST/'Startup.lnk'),
+                            ASTRA_TEST_OWNER=str(expected), ASTRA_TEST_PID=str(pid)),
+                   creationflags=subprocess.CREATE_NO_WINDOW, timeout=20, check=True)
+    print('PASS startup shortcut and live supervisor:', expected.name, flush=True)
+
+
 def recovery_matrix(upgraded_theme):
     """Run only against disposable, separately built -Test packages."""
     incoming, backup = DEST/'.incoming', DEST/'.rollback'
@@ -334,6 +359,15 @@ def recovery_matrix(upgraded_theme):
         unchanged()
         previous = launch(OLD, previous)
         print('PASS 18/19 held %.2fs, previous version restarted, full snapshot unchanged' % held)
+    # 新版写出回执后故障，必须停止新版两个进程并恢复旧启动入口。
+    if (DIST/NEW/'work'/'dist'/'AstraHUD'/'AstraLauncher.exe').is_file():
+        offset = len(trace.read_text())
+        status(run('launched', auto=True), 23)
+        assert 'TEST: launched' in trace.read_text()[offset:]
+        unchanged()
+        previous = launch(OLD, previous)
+        check_launcher(previous, OLD)
+        print('PASS restored previous supervisor after new HUD receipt', flush=True)
     # Deliberately do not delete anything or repair the registry between attempts.
     status(run(auto=True), 0)
     current = launch(NEW, previous)
@@ -350,7 +384,8 @@ def recovery_matrix(upgraded_theme):
     with deny_rename(incoming):
         until(lambda: 'move .incoming attempt=1 ' in trace.read_text()[offset:])
     status(p, 0)
-    launch(NEW, current)
+    restarted = launch(NEW, current)
+    check_launcher(restarted, NEW)
     assert not control.exists() and not backup.exists() and not incoming.exists()
     assert list(DEST.glob('.astra-preserved-*')) == [notes[0].parent]
     print('PASS 17/28 transient lock retried, obsolete files removed, user data retained', flush=True)
@@ -374,6 +409,7 @@ def uninstall_test():
     except FileNotFoundError:
         pass
     assert prefs.read_bytes() == before
+    assert not EXE.with_name('AstraLauncher.exe').exists() and not (DEST/'Startup.lnk').exists()
     assert not any((shell_path(n)/(APP+'.lnk')).exists() for n in (2, 16))
     print('PASS test uninstall removed registration and shortcuts, preferences intact')
 
@@ -547,6 +583,24 @@ def exercise(recovery, server, missing_base, missing_registration):
                  and (('No newer stable or beta' in s['status'] and s['beta']) if beta else 'Up to date' in s['status']))
     assert state['qt_only'] and state['encoder'] and state['dubias'] and state['offline_rates']
     assert state['modelbank'] and state['capture'] and not state['available']
+    if 'deferred_settings' in state:
+        assert state['deferred_settings']
+        print('PASS hidden update check completed before building settings controls', flush=True)
+    if (EXE.parent/'_internal/AstraToken.dll').is_file():
+        assert state['native_encoder'] and (EXE.parent/'licenses/RustToken.txt').stat().st_size > 0
+        print('PASS native o200k_base encoder loaded', flush=True)
+        if 'native_order' in state:
+            assert state['native_order']
+            print('PASS native event order, missing timestamp and equal keys', flush=True)
+    if (EXE.parent/'_internal/AstraSky.dll').is_file():
+        assert state['native_sky'] and (EXE.parent/'licenses/RustSky.txt').stat().st_size > 0
+        print('PASS native sky projection matched Python in the installed package', flush=True)
+    if (EXE.parent/'_internal/steam-textures.bin').is_file():
+        assert state['materials'] == 6
+        print('PASS installed package mapped all six steam textures', flush=True)
+    if 'bubbles' in state:
+        assert state['bubbles'] and (EXE.parent/'_internal/steam-bubbles.bin').is_file()
+        print('PASS all 48 mapped bubble frames matched the original renderer', flush=True)
     if (DEST/'app/dubias/runtime').exists():
         assert not (DEST/'app/dubias/node.exe').exists()
         assert not (DEST/'app/dubias/node_modules').exists()
@@ -556,6 +610,7 @@ def exercise(recovery, server, missing_base, missing_registration):
     print('PASS successful transfer:', Channel.downloads)
     until(setup_finished)
     assert not (DEST/'.rollback').exists() and not (DEST/'.incoming').exists()
+    check_launcher(instance['pid'], NEW)
     print(f'PASS {OLD} -> {NEW}: signature, download, digest, restart, settings and components', flush=True)
 
 

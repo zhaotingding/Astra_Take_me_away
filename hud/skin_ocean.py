@@ -23,7 +23,7 @@ from skin_scene import LayerScene, remaining_arcs as tide_fractions, tint, trace
 from skins import OCEAN_WATER
 
 TAU = math.tau
-COST_INSET = 4
+COST_INSET = 2
 MARINE_INK = '#104756'
 OUTLINE_SCALE = .9
 NAVY, BLUE, AQUA, CORAL = '#0d2a3f', '#07699e', '#3ea9d1', '#e86642'
@@ -96,10 +96,12 @@ def depth_stops(h, layout, compact):
     """Keep the shallows, reef and sand aligned with visible rows even when the panel is cropped."""
     if compact or layout is None:
         return 38, max(44, h * 0.74), h - 7
-    # 沙滩和两侧珊瑚共用底景起点，与费用文字是否可见无关。
-    bed = layout.scenery_top - COST_INSET
-    bed = max(42, min(bed, h - 10))
-    reef = layout.quota_title.top - 10 if layout.quota_title.height else bed - 5
+    # 仅在显示费用估算时展开底部沙滩栏；隐藏或折叠费用时直接收束到底边，不残留空白沙栏。
+    bed = layout.cost_title.top - COST_INSET if layout.cost_title.height else h
+    bed = max(42, min(bed, h))
+    reef = layout.quota_title.top - 5 if layout.quota_title.height else bed
+    if not layout.quota_title.height and layout.cost_title.height:
+        reef = bed - 5
     middle = next((section.top - 5 for section in (layout.trend, layout.context) if section.height), reef)
     reef = min(bed, max(40, reef))
     return min(reef, max(39, middle)), reef, bed
@@ -282,7 +284,8 @@ def shell(p, w, h, t, pill, compact, stops):
                 below(p, w, bed + 4, wave(w, 1.8, 106).translated(0, reef - 2), wash)
                 p.strokePath(wave(w, 1.8, 106).translated(0, reef - 2), stroke(tint('white', 180), 1))
             reef_edge(p, w, bed, bed - reef)
-        seabed(p, w, h, bed, t)
+        if bed < h:
+            seabed(p, w, h, bed, t)
     p.setPen(stroke(tint(BLUE, 105), 1))
     p.setBrush(Qt.NoBrush)
     p.drawPath(path)

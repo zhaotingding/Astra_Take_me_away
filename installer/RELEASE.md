@@ -90,6 +90,12 @@ v1.4.0、beta.1 和 beta.2 的发现逻辑要求标准 EXE 文件名。beta.3 �
 
 ## 构建
 
+**可选 Rust 上下文计数与长日志排序。** 构建时加 `--rust-token`，与 `--rust-launcher` 独立。先按[原生分词说明](../native/README.md#windows-上下文分词)核对原生计数与 tiktoken。检查 `_internal/AstraToken.dll`、`licenses/RustToken.txt` 及原始离线词表。回环升级验证实际加载的编码器及同一 DLL 的事件排序入口，覆盖缺失时间与相同排序键。保留 tiktoken 和 Python 排序回退路径。
+
+**可选 Rust 登录启动器。** 构建命令加 `--rust-launcher` 时，[打包脚本](build.py)单独构建 [AstraLauncher](../native/astra-launcher/src/main.rs)，并按实际应用 ID 绑定启动互斥锁。完整清单含 `AstraLauncher.exe` 和 `licenses/RustLauncher.txt`。不开此选项时保留 Python 启动器。该开关与采集器选择独立。用户入口、后台主进程、回执和 `--shutdown` 仍由 `AstraHUD.exe` 负责。
+
+登录快捷方式和更新后的自动重启使用启动器。增量包即使不含启动器本体，也按目标完整清单选择登录入口。回滚按恢复目录的受保护清单选择旧入口，不能仅凭同名文件存在就启动。独立原型及其模拟 HUD 不随包发布。
+
 Windows 正式、内测和测试构建默认启用 Rust 采集。按[原生采集说明](../native/README.md)准备 Cargo、Rust 1.89 和链接工具。构建失败时先检查工具链。仅在排查兼容性时使用 `--no-rust-capture`。核对安装清单包含 `AstraCaptureRust.exe`、`AstraCapture.exe` 和 `licenses/Rust.txt`，升级测试确认采集状态已连接且后端为 `rust`。
 
 1. 完成[开发环境与验证](#开发环境与验证)。安装 Unicode NSIS 3 并把 `makensis.exe` 放入 PATH 或用 `$env:MAKENSIS` 指定绝对路径。首次构建会下载并校验缺少的 Qt 许可文本。
@@ -114,6 +120,14 @@ conda run --no-capture-output -n codex-usage-astra python -s installer/build.py 
 升级定位失败时检查 `%LOCALAPPDATA%\Astra_Take_me_away\last-install.ini` 和当前桌面进程可见的安装登记。可在独立测试目录使用 `--group installer --missing-registration` 模拟丢失位置和版本，验证清单缺失时拒绝修复、恢复清单后原位升级。不要在正式安装上模拟删除登记。
 
 ## 本地回归
+
+Windows 打包时由 [steam_material.py](../hud/steam_material.py) 为六张仪表材质生成 `_internal/steam-textures.bin`。与原始 JPEG 和 PNG 一并放入安装清单。更新或替换原图后从同一源重新构建，保留压缩原图以便缺失或损坏时回退。隔离升级检查映射数量，界面回归检查各材质的格式、偏移、像素比和渲染结果。
+
+同一次构建还调用 [原气泡绘制函数](../hud/skin_industrial.py)，为高度 8 和 12 的透明纹理各生成 24 帧，输出 `_internal/steam-bubbles.bin`。隔离升级逐帧核对映射图像和实时绘图。文件缺失、长度或摘要不符、使用其他高度时按原算法实时生成。修改气泡样式后须用相同源码重新构建，勿沿用旧纹理文件。
+
+新包加 `--rust-sky` 时保留 `sky_catalog.json.gz`，另生成 `_internal/sky_catalog.bin`、`_internal/AstraSky.dll` 与 `licenses/RustSky.txt`。按[星图对账](../native/README.md#windows-离线星图投影)验证位置、连线和画面。隔离升级时，测试驱动在新包内调用原生投影并与 Python 比较，无需修改用户的全局主题。源码与安装包的星表授权见[组件说明](THIRD-PARTY.md#offline-sky-atlas)。
+
+用同源的两个完整测试包验证启动器切换时，旧包省略 `--rust-launcher`，新包加此参数。按下方模拟升级流程依次跑普通和 `--recovery` 套件。核对登录链接、实际父进程、退出后两份 EXE 均可替换，以及新 HUD 写出回执后注入故障能恢复旧启动器和设置。对照包版本仅供本地测试。
 
 安装专项使用 Windows 测试 ID `Astra_Take_me_away-Test`、独立签名密钥和本机 49261 端口。它会创建测试注册项和快捷方式，同一用户只运行一个实例。先确认无旧测试安装。每次指定尚不存在的 `--root`，普通套件不会触发这些操作。验收成功后统一入口卸载本次测试应用，检查注册项、快捷方式和偏好保留。失败时保留现场，不直接删除注册表或资料。正式包不包含 [Qt 测试驱动](test_driver.py)。
 

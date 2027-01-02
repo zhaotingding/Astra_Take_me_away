@@ -1,0 +1,24 @@
+[package]
+name = "astra-launcher"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# 独立原型，不改变安装器调用的采集器工作区和依赖清单。
+[workspace]
+
+[dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

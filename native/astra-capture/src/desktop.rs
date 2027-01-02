@@ -9,8 +9,16 @@ use std::{
 };
 use windows::{
     core::{BOOL, PWSTR},
-    Win32::{Foundation::*, System::Threading::*, UI::WindowsAndMessaging::*},
+    Win32::{
+        Foundation::*,
+        Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
+        System::Threading::*,
+        UI::WindowsAndMessaging::*,
+    },
 };
+
+const MIN_HOST_WIDTH: i32 = 360;
+const MIN_HOST_HEIGHT: i32 = 260;
 
 pub fn pid(h: HWND) -> u32 {
     let mut id = 0;
@@ -68,6 +76,67 @@ fn matches_app(image: &str) -> bool {
         || installation(dir)
         || (dir.ends_with("app") && dir.parent().is_some_and(installation))
 }
+/// 仅接受真正的顶层 Codex 主应用窗口，排除托盘右键菜单、悬浮弹窗、提示框、被拥有子窗和被 DWM 隐藏的窗口。
+fn host_window_eligible(
+    style: u32,
+    ex_style: u32,
+    has_owner: bool,
+    iconic: bool,
+    width: i32,
+    height: i32,
+    window_title: &str,
+    cloaked: bool,
+) -> bool {
+    if has_owner || cloaked || window_title.trim().is_empty() {
+        return false;
+    }
+    if (style & WS_CHILD.0) != 0 || (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)) != 0 {
+        return false;
+    }
+    let resizable_or_titled_frame = (style & WS_THICKFRAME.0) != 0
+        || ((style & WS_POPUP.0) == 0 && (style & WS_CAPTION.0) != 0);
+    let fullscreen_app =
+        !iconic && width >= 800 && height >= 600 && (ex_style & WS_EX_TOPMOST.0) == 0;
+    if !resizable_or_titled_frame && !fullscreen_app {
+        return false;
+    }
+    iconic || (width >= MIN_HOST_WIDTH && height >= MIN_HOST_HEIGHT)
+}
+
+unsafe fn is_host_window(h: HWND) -> bool {
+    let has_owner = GetWindow(h, GW_OWNER).is_ok_and(|owner| !owner.0.is_null());
+    let style = GetWindowLongW(h, GWL_STYLE) as u32;
+    let ex_style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+    let iconic = IsIconic(h).as_bool();
+    let mut r = RECT::default();
+    let (width, height) = if iconic {
+        (0, 0)
+    } else if GetWindowRect(h, &mut r).is_ok() {
+        (r.right - r.left, r.bottom - r.top)
+    } else {
+        return false;
+    };
+    let mut cloaked_val: u32 = 0;
+    let cloaked = DwmGetWindowAttribute(
+        h,
+        DWMWA_CLOAKED,
+        (&mut cloaked_val as *mut u32).cast(),
+        std::mem::size_of::<u32>() as u32,
+    )
+    .is_ok()
+        && cloaked_val != 0;
+    host_window_eligible(
+        style,
+        ex_style,
+        has_owner,
+        iconic,
+        width,
+        height,
+        &title(h),
+        cloaked,
+    )
+}
+
 unsafe extern "system" fn candidate(h: HWND, arg: LPARAM) -> BOOL {
     let mut class = [0; 64];
     if IsWindowVisible(h).as_bool() {
@@ -76,6 +145,7 @@ unsafe extern "system" fn candidate(h: HWND, arg: LPARAM) -> BOOL {
             .iter()
             .copied()
             .eq("Chrome_WidgetWin_1".encode_utf16())
+            && is_host_window(h)
         {
             // EnumWindows calls synchronously, and the Vec lives until it returns.
             (*(arg.0 as *mut Vec<HWND>)).push(h);
@@ -120,4 +190,113 @@ fn rejects_lookalikes() {
     assert!(!matches_app(r"C:\OpenAI.Codex_fake\app\Chrome.exe"));
     assert!(matches_app(r"C:\WindowsApps\OpenAI.Codex_1\app\Codex.exe"));
     assert!(matches_app(r"C:\OpenAI\Codex\ChatGPT.exe"));
+}
+
+#[test]
+fn rejects_tray_popups_menus_and_toolwindows() {
+    // 真实 Codex 桌面版无边框主窗口（最大化和最小化）
+    assert!(host_window_eligible(
+        0x1507_0000,
+        0x0024_0100,
+        false,
+        false,
+        1920,
+        1032,
+        "ChatGPT",
+        false
+    ));
+    assert!(host_window_eligible(
+        0x1407_0000,
+        0x0024_0100,
+        false,
+        true,
+        160,
+        28,
+        "Codex",
+        false
+    ));
+    // 全屏无边框主窗口
+    assert!(host_window_eligible(
+        WS_POPUP.0 | WS_VISIBLE.0,
+        0x0004_0000,
+        false,
+        false,
+        1920,
+        1080,
+        "Codex",
+        false
+    ));
+    // Electron 托盘右键菜单 / 悬浮弹窗（WS_POPUP / WS_EX_TOOLWINDOW / 无标题 / 小尺寸）
+    assert!(!host_window_eligible(
+        WS_POPUP.0 | WS_VISIBLE.0,
+        WS_EX_TOOLWINDOW.0,
+        false,
+        false,
+        220,
+        160,
+        "",
+        false
+    ));
+    assert!(!host_window_eligible(
+        0x1507_0000,
+        WS_EX_TOOLWINDOW.0,
+        false,
+        false,
+        420,
+        320,
+        "Codex",
+        false
+    ));
+    assert!(!host_window_eligible(
+        WS_POPUP.0 | WS_VISIBLE.0,
+        WS_EX_TOPMOST.0,
+        false,
+        false,
+        260,
+        200,
+        "ChatGPT",
+        false
+    ));
+    // 被主窗或托盘宿主拥有的子弹窗 / 菜单
+    assert!(!host_window_eligible(
+        0x1507_0000,
+        0x0024_0100,
+        true,
+        false,
+        480,
+        360,
+        "ChatGPT",
+        false
+    ));
+    // 过小窗口、空标题、DWM 隐身窗口
+    assert!(!host_window_eligible(
+        0x1507_0000,
+        0x0024_0100,
+        false,
+        false,
+        240,
+        180,
+        "Codex",
+        false
+    ));
+    assert!(!host_window_eligible(
+        0x1507_0000,
+        0x0024_0100,
+        false,
+        false,
+        1920,
+        1032,
+        "   ",
+        false
+    ));
+    assert!(!host_window_eligible(
+        0x1507_0000,
+        0x0024_0100,
+        false,
+        false,
+        1920,
+        1032,
+        "ChatGPT",
+        true
+    ));
 }

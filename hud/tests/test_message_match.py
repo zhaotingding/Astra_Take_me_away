@@ -227,6 +227,15 @@ class VisibleMatchTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertIsNone(VisibleMatch().match(frame, rows))
 
+    def test_multiline_packed_alias_excludes_visible_text_even_on_later_frames(self):
+        from routing import PackedTitle
+        alias = PackedTitle('标题' * 800 + '\n' + self.a_lines)
+        self.sessions[1]['aliases'] = [alias]
+        matcher = VisibleMatch()
+        self.assertIsNone(matcher.match(self.frame(self.a_lines), self.sessions))
+        with patch.object(PackedTitle, '__str__', side_effect=AssertionError('repeated decompression')):
+            self.assertIsNone(matcher.match(self.frame(self.a_lines), self.sessions))
+
     def test_same_folder_name_on_another_drive_does_not_match(self):
         self.sessions[0]['project_path'] = 'E:/ZheliHomeDev'
         self.assertIsNone(VisibleMatch().match(self.frame(self.a_lines), self.sessions))

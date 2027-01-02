@@ -9,7 +9,7 @@ import sqlite3
 import stat
 import time
 from backports import zstd
-from routing import UUID, normalized
+from routing import PackedTitle, UUID, normalized
 
 
 class CatalogRefresh:
@@ -24,7 +24,7 @@ class CatalogRefresh:
 
     def history(self, initial=None):
         # 冷启动已读过数据库和标题索引，后台只合并目录中额外的分段。
-        initial = read_catalog(self.home) if initial is None else initial
+        initial = self.initial() if initial is None else initial
         rows = {row['id']: dict(row, files=list(row['files'])) for row in initial}
         for segment in rollout_index(self.home):
             ident = segment['id']
@@ -35,6 +35,9 @@ class CatalogRefresh:
                 rows[ident] = dict(segment, aliases=[segment['name']], anchors=[])
         self.indexed = True
         return list(rows.values())
+
+    def initial(self):
+        return read_catalog(self.home, index_titles=self.index_titles, compact=True)
 
     def segments(self, ident, known):
         # 索引建立后只查已有分段所在目录、当天目录和归档入口。
@@ -73,7 +76,7 @@ class CatalogRefresh:
         now = time.monotonic()
         if signature == self.signature and now - self.last_read < max_age:
             return None
-        rows = read_catalog(self.home, existing, index_titles=self.index_titles)
+        rows = read_catalog(self.home, existing, index_titles=self.index_titles, compact=True)
         # Record the signature from before the read so concurrent writes trigger another read.
         self.signature, self.last_read = signature, now
         return rows
@@ -89,6 +92,11 @@ def _strip_win_verbatim(value):
     return value
 
 
+def _compact_path_str(value):
+    """剥离 Windows GetFinalPathNameByHandleW 附带的宽字符缓存副本，统一紧凑单字节 ASCII 表示。"""
+    return value.encode('ascii').decode('ascii') if value.isascii() else value
+
+
 def local_rollout(home, value, *, roots=None, compressed=False):
     if not value:
         return None
@@ -102,8 +110,8 @@ def local_rollout(home, value, *, roots=None, compressed=False):
             if compressed and not p.is_file():
                 archive = p.with_suffix('.jsonl.zst')
                 if archive.is_file() and not archive.is_symlink():
-                    return str(archive)
-            return str(p)
+                    return _compact_path_str(str(archive))
+            return _compact_path_str(str(p))
     except (OSError, ValueError):
         pass
     return None
@@ -215,6 +223,10 @@ def foreign_rollout_name(path, thread_id):
 
 def stale_foreign_rollout(filename, thread_id):
     """A missing file indexed under a replayed parent cannot supply that chat."""
+    # 常见路径的文件名末尾就是本线程 UUID。只跳过外来镜像判定，不用于接纳新路径。
+    if (isinstance(filename, str) and isinstance(thread_id, str) and len(thread_id) == 36
+            and filename.endswith((thread_id + '.jsonl.zst', thread_id + '.jsonl'))):
+        return False
     path = Path(filename)
     if not foreign_rollout_name(path, thread_id):
         return False
@@ -227,10 +239,10 @@ def stale_foreign_rollout(filename, thread_id):
     return False  # Existing mirrors still get their session_meta checked by the reader.
 
 
-def _index_names(path, cache):
+def _index_names(path, cache, *, compact=False):
     try:
         stat = path.stat()
-        key = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        key = (stat.st_ino, stat.st_size, stat.st_mtime_ns, compact)
         if cache is not None and key in cache:
             return cache[key]
         names = []
@@ -241,7 +253,12 @@ def _index_names(path, cache):
                 except ValueError:
                     continue
                 if isinstance(row, dict):
-                    names.append((row.get('id'), row.get('thread_name') or row.get('title')))
+                    ident = row.get('id')
+                    title = row.get('thread_name') or row.get('title')
+                    if compact and isinstance(title, str) and len(title) > 1024:
+                        title = PackedTitle(title)
+                    names.append((ident, title))
+        names = tuple(names)
     except OSError:
         return ()
     if cache is not None:
@@ -250,31 +267,82 @@ def _index_names(path, cache):
     return names
 
 
-def read_catalog(home, existing=(), *, index_titles=None):
+class _LongText:
+    """只标记来自 SQLite TEXT 的长字节串，保留 BLOB、数字和 NULL 的原类型。"""
+    __slots__ = ('raw',)
+
+    def __init__(self, raw):
+        self.raw = raw
+
+
+def _catalog_text(raw):
+    return _LongText(raw) if len(raw) > 1024 else raw.decode('utf8')
+
+
+def _decoded(value):
+    return value.raw.decode('utf8') if isinstance(value, _LongText) else value
+
+
+def _title_and_anchor(title, first, aliases):
+    if not isinstance(title, _LongText):
+        return title, _decoded(first)
+    # 只有完整字节相同才复用。标题和首条消息可独立变化，不能用前缀或规范化值代替。
+    same = isinstance(first, _LongText) and first.raw == title.raw
+    for alias in aliases:
+        if isinstance(alias, PackedTitle) and zstd.decompress(alias.data) == title.raw:
+            if same:
+                # 规范化后超过 512 个字符的消息不参与同名消歧。
+                return alias, None if alias.match_length > 512 else str(alias)
+            return alias, _decoded(first)
+    name = _decoded(title)
+    return name, name if same else _decoded(first)
+
+
+def read_catalog(home, existing=(), *, index_titles=None, compact=False):
     home = Path(home)
-    items = {
-        s['id']: {
-            **s,
-            'files': list(s.get('files', [])),
-            'aliases': list(s.get('aliases', [])),
-            'anchors': list(s.get('anchors', [])),
-        }
-        for s in existing
-    }
+    # 运行时只读已发布的列表，变更时另建列表。普通调用仍返回独立副本。
+    items = {}
+    for previous in existing:
+        item = previous.copy()
+        for key in ('files', 'aliases', 'anchors'):
+            if not compact or not isinstance(item.get(key), list):
+                item[key] = list(item.get(key, ()))
+        items[item['id']] = item
     roots = [(home / folder).resolve() for folder in ('sessions', 'archived_sessions')]
+    projects = {}
 
     def put(ident, name, path=None, anchor=None):
-        if not isinstance(ident, str) or not UUID.fullmatch(ident):
-            return
-        item = items.setdefault(
-            ident, dict(id=ident, name=name or ident[:18], files=[], aliases=[], anchors=[])
-        )
-        if name:
-            item['name'] = name
-            if name not in item['aliases']:
-                item['aliases'].append(name)
+        item = items.get(ident)
+        if item is None:
+            item = items[ident] = dict(id=ident, name=name or ident[:18], files=[], aliases=[], anchors=[])
+        if isinstance(name, PackedTitle):
+            if any(alias is name for alias in item['aliases']):
+                item['name'] = name
+            else:
+                raw_title = zstd.decompress(name.data)
+                for alias in item['aliases']:
+                    if isinstance(alias, PackedTitle) and zstd.decompress(alias.data) == raw_title:
+                        item['name'] = alias
+                        break
+                    if not isinstance(alias, PackedTitle) and alias.encode('utf8', 'surrogatepass') == raw_title:
+                        item['name'] = alias
+                        break
+                else:
+                    item['name'] = name
+                    item['aliases'] = [*item['aliases'], name]
+        elif name:
+            # 更新时重用已有别名，避免每次 SQLite 读取都留下第二份长标题。
+            for alias in item['aliases']:
+                if (str(alias) if isinstance(alias, PackedTitle) else alias) == name:
+                    item['name'] = alias
+                    break
+            else:
+                if compact and isinstance(name, str) and len(name) > 1024:
+                    name = PackedTitle(name)
+                item['name'] = name
+                item['aliases'] = [*item['aliases'], name]
         if path and path not in item['files']:
-            item['files'].append(path)
+            item['files'] = [*item['files'], path]
         # Short first-message anchors disambiguate repeated generated titles; never persisted.
         if isinstance(anchor, str) and not anchor.startswith('<'):
             # 大段首条消息只需检查前缀，就能排除超出 512 字符的消歧锚点。
@@ -282,29 +350,40 @@ def read_catalog(home, existing=(), *, index_titles=None):
                 return
             value = normalized(anchor)
             if 1 < len(value) <= 512 and value not in item['anchors']:
-                item['anchors'].append(value)
+                item['anchors'] = [*item['anchors'], value]
 
     for db in sorted(home.glob('state_*.sqlite'), reverse=True):
         try:
             with closing(sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True, timeout=0.5)) as conn:
+                # 只顺序读取一次，关闭后不复用页。限制本连接的临时页缓存。
+                conn.execute('PRAGMA cache_size=-128')
                 cols = {r[1] for r in conn.execute('PRAGMA table_info(threads)')}
                 if not {'id', 'title', 'rollout_path'}.issubset(cols):
                     continue
                 anchor = 'first_user_message' if 'first_user_message' in cols else "''"
                 name = 'name' if 'name' in cols else "''"
                 cwd = 'cwd' if 'cwd' in cols else "''"
+                if compact:
+                    conn.text_factory = _catalog_text
                 for ident, title, path, first, alias, folder in conn.execute(
                     f'SELECT id,title,rollout_path,{anchor},{name},{cwd} FROM threads'
                 ):
+                    ident = _decoded(ident)
                     if not isinstance(ident, str) or not UUID.fullmatch(ident):
                         continue
+                    if compact:
+                        path, alias, folder = _decoded(path), _decoded(alias), _decoded(folder)
+                        title, first = _title_and_anchor(title, first, items.get(ident, {}).get('aliases', ()))
                     if isinstance(alias, str) and alias.strip():
                         put(ident, alias)
                         title = title or alias
                     if isinstance(folder, str) and folder:
-                        put(ident, None)
-                        items[ident]['project'] = PureWindowsPath(folder).name
-                        items[ident]['project_path'] = str(PureWindowsPath(_strip_win_verbatim(folder)))
+                        if ident not in items:
+                            put(ident, None)
+                        if folder not in projects:
+                            projects[folder] = (PureWindowsPath(folder).name,
+                                                str(PureWindowsPath(_strip_win_verbatim(folder))))
+                        items[ident]['project'], items[ident]['project_path'] = projects[folder]
                     # 已收录的绝对路径无需每轮再打开句柄解析。新增或变更路径仍检查目录边界。
                     known = items.get(ident, {}).get('files', ())
                     raw = _strip_win_verbatim(path)
@@ -314,11 +393,15 @@ def read_catalog(home, existing=(), *, index_titles=None):
                     else:
                         put(ident, title, local_rollout(home, path, roots=roots, compressed=True), first)
             break
-        except (OSError, sqlite3.Error):
+        except (OSError, sqlite3.Error, UnicodeDecodeError):
             continue
-    for ident, title in _index_names(home/'session_index.jsonl', index_titles):
-        put(ident, title)
+    for ident, title in _index_names(home/'session_index.jsonl', index_titles, compact=compact):
+        if isinstance(ident, str) and UUID.fullmatch(ident):
+            put(ident, title)
     for ident, item in items.items():
-        item['files'] = [name for name in item['files'] if not stale_foreign_rollout(name, ident)]
+        files = item['files']
+        current = [path for path in files if not stale_foreign_rollout(path, ident)]
+        if len(current) != len(files):
+            item['files'] = current
     # No timestamp ranking is used to decide which thread is on screen.
     return list(items.values())

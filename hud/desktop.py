@@ -138,6 +138,9 @@ def main():
     app.setWindowIcon(QIcon(str(Path(__file__).with_name('astra.ico'))))
     from hud_qt import QtHUDWindow
     from update_panel import Settings, busy
+    if getattr(sys, 'frozen', False):
+        import steam_material
+        steam_material.configure_cache(ROOT/'cache'/'steam', release.STEAM_ART)
     hud = QtHUDWindow(home=home, data=data)
     hud.desktop_profile = profile
     if not hud.mutex:
@@ -149,7 +152,7 @@ def main():
     if getattr(sys, 'frozen', False):
         key = rf'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\{release.APP_ID}'
         hud.arm_install_probe(QSettings(key, QSettings.Registry32Format))
-    hud.settings_dialog = Settings(hud)
+    hud.settings_dialog = Settings(hud, defer_controls=background)
 
     def shutdown():
         if busy(hud):
@@ -171,17 +174,19 @@ def main():
                    exe=sys.executable, mode=hud.auto_probe.mode)
     write_json_atomic(ROOT/'instance.json', receipt)
     # 回滚重启时保留尚未装上的新版，重试时由下载器重新验签、校验文件。
-    from packaging.version import Version
-    for file in (ROOT/'updates').glob(f'{release.APP_ID}-*-windows-x64.exe'):
-        target = file.name.removeprefix(release.APP_ID+'-').removesuffix('-windows-x64.exe').split('-to-')[-1]
-        if not (release.STABLE_VERSION.fullmatch(target) or release.BETA_VERSION.fullmatch(target)):
-            continue
-        if Version(target) > Version(release.VERSION):
-            continue
-        try:
-            file.unlink()
-        except OSError:
-            pass  # The installer may still be exiting.
+    staged = list((ROOT/'updates').glob(f'{release.APP_ID}-*-windows-x64.exe'))
+    if staged:
+        from packaging.version import Version
+        for file in staged:
+            target = file.name.removeprefix(release.APP_ID+'-').removesuffix('-windows-x64.exe').split('-to-')[-1]
+            if not (release.STABLE_VERSION.fullmatch(target) or release.BETA_VERSION.fullmatch(target)):
+                continue
+            if Version(target) > Version(release.VERSION):
+                continue
+            try:
+                file.unlink()
+            except OSError:
+                pass  # The installer may still be exiting.
     if release.TEST:
         from test_driver import observe
         observe(hud, ROOT)

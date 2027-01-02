@@ -15,6 +15,16 @@ from astra_watch import TARGET
 
 
 class DetectionTests(unittest.TestCase):
+    def test_timeout_origin_is_safe_and_distinct(self):
+        for error, reason in [('request timed out SECRET', '线路'),
+                              ('Timed out after 180s waiting for codex exec.', '本机')]:
+            raw = json.dumps(dict(rounds=[dict(samples=[dict(error=error)])]))
+            with self.assertRaises(ProbeError) as caught:
+                read_result(raw, 1)
+            self.assertEqual(caught.exception.status, '超时')
+            self.assertIn(reason, str(caught.exception))
+            self.assertNotIn('SECRET', str(caught.exception))
+
     def test_reconnect_before_success_does_not_discard_or_retry_a_sample(self):
         import worker
         from score import Engine
@@ -68,9 +78,16 @@ class DetectionTests(unittest.TestCase):
                 task = Detection(home=home, target=TARGET, effort='medium')
             self.addCleanup(task.close)
             env = spawn.call_args.kwargs['env']
-            with patch.dict(os.environ, env, clear=True), patch('worker.subprocess.Popen') as cli:
+            with patch.dict(os.environ, dict(env, TOKIO_WORKER_THREADS='12'), clear=True), \
+                    patch('worker.subprocess.Popen') as cli:
                 cli.return_value.communicate.return_value = (b'', b'')
                 worker.collect({'codex-cli-path':'mock', 'model':TARGET, 'timeout':3, 'effort':'medium'}, {'prompt':'test'})
+                kwargs = cli.call_args.kwargs
+                self.assertEqual(kwargs['creationflags'], subprocess.DETACHED_PROCESS)
+                self.assertEqual(kwargs['env'], dict(env, TOKIO_WORKER_THREADS='1'))
+                self.assertEqual(os.environ['TOKIO_WORKER_THREADS'], '12')
+                for stream in ('stdin', 'stdout', 'stderr'):
+                    self.assertEqual(kwargs[stream], subprocess.PIPE)
                 args = cli.call_args.args[0]
                 self.assertIn('respect_system_proxy', args)
                 self.assertIn('--ignore-user-config', args)

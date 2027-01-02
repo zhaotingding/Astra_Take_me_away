@@ -34,12 +34,97 @@ class AutoProbeTests(unittest.TestCase):
         self.auto = self.make_probe()
         self.now = int(time.time()) - 3
 
-    def make_probe(self, *, demo=False):
-        probe = AutoProbe(self.home, self.home, demo=demo)
+    def make_probe(self, *, demo=False, verify_account=False):
+        probe = AutoProbe(self.home, self.home, demo=demo, verify_account=verify_account)
         # 清理按逆序运行。等扫描线程释放 SQLite 句柄后，Windows 才能删除临时目录。
         self.addCleanup(probe.pool.shutdown, wait=True)
         self.addCleanup(probe.close)
         return probe
+
+    def identify(self, auto, user='user', workspace='workspace'):
+        from accounts import account_key
+        key = account_key(dict(account=dict(type='chatgpt'), userId=user,
+                               workspaceRouting=dict(chatgptAccountId=workspace)))
+        with patch('auto_probe.read_account_key', return_value=key):
+            auto.check_identity()
+            auto.identity_check.result(timeout=3)
+            auto.check_identity()
+
+    def test_verified_refresh_keeps_guard_and_explicit_auto_choices(self):
+        self.auto.configure(True,False,37,daily=True)
+        self.auto.configure_guard({300:'hello',10080:'probe'},[],interval=120)
+        self.auto.guard.due[300]=time.time()-5
+        self.auto.guard.handled[10080]=time.time()-10
+        self.auto.guard.save()
+        a=self.make_probe(verify_account=True)
+        self.assertFalse(a.enabled or a.guard.enabled)
+        self.identify(a)
+        self.assertTrue(a.enabled and a.guard.enabled)
+        old = (a.path.read_bytes(),a.guard.path.read_bytes())
+        (self.home/'auth.json').write_text('refreshed')
+        a.reset_login()
+        self.assertFalse(a.enabled or a.guard.enabled)
+        self.assertEqual(old,(a.path.read_bytes(),a.guard.path.read_bytes()))
+        self.identify(a)
+        self.assertEqual((a.new,a.random,a.percent,a.daily),(True,False,37,True))
+        self.assertEqual(a.guard.modes,{300:'hello',10080:'probe'})
+        self.assertEqual(a.guard.interval,120)
+        self.assertFalse(a.guard.due or a.guard.pending or a.queue)
+        self.assertIn(10080,a.guard.handled)
+        self.detect.assert_not_called()
+
+    def test_workspace_and_user_changes_do_not_inherit_or_erase_settings(self):
+        self.auto.configure(False,False)
+        self.auto.configure_guard({300:'hello',10080:'hello'},[],interval=15)
+        a=self.make_probe(verify_account=True)
+        self.identify(a)
+        path,guard=a.path,a.guard.path
+        old=path.read_bytes(),guard.read_bytes()
+        for i,(user,space) in enumerate([('user','other'),('other','workspace')]):
+            (self.home/'auth.json').write_text('new'+str(i))
+            a.reset_login()
+            self.identify(a,user,space)
+            self.assertFalse(a.guard.enabled or a.enabled)
+            a.configure(False,True,12)
+            a.configure_guard({300:'off',10080:'probe'},[])
+            self.assertEqual((path.read_bytes(),guard.read_bytes()),old)
+        (self.home/'auth.json').write_text('back')
+        restored=self.make_probe(verify_account=True)
+        self.identify(restored)
+        self.assertFalse(restored.enabled)
+        self.assertEqual(restored.guard.modes,{300:'hello',10080:'hello'})
+        self.assertEqual(restored.guard.interval,15)
+        self.detect.assert_not_called()
+
+    def test_unknown_or_late_identity_cannot_enable_or_overwrite_tasks(self):
+        self.auto.configure_guard({300:'off',10080:'hello'},[])
+        a=self.make_probe(verify_account=True)
+        before=a.path.read_bytes(),a.guard.path.read_bytes()
+        self.identify(a,workspace=None)
+        a.configure(True,True)
+        self.assertFalse(a.configure_guard({300:'off',10080:'off'},[]))
+        with patch('auto_probe.read_account_key') as lookup:
+            a.check_identity()
+            lookup.assert_not_called()
+        self.assertTrue(a.identity_pending)
+        a.identity_retry=0
+        with patch('auto_probe.read_account_key',return_value='a'*64):
+            a.check_identity()
+            a.identity_check.result(timeout=2)
+            (self.home/'auth.json').write_text('other')
+            a.check_identity()
+        self.assertTrue(a.identity_pending)
+        self.assertFalse(a.guard.enabled or a.enabled)
+        self.assertEqual(before,(a.path.read_bytes(),a.guard.path.read_bytes()))
+        self.detect.assert_not_called()
+
+    def test_unverified_legacy_file_does_not_attach_to_new_login(self):
+        self.auto.configure_guard({300:'hello',10080:'hello'},[])
+        (self.home/'auth.json').write_text('changed before upgrade')
+        a=self.make_probe(verify_account=True)
+        self.identify(a)
+        self.assertFalse(a.guard.enabled or a.enabled)
+        self.assertEqual(json.loads(self.auto.guard.path.read_bytes())['modes']['300'],'hello')
 
     def create(self, origin='Codex Desktop', source='user', age=1):
         thread = str(uuid4())
@@ -452,6 +537,39 @@ class AutoProbeTests(unittest.TestCase):
         self.assertEqual([t.turn for t in reader.scan()], [second])
         self.assertEqual(reader.offsets[path][1], path.stat().st_size)
 
+    def test_recent_candidates_keep_ties_and_ignore_archived_or_background_rows(self):
+        self.db.executescript('''
+            CREATE INDEX idx_threads_updated_at ON threads(updated_at,id);
+            CREATE INDEX idx_threads_archived ON threads(archived);
+        ''')
+        first, path1 = self.create()
+        second, path2 = self.create()
+        older, _ = self.create()
+        archived, _ = self.create()
+        self.create(origin='cli')
+        self.create(source='agent')
+        self.db.execute('UPDATE threads SET updated_at=? WHERE id=?',(self.now+1,first))
+        self.db.execute('UPDATE threads SET updated_at=? WHERE id=?',(self.now-1,older))
+        self.db.execute('UPDATE threads SET archived=1 WHERE id=?',(archived,))
+        self.db.commit()
+        a, b = self.append(path1,age=-1), self.append(path2,age=-1)
+        reader = DesktopTurns(self.home, self.now)
+        self.assertEqual([i for i,_,_ in reader._desktop_rows()],[first,second])
+        self.assertEqual([turn.turn for turn in reader.scan()],[a,b])
+        self.assertEqual(reader.scan(),[])
+        self.detect.assert_not_called()
+
+    def test_candidate_query_without_rowid_and_without_secondary_index(self):
+        self.db.executescript('''
+            DROP TABLE threads;
+            CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path,created_at,updated_at,
+                originator,thread_source,archived,agent_role,attached_thread_parent_id) WITHOUT ROWID;
+        ''')
+        ident,path = self.create()
+        reader = DesktopTurns(self.home,self.now-10)
+        self.assertEqual(reader._desktop_rows(),[(ident,path,self.now-1)])
+        self.detect.assert_not_called()
+
     def test_unchanged_index_still_follows_appended_turns_without_sql(self):
         reader = DesktopTurns(self.home, self.now - 10)
         _, path = self.create()
@@ -469,6 +587,8 @@ class AutoProbeTests(unittest.TestCase):
         _, path = self.create()
         turn = self.append(path, effort=None)
         self.assertEqual(reader.scan(), [])
+        with patch('auto_probe.time.time', return_value=self.now+115):
+            self.assertEqual(reader.scan(), [])
         _, second = self.create()
         self.append(second, turn=turn, effort='max')
         self.assertEqual([t.effort for t in reader.scan()], ['max'])
@@ -476,7 +596,7 @@ class AutoProbeTests(unittest.TestCase):
             stream.write(json.dumps(dict(type='turn_context', payload=dict(turn_id=turn, effort='high', model=TARGET))) + '\n')
         self.assertEqual([t.effort for t in reader.scan()], ['high'])
         self.append(path, effort=None)
-        with patch('auto_probe.time.time', return_value=self.now+91):
+        with patch('auto_probe.time.time', return_value=self.now+181):
             t, = reader.scan()
         self.assertEqual(t.effort, '')
         self.auto.configure(False, True, 100)
@@ -593,6 +713,40 @@ class AutoProbeTests(unittest.TestCase):
         self.auto.configure(False, False, 37)
         restored = self.make_probe()
         self.assertEqual((restored.mode, restored.percent), ('关闭', 37))
+        self.detect.assert_not_called()
+
+    def test_temporary_windows_lock_does_not_undo_opt_out_on_restart(self):
+        replace = Path.replace
+        attempts = []
+
+        def transient(source, target):
+            attempts.append(source)
+            if len(attempts) <= 2:
+                error = PermissionError('temporary lock')
+                error.winerror = 5 if len(attempts) == 1 else 32
+                raise error
+            return replace(source, target)
+
+        with patch.object(Path, 'replace', transient):
+            self.auto.configure(False, False, 37)
+        self.assertFalse(self.auto.error)
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(len(set(attempts)), 1)
+        restored = self.make_probe()
+        self.assertEqual((restored.mode, restored.percent), ('关闭', 37))
+        self.detect.assert_not_called()
+
+    def test_persistent_windows_lock_preserves_previous_file_and_reports_failure(self):
+        before = self.auto.path.read_bytes()
+        error = PermissionError('denied')
+        error.winerror = 5
+        with patch.object(Path, 'replace', side_effect=error) as replace:
+            self.auto.configure(False, False, 37)
+        self.assertTrue(self.auto.error)
+        self.assertFalse(self.auto.enabled)
+        self.assertEqual(replace.call_count, 4)
+        self.assertEqual(self.auto.path.read_bytes(), before)
+        self.assertFalse(list(self.home.glob('astra-auto.json.*.tmp')))
         self.detect.assert_not_called()
 
     def test_daily_first_message_in_old_chat_survives_restart_and_resets_at_midnight(self):

@@ -254,7 +254,10 @@ def read_result(raw, code, target=''):
                                           'invalid configuration','error parsing config','toml parse error')):
                 raise ProbeError('配置异常', 'Codex CLI 读取配置时失败，未进入模型取样。')
             if 'timed out' in details or 'deadline exceeded' in details:
-                raise ProbeError('超时', '抽测超时，未获得完整样本。未自动重试。')
+                # 只保留超时来源，不落盘 CLI 原文或线路地址。
+                if 'waiting for codex exec' in details:
+                    raise ProbeError('超时', '本机等待 Codex CLI 超时，未自动重试。')
+                raise ProbeError('超时', 'CLI 报告线路请求超时，未自动重试。')
             if 'too few valid numbers' in details:
                 raise ProbeError('样本不足', '有效数字不足，未自动重试。')
             if any(word in details for word in ('rate limit','usage limit','quota','rate_limit','status 429','429 too many requests')):

@@ -6,6 +6,7 @@ import struct
 import threading
 import time
 import uuid
+from backports import zstd
 
 UUID=re.compile(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',re.I)
 
@@ -20,13 +21,36 @@ WAITING_LOCAL = '等待当前对话的本地记录'
 def normalized(value):
     return ''.join((value or '').split()).casefold()
 
+
+class PackedTitle:
+    """只在常驻目录保留长标题的无损压缩副本，显示或搜索时还原。"""
+    __slots__ = ('data', 'match_length', 'line_keys')
+
+    def __init__(self, text):
+        self.data = zstd.compress(text.encode('utf8', 'surrogatepass'), 12)
+        self.match_length = len(normalized(text))
+        self.line_keys = None
+
+    def __str__(self):
+        return zstd.decompress(self.data).decode('utf8', 'surrogatepass')
+
+
+def _matches(value, titles):
+    if isinstance(value, PackedTitle):
+        # 长度只用于提前排除。候选仍需比较全部规范化字符。
+        if not any(len(title) == value.match_length for title in titles):
+            return False
+        value = str(value)
+    return normalized(value) in titles
+
+
 def chat_document_title(frame):
     title = normalized(frame.get('document_title'))
     return '' if title in ('codex', 'chatgpt') else title
 
 
 def current_title_matches(sessions, titles):
-    return [s for s in sessions if normalized(s.get('name')) in titles]
+    return [s for s in sessions if _matches(s.get('name'), titles)]
 
 
 def needs_chat_selection(status):
@@ -82,14 +106,20 @@ def resolve_thread(frame,sessions,ipc,*,evidence=None):
     if document and len(candidates) == 1:
         return candidates[0]['id'], UNIQUE_DOCUMENT
     if not candidates:
-        candidates = [s for s in sessions if any(normalized(alias) in titles for alias in s.get('aliases', []))]
+        candidates = [s for s in sessions if any(_matches(alias, titles) for alias in s.get('aliases', []))]
     matches={s['id'] for s in candidates}
     ids=set(ipc.get('ids',[])) if ipc.get('connected') else set()
     if len(matches)>1:
         # UIA 也会返回标题和侧栏条目。它们不能充当独立的正文证据。
-        excluded = titles | {normalized(s.get('name')) for s in sessions}
-        content = [v for v in frame.get('text','').splitlines() if normalized(v) not in excluded]
-        lines={normalized(v) for v in content}
+        pairs = [(v, normalized(v)) for v in frame.get('text', '').splitlines()]
+        lengths = {len(key) for _, key in pairs}
+        excluded = titles.copy()
+        for session in sessions:
+            name = session.get('name')
+            if not isinstance(name, PackedTitle) or name.match_length in lengths:
+                excluded.add(normalized(str(name or '')))
+        content = [v for v, key in pairs if key not in excluded]
+        lines = {key for _, key in pairs} - excluded
         anchored={s['id'] for s in candidates if any(a in lines for a in s.get('anchors',[]))}
         mapped=frame.get('mapped_thread')
         native=(matches & ids)-set(frame.get('ipc_conflicts',[]))

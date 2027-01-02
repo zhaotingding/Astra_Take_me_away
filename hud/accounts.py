@@ -1,12 +1,19 @@
 """Offline account-boundary detection. Auth files are stat'ed, never opened."""
 
+from contextlib import suppress
 from datetime import datetime, timezone
+import hashlib
 import heapq
 import json
 import math
+import os
 from pathlib import Path
+import subprocess
+import tempfile
+import threading
+import time
 
-from local_io import write_json_atomic
+from local_io import desktop_codex, write_json_atomic
 
 
 def auth_signature(home):
@@ -15,6 +22,119 @@ def auth_signature(home):
         return (s.st_ino, s.st_mtime_ns, s.st_ctime_ns, s.st_size)
     except OSError:
         return None
+
+
+def account_key(result):
+    """只接受 Codex 同时确认的用户与工作区，不按邮箱、套餐或文件大小猜测。"""
+    if not isinstance(result, dict):
+        return None
+    account, routing = result.get('account'), result.get('workspaceRouting')
+    if not isinstance(account, dict) or account.get('type') != 'chatgpt' or not isinstance(routing, dict):
+        return None
+    ids = [result.get('userId'), routing.get('chatgptAccountId')]
+    if not all(isinstance(value,str) and value.strip() for value in ids):
+        return None
+    return hashlib.sha256(json.dumps(ids, separators=(',', ':')).encode()).hexdigest()
+
+
+def app_server_logs():
+    """供只读 CLI 独占的短期诊断目录。保留原登录目录与会话索引。"""
+    try:
+        return tempfile.TemporaryDirectory(prefix='astra-guard-', ignore_cleanup_errors=True)
+    except OSError:
+        return None
+
+
+class _HandshakeClosed(OSError):
+    """CLI 在首次账号查询前已关闭管道。"""
+
+
+def read_account_key(home, login):
+    """后台短连接，只读 account/read。登录文件在查询途中变化时丢弃答复。"""
+    if not login or auth_signature(home) != login:
+        return None
+    env = {k:v for k,v in os.environ.items() if k.upper() in (
+        'SYSTEMROOT','WINDIR','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','PATH')}
+    env['CODEX_HOME'] = str(home)
+    env['TOKIO_WORKER_THREADS'] = '1'
+    command = [str(desktop_codex(for_probe=True)), 'app-server', '--listen', 'stdio://']
+    deadline = time.monotonic() + 12
+    logs = app_server_logs()
+    if logs is not None:
+        with logs:
+            try:
+                return _query_account(home, login, command + ['--log-dir', logs.name], env, deadline)
+            except _HandshakeClosed:
+                # 旧 CLI 不支持日志目录选项。只在尚未发出 account/read 时回退一次。
+                if auth_signature(home) != login or time.monotonic() >= deadline:
+                    return None
+    return _query_account(home, login, command, env, deadline)
+
+
+def _query_account(home, login, command, env, deadline):
+    with subprocess.Popen(command, cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, creationflags=subprocess.DETACHED_PROCESS) as proc:
+        def send(method, **fields):
+            proc.stdin.write(json.dumps(dict(method=method, **fields)).encode()+b'\n')
+            proc.stdin.flush()
+
+        queried = False
+        timer = threading.Timer(max(0, deadline-time.monotonic()), proc.kill)
+        timer.start()
+        try:
+            send('initialize', id=1, params=dict(clientInfo=dict(name='astra_hud', title='Astra', version='1')))
+            for line in proc.stdout:
+                msg = json.loads(line)
+                if not isinstance(msg, dict) or 'method' in msg:
+                    continue
+                if time.monotonic() >= deadline:
+                    return None
+                if msg.get('id') == 1 and not queried:
+                    if 'error' in msg or auth_signature(home) != login:
+                        return None
+                    send('initialized')
+                    queried = True
+                    send('account/read', id=2, params=dict(refreshToken=False))
+                elif msg.get('id') == 2 and queried:
+                    if 'error' in msg or auth_signature(home) != login:
+                        return None
+                    return account_key(msg.get('result'))
+            if not queried:
+                raise _HandshakeClosed
+        except BrokenPipeError as exc:
+            if not queried:
+                raise _HandshakeClosed from exc
+            raise
+        finally:
+            try:
+                with suppress(BrokenPipeError):
+                    proc.stdin.close()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            finally:
+                timer.cancel()
+    return None
+
+
+def bound_settings(path, login, key):
+    """旧配置只允许在原登录文件仍匹配时补绑定。不同账号的手动设置分开保存。"""
+    if not path.exists():
+        return path
+    saved = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(saved, dict):
+        raise ValueError
+    owner = saved.get('account_key')
+    if owner is None and saved.get('login') == list(login):
+        saved['account_key'] = key
+        write_json_atomic(path, saved)
+        return path
+    if owner == key:
+        return path
+    directory = path.parent / 'account-settings' / key
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / path.name
 
 
 class AccountBoundary:
@@ -182,9 +302,10 @@ GUARD_ACTIONS = {'off': '关闭', 'hello': 'HELLO', 'probe': '独立抽检'}
 
 class QuotaGuard:
     """预约与提前重置共享同一条执行路径，消费标记先于模型请求落盘。"""
-    def __init__(self, path, login, *, demo=False):
+    def __init__(self, path, login, *, demo=False, identity=None):
         self.path = path
         self.login = login
+        self.identity = identity
         self.demo = demo
         self.modes = dict.fromkeys(GUARD_PERIODS, 'off')
         self.due = {}
@@ -198,7 +319,8 @@ class QuotaGuard:
             return
         try:
             data = json.loads(path.read_text(encoding='utf-8'))
-            if data['login'] != list(login):
+            changed = data['login'] != list(login)
+            if data.get('account_key') != identity or (changed and not identity):
                 return
             interval = data.get('interval')
             if type(interval) is int and interval in POLL_SECONDS:
@@ -210,11 +332,13 @@ class QuotaGuard:
                     raise ValueError
                 self.modes[period] = mode
                 sample = data.get('baseline', {}).get(key)
-                if (mode != 'off' and isinstance(sample, list) and len(sample) == 2
+                if (not changed and mode != 'off' and isinstance(sample, list) and len(sample) == 2
                         and all(type(v) in (float, int) and math.isfinite(v) for v in sample)
                         and 0 <= sample[1] <= 100):
                     self.baseline[period] = tuple(sample)
                 for field, target in [('handled', self.handled), ('due', self.due), ('pending', self.pending)]:
+                    if changed and field != 'handled':
+                        continue
                     at = data.get(field, {}).get(key)
                     if type(at) in (int, float) and 0 < at < 253402300800:
                         target[period] = at
@@ -235,7 +359,7 @@ class QuotaGuard:
         if self.demo:
             return True
         try:
-            write_json_atomic(self.path, dict(login=self.login, modes=self.modes, due=self.due,
+            write_json_atomic(self.path, dict(login=self.login, account_key=self.identity, modes=self.modes, due=self.due,
                                               handled=self.handled, message=self.message, interval=self.interval,
                                               baseline=self.baseline, pending=self.pending))
             self.error = ''
@@ -396,8 +520,6 @@ def recent_limit_events(home, *, cache=None):
 
 
 def read_local_limits(home, now=None):
-    import time
-
     now = time.time() if now is None else now
     boundary = AccountBoundary(home)
     best = None

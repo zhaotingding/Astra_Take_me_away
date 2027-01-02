@@ -7,6 +7,20 @@ from pricing import parse_prices, parse_speeds
 BASE_TIME = datetime(2026, 10, 24, tzinfo=timezone.utc)
 
 
+def record_painters(observer):
+    """记录窗口和动画图层的绘图调用，super() 继续执行各自的实际绘制。"""
+    from unittest.mock import patch
+    import hud_qt
+
+    class WindowRecorder(observer, hud_qt.QPainter):
+        pass
+
+    class SceneRecorder(observer, hud_qt.ScenePainter):
+        pass
+
+    return patch.multiple(hud_qt, QPainter=WindowRecorder, ScenePainter=SceneRecorder)
+
+
 def expose_test_host(hwnd):
     """Place the no-activation test host above ordinary apps before testing hit routing."""
     import ctypes

@@ -24,13 +24,13 @@ VIEW_MODES = {
 HUD_NAME = 'Astra-Take-me-away'
 DETAIL_WIDTH = 348
 COST_DETAIL_HEADER = 22
-SPEED_HEIGHT = 59
-TREND_HEIGHT = 80
-QUOTA_ROW_HEIGHT = 47
-METRICS_HEIGHT = 46
-CONTEXT_HEIGHT = 65
-CONTEXT_EXTRA = 72
-CONTEXT_ROW = 18
+SPEED_HEIGHT = 48
+TREND_HEIGHT = 70
+QUOTA_ROW_HEIGHT = 41
+METRICS_HEIGHT = 39
+CONTEXT_HEIGHT = 54
+CONTEXT_EXTRA = 64
+CONTEXT_ROW = 17
 
 # 已用量和剩余量取原始快照，只有分项按本地可见文本估计。
 CONTEXT_PARTS = (
@@ -999,7 +999,7 @@ def detail_layout(quota_count, has_feedback, has_sparkline, *,
     available = dict(timing=bool(metrics_height), trend=has_sparkline, context=has_context)
     selected = [k for k in DISPLAY_GROUPS['full'] if k not in hidden and available.get(k, True)]
     shown = set(selected[:limit] if limit else selected)
-    toolbar = Section(12, 22)
+    toolbar = Section(8, 22)
     y = toolbar.bottom
 
     def section(key, height, gap=0):
@@ -1010,36 +1010,32 @@ def detail_layout(quota_count, has_feedback, has_sparkline, *,
         y = row.bottom
         return row
 
-    fingerprint = section('fingerprint', 45, 8)
-    turn_heading = section('speed', 23, 18)
+    fingerprint = section('fingerprint', 42, 5)
+    turn_heading = section('speed', 19, 8)
     speed = section('speed', speed_height)
-    timing = section('timing', metrics_height, 0 if speed.height else 9)
-    trend = section('trend', TREND_HEIGHT-9, 9)
+    timing = section('timing', metrics_height, 4 if speed.height else 6)
+    trend = section('trend', TREND_HEIGHT - 8, 5)
     extra = CONTEXT_EXTRA + context_rows * CONTEXT_ROW if context_open else 0
-    context = section('context', CONTEXT_HEIGHT + extra, 11)
-    quota_title = section('quota', 22, 18 if context.height else 21)
-    quotas = section('quota', quota_row_height * quota_count if quota_count else 22)
+    context = section('context', CONTEXT_HEIGHT + extra, 6)
+    quota_title = section('quota', 19, 9 if context.height else 10)
+    quotas = section('quota', quota_row_height * quota_count if quota_count else 20)
     # Transfer space from the footer to the top of the entire cost block, including hit targets.
     inset = cost_inset if 'cost' in shown else 0
-    footer_gap = cost_inset + (0 if quotas.height else 10)
-    cost_title = section('cost', amount_height if inline_cost else 19, footer_gap)
+    footer_gap = cost_inset + (0 if quotas.height else 6)
+    cost_title = section('cost', amount_height if inline_cost else 17, footer_gap)
     amounts = cost_title if inline_cost else section('cost', amount_height)
     detail = section('cost', breakdown_height, 2 + (COST_DETAIL_HEADER if breakdown_height else 0))
     basis = section('cost', 14 if breakdown_height else 0)
     note = section('cost', note_height)
     if not shown and not has_feedback:
-        y += 36  # 仅选择了尚无数据的模块时，保留提示和设置入口。
-    feedback = Section(y + (6 if has_feedback else 0), 28 if has_feedback else 0)
+        y += 32  # 仅选择了尚无数据的模块时，保留提示和设置入口。
+    feedback = Section(y + (5 if has_feedback else 0), 26 if has_feedback else 0)
     # Wrapped notes and feedback still need their full clearance above the resize handle.
-    footer = 14 if note.height or detail.height or feedback.height else 14 - inset
-    # 费用栏可见时与它共用一行，收起时单独留出蚁径入口和底部拖动区。
-    ant_gap = footer_gap if cost_inset else 2
-    ant_footer = Section(feedback.bottom + ant_gap, 0 if cost_title.height else ant_height)
-    # 底部拖动区高 10，另留 2 像素吸收非整数缩放的取整误差。
-    height = ant_footer.bottom + 12 if ant_footer.height else feedback.bottom + footer
-    if ant_footer.height and 'cost' in hidden and scenery_height:
-        # 取消勾选只隐去费用文字。主动拖动收起时则保留紧凑档，仍能拖回费用行。
-        height = max(height, ant_footer.top - cost_inset + scenery_height)
+    footer = 14 if note.height or detail.height or feedback.height else 12 - inset
+    # 费用栏可见时与它共用一行；隐藏或折叠费用时仅留紧凑蚁径角标，不残留空白费用模块区域。
+    ant_footer = Section(feedback.bottom + 1, 0 if cost_title.height else ant_height)
+    # 底部拖动区高 10，另留 1 像素防蚁径入口与底部拖动区重叠。
+    height = ant_footer.bottom + 11 if ant_footer.height else feedback.bottom + footer
     return DetailLayout(toolbar, fingerprint, turn_heading, speed, timing, trend, context, quota_title,
                         quotas, cost_title, amounts, detail, basis, note, feedback, ant_footer, height)
 

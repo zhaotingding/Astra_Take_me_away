@@ -39,6 +39,40 @@ class ComposerLayoutTests(unittest.TestCase):
         colors.u.GetWindowThreadProcessId = lambda hwnd, pid: setattr(pid._obj, 'value', os.getpid())
         self.assertFalse(colors.foreground_covers(10, 11))
 
+    def test_transient_popup_and_tray_menu_cover_expanded_overlay(self):
+        from transparent import DesktopColors
+        from types import SimpleNamespace
+        rects = {11: (1524, 500, 1920, 1032), 12: (1660, 860, 1880, 1028)}
+        state = {'cls': '#32768', 'style': 0x80000000, 'ex': 0x00000008, 'owner': 0, 'pid': 77036}
+        def rect(hwnd, ptr):
+            r = ptr._obj
+            r.left, r.top, r.right, r.bottom = rects[hwnd]
+            return True
+        def get_cls(hwnd, buf, size):
+            buf.value = state['cls']
+            return len(state['cls'])
+        colors = DesktopColors()
+        colors.available = True
+        colors.u = SimpleNamespace(
+            GetForegroundWindow=lambda: 12,
+            GetWindowRect=rect,
+            GetWindowThreadProcessId=lambda hwnd, pid: setattr(pid._obj, 'value', state['pid']),
+            GetClassNameW=get_cls,
+            GetWindowLongPtrW=lambda hwnd, idx: state['style'] if idx == -16 else state['ex'],
+            GetWindow=lambda hwnd, cmd: state['owner'],
+        )
+        # Win32 托盘右键菜单 (#32768) 重叠时必须让位
+        self.assertTrue(colors.foreground_popup_covers(10, 11))
+        # Electron 无边框右键弹窗 (Chrome_WidgetWin_1 + WS_POPUP) 重叠时也必须让位
+        state.update(cls='Chrome_WidgetWin_1', style=0x80000000, ex=0x00000080)
+        self.assertTrue(colors.foreground_popup_covers(10, 11))
+        # 普通外部应用窗口（如浏览器/VS Code）不按瞬态菜单处理
+        state.update(cls='Chrome_WidgetWin_1', style=0x15070000, ex=0x00240100, owner=0)
+        self.assertFalse(colors.foreground_popup_covers(10, 11))
+        # 插件自己的菜单绝不触发自我隐藏
+        state.update(cls='#32768', pid=os.getpid())
+        self.assertFalse(colors.foreground_popup_covers(10, 11))
+
     def test_strip_ink_matches_the_sampled_dark_toolbar_and_adapts_to_light(self):
         self.assertEqual(composer_inks('#2e2e2e'), ('#fcfcfc', '#949494'))
         self.assertEqual(composer_inks('#ffffff')[0], '#0d0d0d')

@@ -15,7 +15,7 @@ import subprocess
 import time
 
 from local_io import write_json_atomic
-from accounts import QuotaGuard, auth_signature, recent_limit_events, timestamp
+from accounts import QuotaGuard, auth_signature, bound_settings, read_account_key, recent_limit_events, timestamp
 from catalog import local_rollout
 from astra_watch import TARGET, model_id, probe_effort, provider_id, turn_model
 from costs import price_identity
@@ -31,7 +31,8 @@ REVIEW = 'ModelBank 复核'
 BANK_REASONS = ('ModelBank 原题', REVIEW)
 HIGH_CONFIDENCE = .95
 MIN_LEAD = .50
-CONTEXT_WAIT = 90
+# 长会话恢复时 turn_context 可能晚于任务起点近两分钟。只延长本地配对，不重发请求。
+CONTEXT_WAIT = 180
 GRADE_RULE = (f'需 {PROBE_COUNT} 组有效。领先 ≥ {MIN_LEAD*100:g} 点或首选 > {HIGH_CONFIDENCE:.0%} 才判定。'
               '首测不同仅提示疑似，双库冲突保留存疑。')
 INSTALL_REASONS = {'install': '安装抽检', 'update': '更新抽检'}
@@ -84,11 +85,17 @@ class DesktopTurns:
         if signature == self.index_key and now < self.refresh_at:
             return self.index_rows
         with closing(sqlite3.connect(db.as_uri()+'?mode=ro', uri=True, timeout=.4)) as conn:
+            # 这是短连接。多数会话未归档，但本次启动以来更新的会话很少。
+            # 提示规划器优先按时间缩小范围，不依赖某个版本的索引名。
+            conn.execute('PRAGMA cache_size=-128')
+            table = conn.execute("PRAGMA table_list('threads')").fetchone()
+            # 扫描结果还按发送时间稳定排序。同秒的事件沿用归档索引内的行号顺序。
+            order = ' ORDER BY rowid' if table and not table[4] else ''
             rows = conn.execute("""
                 SELECT id, rollout_path, created_at FROM threads
-                WHERE updated_at >= ? AND originator='Codex Desktop' AND thread_source='user'
-                  AND archived=0 AND agent_role IS NULL AND attached_thread_parent_id IS NULL
-            """, (int(self.since),)).fetchall()
+                WHERE likelihood(updated_at >= ?, 0.001) AND originator='Codex Desktop' AND thread_source='user'
+                  AND likelihood(archived=0, 0.9) AND agent_role IS NULL AND attached_thread_parent_id IS NULL
+            """ + order, (int(self.since),)).fetchall()
         self.index_rows = [(thread, Path(file), created) for thread, path, created in rows
                            if UUID.fullmatch(thread) and (file := local_rollout(self.home, path))]
         self.index_key, self.refresh_at = signature, now + 30
@@ -409,12 +416,16 @@ def valid_samples(slots):
 
 
 class AutoProbe:
-    def __init__(self, home, data, *, demo=False):
+    def __init__(self, home, data, *, demo=False, verify_account=False):
         self.home = home
         self.demo = demo
+        self.data = data
+        self.verify_account = verify_account and not demo
+        self.identity = self.identity_check = None
+        self.identity_retry = 0
         self.path = data / 'astra-auto.json'
         self.login = auth_signature(home)
-        self.guard = QuotaGuard(data / 'astra-quota-guard.json', self.login, demo=demo)
+        self.guard = QuotaGuard(data / 'astra-quota-guard.json', None if self.verify_account else self.login, demo=demo)
         self.guard_check = self.guard_batch = self.guard_events = None
         self.daily = self.new = self.random = False
         self.last_daily = ''
@@ -423,7 +434,7 @@ class AutoProbe:
         self.override = ''
         self.effort_mode = DEFAULT_EFFORT
         self.proxy = 'codex'
-        self.review_enabled = True
+        self.review_enabled = not self.verify_account
         self.error = ''
         self.queue = deque()
         self.history = deque(maxlen=30)
@@ -440,10 +451,15 @@ class AutoProbe:
             # 展示新装默认值，不修改正式配置或启动抽测。
             self.daily = self.new = self.random = True
             return
+        if not self.verify_account:
+            self._load_settings(first_login=True)
+
+    def _load_settings(self, *, first_login):
         if self.path.exists():
             try:
                 saved = json.loads(self.path.read_text(encoding='utf-8'))
-                if self.login and isinstance(saved, dict) and saved.get('login') == list(self.login):
+                if (self.login and isinstance(saved, dict) and saved.get('account_key') == self.identity
+                        and (self.identity or saved.get('login') == list(self.login))):
                     self.new, self.random = saved.get('new') is True, saved.get('random') is True
                     # 旧版开启过自动抽检才默认加入每日首轮，保留「全部关闭」。
                     self.daily = saved.get('daily', self.new or self.random) is True
@@ -461,9 +477,58 @@ class AutoProbe:
                         self.percent = rate
             except (OSError, ValueError):
                 self.error = '设置读取失败，自动抽检保持关闭。'
-        elif self.login:
+        elif self.login and first_login:
             # 首次使用即绑定本次登录。之后即使重启时已换号也不沿用默认开关。
+            self.review_enabled = True
             self.configure(True, True, DEFAULT_PERCENT, daily=True)
+
+    @property
+    def identity_pending(self):
+        return self.verify_account and self.identity is None
+
+    def check_identity(self):
+        """仅启动、登录变化或失败退避后核对。核对中不读取旧任务，不覆盖原配置。"""
+        if not self.identity_pending:
+            return
+        if not self.login:
+            self.error = self.guard.error = '等待确认 Codex 登录'
+            return
+        if self.identity_check is None:
+            if time.monotonic() < self.identity_retry:
+                return
+            self.error = self.guard.error = '正在核对账号，自动任务已暂停'
+            self.identity_check = self.pool.submit(read_account_key, self.home, self.login)
+            return
+        if not self.identity_check.done():
+            return
+        check, self.identity_check = self.identity_check, None
+        try:
+            key = check.result()
+            if auth_signature(self.home) != self.login:
+                return
+            if not key:
+                raise ValueError
+            auto = self.data / 'astra-auto.json'
+            guard = self.data / 'astra-quota-guard.json'
+            first_login = not auto.exists() and not guard.exists()
+            auto_path = bound_settings(auto, self.login, key)
+            guard_path = bound_settings(guard, self.login, key)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            self.identity_retry = time.monotonic()+60
+            self.error = self.guard.error = '账号未确认，已暂停自动任务并保留原设置'
+            return
+        if auth_signature(self.home) != self.login:
+            return
+        self.identity = key
+        self.path = auto_path
+        self.error = ''
+        self.guard = QuotaGuard(guard_path, self.login, identity=key)
+        self._load_settings(first_login=first_login)
+        self.source = DesktopTurns(self.home, time.time())
+        if auto_path != auto and not auto_path.exists():
+            self.error = '当前账号未启用自动抽检，原账号设置已保留'
+        if guard_path != guard and not guard_path.exists():
+            self.guard.message = '当前账号未启用额度守护，原账号设置已保留'
 
     def _load_history(self):
         if not self.login or not self.history_path.is_file():
@@ -638,7 +703,7 @@ class AutoProbe:
         return ' + '.join(modes) or '关闭'
 
     def _save_settings(self, new, random, percent, daily, day):
-        write_json_atomic(self.path, dict(new=new, random=random, login=self.login, percent=percent,
+        write_json_atomic(self.path, dict(new=new, random=random, login=self.login, account_key=self.identity, percent=percent,
                                           daily=daily, last_daily=day, model=self.override,
                                           review=self.review_enabled, effort=self.effort_mode, proxy=self.proxy))
 
@@ -659,6 +724,8 @@ class AutoProbe:
         return observed if not observed or self.effort_mode == 'follow' else self.effort_mode
 
     def set_options(self, override, review, *, effort=None, proxy=None):
+        if self.identity_pending:
+            return False
         if self.demo or not self.login or self.login != auth_signature(self.home):
             self.error = '登录状态不可确认，请先检查 Codex 登录。'
             return False
@@ -690,7 +757,7 @@ class AutoProbe:
         return True
 
     def configure(self, new, random, percent=None, *, daily=False):
-        if self.demo:
+        if self.demo or self.identity_pending:
             return
         # 只接收生效后的新事件。关掉某一模式时，保留另一模式已经命中的请求。
         if (daily or new or random) and (not self.login or self.login != auth_signature(self.home)):
@@ -783,6 +850,8 @@ class AutoProbe:
             self.queue.append(Probe(replace(t, effort=effort), reason, target=target))
 
     def configure_guard(self, modes, rows, *, interval=None):
+        if self.identity_pending:
+            return False
         if not self.demo and (not self.login or self.login != auth_signature(self.home)):
             self.guard.error = '请先确认 Codex 订阅登录。'
             return False
@@ -835,7 +904,7 @@ class AutoProbe:
         return True
 
     def tick(self, manual_busy=False, *, rows=(), thread=None, watch=None):
-        if self.demo or not (self.enabled or self.guard.enabled or self.task or self.queue):
+        if self.demo or self.identity_pending or not (self.enabled or self.guard.enabled or self.task or self.queue):
             return
         if auth_signature(self.home) != self.login:
             self.reset_login()
@@ -955,18 +1024,28 @@ class AutoProbe:
         if self.guard_check:
             self.guard_check.cancel()
         self.guard_check = self.guard_events = None
-        guard_path = self.guard.path
-        self.guard = QuotaGuard(guard_path, self.login, demo=self.demo)
-        if previous and previous != self.login and guard_path.exists():
-            self.guard.configure(dict.fromkeys(self.guard.modes, 'off'), [], time.time())
-        # 浮窗先于 Codex 启动时，首次登录与已登录的新装使用同一默认值。换号仍停用。
+        if self.identity_check:
+            self.identity_check.cancel()
+        self.identity_check = self.identity = None
+        self.identity_retry = 0
+        self.path = self.data / 'astra-auto.json'
+        self.guard = QuotaGuard(self.data / 'astra-quota-guard.json',
+                                None if self.verify_account else self.login, demo=self.demo)
+        self.error = ''
+        self.new = self.random = self.daily = False
+        self.percent = DEFAULT_PERCENT
+        if self.future:
+            self.future.cancel()
+            self.future = None
+        self.source = DesktopTurns(self.home, time.time())
         first_login = previous is None and self.login is not None and not self.path.exists()
         self.last_daily = ''
-        self.override, self.review_enabled = '', first_login
+        self.override, self.review_enabled = '', False
         self.effort_mode = DEFAULT_EFFORT
         self.proxy = 'codex'
         self.install_turn = None
-        self.configure(first_login, first_login, DEFAULT_PERCENT, daily=first_login)
+        if not self.verify_account:
+            self._load_settings(first_login=first_login)
         self.queue.clear()
         self.seen.clear()
 

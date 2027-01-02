@@ -20,6 +20,7 @@ internal static class InstallTransaction
 {
     const string Inventory = ".astra-files";
     const string Exe = "AstraHUD.exe";
+    const string Launcher = "AstraLauncher.exe";
     const string Run = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const int Recovered = 1, Retained = 2, Pending = 3, Blocked = 4, CleanupPending = 5;
     const int StopFailed = 20, BackupFailed = 21, SwitchFailed = 22, RegisterFailed = 23,
@@ -449,7 +450,7 @@ internal static class InstallTransaction
 
     static bool Running(string exe, int pid = 0)
     {
-        foreach (Process p in Process.GetProcessesByName("AstraHUD"))
+        foreach (Process p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe)))
         using (p)
         {
             try { if ((pid == 0 || p.Id == pid) && Paths.Equals(p.MainModule.FileName, exe)) return true; }
@@ -459,21 +460,42 @@ internal static class InstallTransaction
         return false;
     }
 
+    static bool RunningApp(string dir)
+    {
+        return Running(At(dir, Exe)) || Running(At(dir, Launcher));
+    }
+
+    static void WaitForExit(string dir)
+    {
+        for (int count = 0; count < 20 && RunningApp(dir); count++) Thread.Sleep(100);
+        Require(!RunningApp(dir));
+    }
+
     static void Stop(string root)
     {
         string exe = At(App(root), Exe);
         Require(Regular(exe, false));
         using (var p = Process.Start(new ProcessStartInfo(exe, "--shutdown") { UseShellExecute = false }))
             Require(p.WaitForExit(15000) && p.ExitCode == 0);
-        for (int count = 0; count < 20 && Running(exe); count++) Thread.Sleep(100);
-        Require(!Running(exe));
+        WaitForExit(App(root));
     }
 
     static void Start(string root, string expectedVersion = null)
     {
         string exe = At(App(root), Exe);
         Require(Regular(exe, false));
-        using (var process = Process.Start(new ProcessStartInfo(exe, "--startup") {
+        // 回滚可能跨越启动器版本。只运行当前目录受保护清单中登记的原生入口。
+        string dir = App(root), startup = exe;
+        if (Regular(At(dir, Inventory), false))
+        {
+            var launcher = Entries(ReadInventory(dir, Identity(dir))).SingleOrDefault(e => Paths.Equals(e.Name, Launcher));
+            if (launcher != null)
+            {
+                startup = At(dir, Launcher);
+                Require(Matches(startup, launcher));
+            }
+        }
+        using (var process = Process.Start(new ProcessStartInfo(startup, "--startup") {
             WorkingDirectory = App(root), UseShellExecute = false }))
         {
             Require(process != null);
@@ -568,7 +590,7 @@ internal static class InstallTransaction
         if (s.Old != "")
         {
             Require(Identity(App(s.Old)) == s.OriginalId && Value("InstallLocation") == "s"+s.Old);
-            s.Restart = s.Auto && Running(At(App(s.Old), Exe));
+            s.Restart = s.Auto && RunningApp(App(s.Old));
             Save(s, "stopping");
             try { Checkpoint("stop"); Stop(s.Old); }
             catch (Exception ex) { Trace(ex.Message); return StopFailed; }
@@ -602,6 +624,7 @@ internal static class InstallTransaction
         {
             Save(s, "launching");
             Start(s.Target, s.Version);
+            Checkpoint("launched");
         }
         // The only commit point. Cleanup must never roll a completed install back.
         Save(s, "committed");
@@ -681,7 +704,7 @@ internal static class InstallTransaction
             string active = App(s.Target);
             if (Identity(active) == s.IncomingId)
             {
-                if (Running(At(active, Exe))) Stop(s.Target);
+                if (RunningApp(active)) Stop(s.Target);
                 Move(active, Stage(s), s.IncomingId);
             }
             if (s.Old != "")
@@ -695,7 +718,7 @@ internal static class InstallTransaction
             {
                 Require(Value("InstallLocation") == "s"+s.Old && Value("DisplayVersion") == s.PriorVersion &&
                         Regular(At(s.Old, "Uninstall.exe"), false) && Regular(At(s.Old, "astra.ini"), false));
-                if (s.Restart && !Running(At(App(s.Old), Exe))) Start(s.Old);
+                if (s.Restart && !RunningApp(App(s.Old))) Start(s.Old);
             }
             Save(s, "restored");
         }
@@ -722,6 +745,7 @@ internal static class InstallTransaction
         string dir = App(root), identity = Identity(dir);
         string inventory = ReadInventory(dir, identity);
         Require(inventory == package);
+        WaitForExit(dir);
         return Clean(dir, identity, inventory) ? 0 : Retained;
     }
 

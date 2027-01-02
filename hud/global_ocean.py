@@ -400,7 +400,7 @@ class OceanFrame(CachedScene):
         result = self.request_image(key,self.water_key,render_ocean)
         if result is not None:
             self.water,self.water_key = result,key
-            self.update()
+            self.refresh_background()
 
-    def paintEvent(self,event):
-        self.paint_cached(self.water)
+    def background_image(self):
+        return self.water

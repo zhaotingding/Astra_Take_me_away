@@ -24,10 +24,11 @@ from PySide6.QtGui import (
     QTextLayout,
     QTextOption,
 )
+import label_layout as labels
 from skin_scene import LayerScene, remaining_arcs, tint
 
-ROW_HEIGHT = 82
-COST_INSET = 4
+ROW_HEIGHT = 62
+COST_INSET = 2
 SILVER = '#9cb0cc'
 ICE = '#85a7dc'
 ATLAS_NIGHT = '#040814'
@@ -116,11 +117,12 @@ def night_sky(p, w, bottom):
 
 
 def moonlit_frame(p, w, h, radius):
+    # 纯黑底色下压低外框亮度与色温，避免在面板四周形成刺眼白边。
     p.setBrush(Qt.NoBrush)
-    for inset, strength in ((0.95, 1), (3.4, 0.36)):
+    for inset, strength in ((0.95, 1), (3.4, 0.32)):
         rim = QLinearGradient(0, 0, 0, h)
-        for stop, alpha in ((0, 205), (0.13, 103), (0.63, 46), (1, 30)):
-            rim.setColorAt(stop, tint('#d1e5ff', int(alpha * strength)))
+        for stop, alpha in ((0, 72), (0.18, 48), (0.65, 30), (1, 20)):
+            rim.setColorAt(stop, tint(ICE, int(alpha * strength)))
         p.setPen(QPen(rim, 0.9))
         p.drawRoundedRect(QRectF(inset, inset, w - 2 * inset, h - 2 * inset), radius - inset, radius - inset)
 
@@ -135,7 +137,7 @@ def shell(p, w, h, t, pill, _compact, _stops):
     if pill:
         for x in (6, w - 6):
             star(p, P(x, h / 2), 2.3, t['accent'])
-        p.strokePath(path, stroke(tint(ICE, 136), 1))
+        p.strokePath(path, stroke(tint(ICE, 76), 1))
     else:
         night_sky(p, w, h)
         moonlit_frame(p, w, h, radius)
@@ -269,7 +271,7 @@ def draw_stat(p, rect, flags, text):
     if not re.search('[0-9]', text):
         p.drawText(rect, flags, text)
         return
-    layout, height, lines, stars, weight = stat_layout(text, p.font(), rect.width(), int(flags))
+    layout, height, lines, stars, weight = stat_layout(text, labels.direct(p.font(), text, scene=True), rect.width(), int(flags))
     p.save()
     p.setClipRect(rect, Qt.IntersectClip)
     p.translate(rect.left(), rect.center().y() - height / 2)
@@ -620,10 +622,32 @@ def font(size, bold=False):
     return f
 
 
-def dial_arcs(percent, ticks):
-    step = 360 / ticks
-    for i, fraction in enumerate(remaining_arcs(percent, ticks)):
-        yield 90 + step * i + 3.75, step - 7.5, 1 - fraction
+# 从 sky_catalog.json.gz 的 HYG J2000 星位预投影，按原星图连线逆时针排列。
+# 每项为 x、y、视星等。球面中心立体投影后等比缩放，仙王座旋转 24°，西鱼环北朝上。
+# 来源及许可见 installer/THIRD-PARTY.md。仅用这 12 颗星，不为倒计时加载整份星表。
+DIAL_STARS = {
+    5: (
+        (0.0257, -23.5000, 3.21),
+        (-9.8084, 2.3839, 3.50),
+        (-9.5595, 23.5000, 3.39),
+        (7.7386, 18.6883, 2.45),
+        (9.8084, 0.3097, 3.23),
+    ),
+    7: (
+        (4.2833, -11.5881, 4.27),
+        (-9.1995, -8.1943, 4.13),
+        (-16.5000, 1.4623, 4.95),
+        (-11.6124, 9.2043, 4.49),
+        (5.4794, 11.5881, 4.95),
+        (16.5000, 2.3903, 3.70),
+        (12.8768, -7.0965, 5.05),
+    ),
+}
+
+
+@lru_cache(maxsize=2)
+def dial_vertices(ticks):
+    return tuple(P(x, y) for x, y, _ in DIAL_STARS[ticks])
 
 
 def compass_star(p, pt, radius, brass, fill='#eef5ff'):
@@ -641,50 +665,65 @@ def compass_star(p, pt, radius, brass, fill='#eef5ff'):
 def polar_dial(p, box, percent, ticks, text, t, rise=1, *, digits=True):
     p.save()
     p.translate(box.center())
-    p.scale(box.width() / 38, box.width() / 38)
-    # The equatorial and ecliptic rings pass behind the opaque clock face.
-    p.setBrush(Qt.NoBrush)
-    for angle, ink, width in ((-26, tint(t['warn'], 138), 0.88), (26, tint('#729ad4', 122), 0.82)):
-        p.save()
-        p.rotate(angle)
-        p.setPen(stroke(ink, width))
-        p.drawEllipse(P(), 20, 7)
-        p.restore()
-    p.setPen(stroke('#4f73ab', 1))
-    p.setBrush(QColor(ATLAS_NIGHT if t['dark'] else t['surface']))
-    p.drawEllipse(P(), 17.8, 17.8)
-    p.setBrush(Qt.NoBrush)
-    p.setPen(stroke(tint('#729ad4', 46), 0.6))
-    p.drawEllipse(P(), 6.4, 12.4)
-    p.drawEllipse(P(), 12.4, 5.6)
-    ring = QRectF(-15.6, -15.6, 31.2, 31.2)
-    base_pen = QPen(QColor(t['track']), 2.9, Qt.SolidLine, Qt.FlatCap)
-    time_pen = QPen(QColor(t['quota_ring']), 2.9, Qt.SolidLine, Qt.FlatCap)
+    scale = min(box.width() / 38, box.height() / (56 if ticks == 5 else 38))
+    p.scale(scale, scale)
+    points = dial_vertices(ticks)
+    fractions = remaining_arcs(percent, ticks)
+    silver = t['quota_ring'] if t['dark'] else '#135b84'
+    faint = tint(silver, 85)
+    light = '#f1f8ff' if t['dark'] else t['fg']
     front = None
-    for i, (a, length, used) in enumerate(dial_arcs(percent, ticks)):
-        p.setPen(base_pen)
-        p.drawArc(ring, round(a * 16), round(length * 16))
-        start = a + length * used
-        if used < 1 and front is None:
+    # 亮线表示剩余时间。只在当前边上插值，跨过顶点时不会跳到外接圆上。
+    for i, fraction in enumerate(fractions):
+        a, b = points[i], points[(i + 1) % ticks]
+        p.setPen(stroke(faint, 0.75))
+        p.drawLine(a, b)
+        if fraction <= 0:
+            continue
+        start = b + (a - b) * fraction
+        if front is None:
             front = start
-        visible = length * (1 - used) * min(1, max(0, rise * ticks - i))
-        if visible > 0:
-            p.setPen(time_pen)
-            p.drawArc(ring, round(16 * start), round(16 * visible))
-    compass_star(p, P(0, -19.2), 3.2, t['warn'], '#fff5df')
-    if front is not None and percent and percent < 100 and rise == 1:
-        angle = radians(front)
-        pt = P(15.6 * cos(angle), -15.6 * sin(angle))
-        compass_star(p, pt, 3.3, t['warn'], '#ffffff')
-    f = font(11, True)
+        reveal = min(1, max(0, rise * ticks - i))
+        if reveal:
+            p.setPen(stroke(silver, 0.95))
+            p.drawLine(start, start + (b - start) * reveal)
+
+    # 节点随重置依次点亮，靠近主星时合并星芒，避免叠成两颗。
+    for i, point in enumerate(points):
+        if front is not None and rise >= 1 and (point - front).manhattanLength() < 3:
+            continue
+        lit = fractions[i - 1] > 0 and rise * ticks >= i
+        # 压缩真实星等的亮度范围，让小尺寸下的暗星仍可辨认。
+        brightness = (5.5 - DIAL_STARS[ticks][i][2]) / 3.1
+        if lit:
+            glow(p, point, 2.4 + brightness, silver, 65 + 95 * brightness)
+            star(p, point, 1.6 + 1.35 * brightness, tint(light, 170 + 85 * brightness))
+            disk(p, point, 0.68 + 0.34 * brightness, light)
+        else:
+            disk(p, point, 0.72 + 0.45 * brightness, tint(silver, 115 + 45 * brightness))
+    if front is not None and rise >= 1:
+        glow(p, front, 4.6, silver, 185)
+        star(p, front, 3.35, light)
+        disk(p, front, 1.1, '#ffffff' if t['dark'] else light)
+    # 仙王座纵向较窄，将读数放进屋身的两行，西鱼环保留单行。
+    parts = re.findall(r'\d+[hms]', text) if ticks == 5 else []
+    rows = parts if len(parts) == 2 else [text]
+    f = font(10 if ticks == 5 else 11, True)
     p.setFont(f)
     p.setPen(QColor(t['fg'] if percent is not None else t['muted']))
-    p.scale(min(1, 24 / max(1, QFontMetricsF(f).horizontalAdvance(text))), 1)
-    rect = QRectF(-21, -9, 42, 18)
-    if digits:
-        draw_stat(p, rect, Qt.AlignCenter, text)
-    else:
-        p.drawText(rect, Qt.AlignCenter, text)
+    metrics = QFontMetricsF(f)
+    for j, part in enumerate(rows):
+        p.save()
+        if ticks == 5:
+            p.translate(-0.5, 4.5 + (j - (len(rows) - 1) / 2) * 10)
+        width = 12 if ticks == 5 else 21
+        p.scale(min(1, width / max(1, metrics.horizontalAdvance(part))), 1)
+        rect = QRectF(-21, -9, 42, 18)
+        if digits:
+            draw_stat(p, rect, Qt.AlignCenter, part)
+        else:
+            p.drawText(rect, Qt.AlignCenter, part)
+        p.restore()
     p.restore()
 
 
@@ -835,6 +874,9 @@ def space_ant(p, box, phase=0):
     # Side view. The helmet and the body move together, the feet swing in opposition.
     p.save()
     p.translate(box.center())
+    scale = min(1.0, box.height() / 38.0)
+    if scale < 1.0:
+        p.scale(scale, scale)
     step = sin(phase * 4 * pi)
     p.translate(-2 * phase, -abs(step) * 1.3)
     outline = '#0a1221'
@@ -1065,10 +1107,10 @@ def meteor_bands(w, h, layout):
         return [QRectF(19, 31, w - 38, 10), QRectF(22, 70, w - 44, 13)] if h >= 100 else []
     bands = []
     if layout.speed.height:
-        bands.append(QRectF(18, layout.turn_heading.top - 16, w - 36, 14))
-        bands.append(QRectF(148, layout.speed.top + 44, w - 170, 14))
+        bands.append(QRectF(18, layout.turn_heading.top - 7, w - 36, 10))
+        bands.append(QRectF(148, layout.speed.top + 38, w - 170, 12))
     for row in range(int(layout.quotas.height // ROW_HEIGHT)):
-        bands.append(QRectF(75, layout.quotas.top + 25 + row * ROW_HEIGHT, w - 98, 36))
+        bands.append(QRectF(75, layout.quotas.top + 21 + row * ROW_HEIGHT, w - 98, 32))
     return bands
 
 

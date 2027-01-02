@@ -19,6 +19,7 @@ if importlib.util.find_spec('PySide6'):
     from PySide6.QtWidgets import QApplication
     from shiboken6 import isValid
     from hud_qt import QtHUDWindow
+    from hud_fixtures import record_painters
 
 
 @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt HUD requires PySide6')
@@ -99,6 +100,76 @@ class HUDInteractionTests(unittest.TestCase):
             w.draw()
             self.assertEqual(w.geometry(), geometry)
 
+    def test_background_import_and_menu_do_not_load_unselected_scenes_or_secondary_windows(self):
+        import subprocess
+        # 冷启动必须独立验证，避免前面用例的模块缓存掩盖提前加载。
+        program = """
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from PySide6.QtWidgets import QApplication
+from hud_qt import QtHUDWindow
+from update_panel import Settings
+import qt_scenes
+app = QApplication([])
+with TemporaryDirectory() as temp:
+    root = Path(temp)
+    (root/'data').mkdir()
+    (root/'data/ui-settings.json').write_text('{"skin":"industrial","global_theme":"ocean","ocean_default_applied":true}')
+    w = QtHUDWindow(home=root/'home', data=root/'data', start_services=False)
+    try:
+        w.settings_dialog = Settings(w, defer_controls=True)
+        assert w.skin == 'industrial'
+        menu = w._build_context_menu()
+        assert menu.actions()
+        unexpected = {'qt_dialogs','skin_cosmos','global_cosmos','skin_forest'}.intersection(sys.modules)
+        assert not unexpected, unexpected
+        from qt_dialogs import DisplayDialog, QuotaGuardDialog
+        assert DisplayDialog and QuotaGuardDialog
+        for name, module in [('forest','skin_forest'),('cosmos','skin_cosmos'),('sky','global_cosmos')]:
+            scene = getattr(qt_scenes, name)
+            assert scene is sys.modules[module] and scene is getattr(qt_scenes, name)
+    finally:
+        w.close()
+        w.meter.db.close()
+"""
+        subprocess.run([sys.executable, '-B', '-s', '-c', program],
+                       cwd=Path(__file__).resolve().parents[1], check=True, timeout=30)
+
+    def test_color_buttons_keep_native_size_pixels_and_text(self):
+        from PySide6.QtWidgets import QPushButton
+        from qt_dialogs import DisplayDialog
+        w = self.w
+        dialog = w.display_dialog = DisplayDialog(w)
+        dialog.setAttribute(Qt.WA_DontShowOnScreen)
+        w.show_display_options()
+        dialog.pages.setCurrentIndex(1)
+        self.app.processEvents()
+        button = dialog.color_buttons['trend_color']
+        native = QPushButton(button.parentWidget())
+        native.setAutoDefault(False)
+        native.setFixedWidth(button.width())
+        native.setIcon(button.icon())
+        native.resize(button.size())
+        native.ensurePolished()
+        for label in ('主题默认', '跟随主题', 'Theme default', 'Theme', '#FE1122'):
+            for pressed in (False, True):
+                with self.subTest(label=label, pressed=pressed):
+                    for control in (button, native):
+                        control.setText(label + '   ▾')
+                        control.setDown(pressed)
+                        control.setAttribute(Qt.WA_UnderMouse, False)
+                        control.clearFocus()
+                    self.assertEqual(button.text(), native.text())
+                    self.assertEqual(button.sizeHint(), native.sizeHint())
+                    self.assertEqual(button.minimumSizeHint(), native.minimumSizeHint())
+                    self.assertEqual(button.grab().toImage(), native.grab().toImage())
+        with patch('label_layout.enabled', return_value=False):
+            self.assertIsNone(button._parts())
+            self.assertEqual(button.grab().toImage(), native.grab().toImage())
+        button.setLayoutDirection(Qt.RightToLeft)
+        self.assertIsNone(button._parts())
+
     def test_all_themes_render_across_views_and_keep_speed_and_quota_targets(self):
         from composer import ComposerStrip
         from skins import SKINS
@@ -128,12 +199,12 @@ class HUDInteractionTests(unittest.TestCase):
                         reference = targets
                     expected = reference.copy()
                     if skin=='industrial':
-                        expected['rate-info']=reference['rate-info'].adjusted(0,0,15,17)
+                        expected['rate-info']=reference['rate-info'].adjusted(0,0,8,9)
                         for key in ('clock-0','quota-0'):
-                            expected[key]=reference[key].translated(0,22)
+                            expected[key]=reference[key].translated(0,20)
                     if skin=='cosmos':
-                        expected['clock-0'] = reference['clock-0'].translated(0,19).adjusted(-7,-7,7,7)
-                        expected['quota-0'] = reference['quota-0'].adjusted(0,0,0,44)
+                        expected['clock-0'] = reference['clock-0'].adjusted(-7,2,7,20)
+                        expected['quota-0'] = reference['quota-0'].adjusted(0,0,0,26)
                     self.assertEqual(targets, expected)
                 if mode != 'auto' and skin != 'transparent':
                     images.add(hash(bytes(image.constBits())))
@@ -573,8 +644,11 @@ class HUDInteractionTests(unittest.TestCase):
                 self.assertIn(value, texts)
             for value in ('186.0K', '$10.67', '$1,755.37'):
                 self.assertTrue(any(value in text for text in texts), value)
-            for quota in w._paint_snapshot['quotas']:
-                self.assertIn(quota['clock_text'], texts)
+            # 仙王座上下两行必须连续绘制，拼回完整读数。西鱼环保持单行。
+            hourly, weekly = w._paint_snapshot['quotas']
+            self.assertTrue(any(a.endswith('h') and a+b == hourly['clock_text']
+                                for a,b in zip(texts, texts[1:])))
+            self.assertIn(weekly['clock_text'], texts)
             self.assertFalse(any('GPT-' in text for text in texts))
             draw.reset_mock()
             w.display_options['constellation_digits'] = False
@@ -600,19 +674,26 @@ class HUDInteractionTests(unittest.TestCase):
             w.draw()
             self.finish_animation()
             w.grab()
-            self.assertEqual(w.logical_height,baseline+70+19)  # Two taller star charts and a separate price heading.
+            self.assertEqual(w.logical_height,baseline+42+17)  # Two taller star charts and a separate price heading.
             self.assertEqual(bars,{k:rect.width() for rect,k,_ in w._hit_regions if k.startswith('context-bar-')})
             rects = {key:rect for rect,key,_ in w._hit_regions}
-            self.assertEqual(rects['clock-1'].y()-rects['clock-0'].y(),82)
+            self.assertEqual(rects['clock-1'].center().y()-rects['clock-0'].center().y(),62)
+            self.assertLess(rects['clock-0'].bottom(), rects['clock-1'].top())
             for i in (0,1):
                 clock = rects[f'clock-{i}']
-                self.assertEqual((clock.width(), clock.height()), (52, 52))
+                tip = next(tip for _, key, tip in w._hit_regions if key == f'clock-{i}')
+                self.assertIn(('星座每条边 1 小时', '星座每条边 1 天')[i], tip)
+                if lang == 'en':
+                    self.assertIn('Each constellation edge', w.ui(tip))
+                    self.assertIn(('Cepheus','Circlet of Pisces')[i], w.ui(tip))
+                self.assertIn(('仙王座','双鱼座西鱼环')[i], tip)
+                self.assertEqual((clock.width(), clock.height()), (52, 56 if i == 0 else 44))
                 self.assertLess(clock.right(), rects[f'quota-{i}'].left())
                 self.assertEqual(w._hit_test(clock.center()+QPointF(23,0))[0], f'clock-{i}')
             self.assertLess(rects['quota-0'].bottom(),rects['quota-1'].top())
-            self.assertEqual(rects['cost-turn'].top(),rects['anttrail'].top()+19)
+            self.assertEqual(rects['cost-turn'].top(),rects['anttrail'].top()+17)
             self.assertEqual(rects['cost-turn'].top(),rects['cost-session'].top())
-            self.assertEqual(rects['cost-session'].height(),22)
+            self.assertEqual(rects['cost-session'].height(),20)
             self.assertLess(rects['cost-turn'].right(),rects['cost-session'].left())
             self.assertLess(rects['cost-session'].right(),rects['anttrail'].left())
             for key in ('clock-0','quota-0','clock-1','quota-1','cost-turn','cost-session','anttrail'):
@@ -671,6 +752,44 @@ class HUDInteractionTests(unittest.TestCase):
                                 expected = scene.region
                             else:
                                 self.assertEqual(scene.region, expected)
+
+    def test_idle_frame_rebuilds_identically_and_keeps_animated_layers(self):
+        w = self.w
+        w._init_demo_data()
+        w.set_view_mode('expanded')
+        with patch('time.monotonic', return_value=5000) as now, patch('time.time', return_value=1798750000):
+            for skin in ('industrial', 'ocean', 'forest', 'cosmos'):
+                with self.subTest(skin=skin), patch('skin_scene.motion_allowed', return_value=False):
+                    w.set_skin(skin)
+                    w._apply_demo_state('calibrated')
+                    w._toast_text = ''
+                    self.finish_animation()
+                    initial = w.grab().toImage()
+                    scene = w._scene
+                    targets = list(w._hit_regions)
+                    self.assertFalse(scene.jobs)
+                    now.return_value = scene.last + .99
+                    scene.release_idle_layer()
+                    self.assertIsNotNone(scene.layer)
+                    now.return_value = scene.last + 1
+                    with QPainter(scene.layer):
+                        scene.release_idle_layer()
+                        self.assertIsNotNone(scene.layer)
+                    plate = scene.backdrop
+                    scene.release_idle_layer()
+                    self.assertIsNone(scene.layer)
+                    self.assertIs(scene.backdrop, plate)
+                    self.assertEqual(w.grab().toImage(), initial)
+                    self.assertIsNotNone(scene.layer)
+                    self.assertEqual(w._hit_regions, targets)
+                with patch('skin_scene.motion_allowed', return_value=True):
+                    w._apply_demo_state('running')
+                    w.draw()
+                    w.grab()
+                    self.assertTrue(scene.jobs)
+                    now.return_value = scene.last + 3
+                    scene.release_idle_layer()
+                    self.assertIsNotNone(scene.layer)
 
     def test_fresh_ocean_wait_tool_and_running_keep_overlays_local(self):
         w = self.w
@@ -875,8 +994,9 @@ class HUDInteractionTests(unittest.TestCase):
                         with QPainter(frame) as painter:
                             steam.waiting(painter,box,1.2)
                             steam.waiting(painter,box,1.3)
-                        self.assertEqual(roll.call_count,6)
-                        for a,b in zip(roll.call_args_list[:3],roll.call_args_list[3:]):
+                        wheels = 4 if box.width() >= 90 else 3
+                        self.assertEqual(roll.call_count, 2 * wheels)
+                        for a,b in zip(roll.call_args_list[:wheels],roll.call_args_list[wheels:]):
                             self.assertEqual(a.args[1],b.args[1])
                             self.assertNotEqual(a.args[4],b.args[4])
                     self.assertTrue(w._activity_timer.isActive(),mode)
@@ -899,7 +1019,7 @@ class HUDInteractionTests(unittest.TestCase):
                 snap['header']['status_code']='running'
                 w.grab()
                 drums.assert_not_called()
-                self.assertEqual(w._scene.drums.text,'42.2')
+                self.assertEqual(w._scene.drums.text,'042.2')
 
     def test_steam_rolling_counters_and_motion_controls(self):
         from skin_industrial import ROLL_SECONDS
@@ -910,14 +1030,14 @@ class HUDInteractionTests(unittest.TestCase):
         w._toast_until=0
         self.finish_animation()
         snap=w.hud_snapshot()
-        snap['turn'].update(speed_value='42.2',active=False)
+        snap['turn'].update(speed_value='42.2',speed_numeric=42.2,completed_turns=139,active=False)
         snap['quotas'][1]['clock_text']='6d20h'
         w._scene.clocks.clear()  # Establish a fresh initial reading for this fixture.
         with patch('skin_scene.motion_allowed',return_value=True), patch.object(w,'hud_snapshot',return_value=snap):
             w.draw()
             w.grab()
             self.assertFalse(w._activity_timer.isActive())
-            snap['turn']['speed_value']='42.3'
+            snap['turn'].update(speed_value='42.3',speed_numeric=42.3,completed_turns=140)
             snap['turn']['timing']['elapsed_ms']=18500
             snap['quotas'][1]['clock_text']='6d19h'
             snap['session'].update(cache_hit_text='81.2%',cache_hit_percent=81.2)
@@ -926,8 +1046,10 @@ class HUDInteractionTests(unittest.TestCase):
             self.assertEqual(set(w._scene.drums.slots),{-1})
             self.assertEqual({s.direction for s in w._scene.clocks[10080][2].values()},{-1})
             self.assertEqual(set(w._scene.clocks[10080][2]),{('h',0),('h',1)})
-            self.assertTrue(w._scene.clocks['cache'][2])
-            self.assertTrue(w._scene.clocks['time0'][2])
+            self.assertEqual(set(w._scene.clocks['turns'][2]),{('',0),('',1)})
+            self.assertNotIn('cache', w._scene.clocks)
+            self.assertNotIn('pressure', w._scene.clocks)
+            self.assertNotIn('time0',w._scene.clocks)
             self.assertTrue(w._activity_timer.isActive())
             self.assertEqual(w._activity_timer.interval(),16)
             w.repaint()
@@ -957,6 +1079,186 @@ class HUDInteractionTests(unittest.TestCase):
             w._apply_demo_state('running')
             w.grab()
             self.assertFalse(w._activity_timer.isActive())
+
+    def test_steam_instrument_ranges_unknown_readings_and_live_needle(self):
+        from skin_industrial import pressure_limit
+        self.assertEqual([pressure_limit(n) for n in (0,100,101,346.2,401)], [100,100,200,400,800])
+        w = self.w
+        w._init_demo_data()
+        w.set_skin('industrial')
+        w.set_view_mode('expanded')
+        self.finish_animation()
+        snap = w.hud_snapshot()
+        snap['turn'].update(speed_value='346.2',speed_numeric=346.2,completed_turns=12345)
+        snap['session'].update(cache_hit_percent=0,cache_hit_text='0.0%')
+        with patch.object(w,'hud_snapshot',return_value=snap):
+            w.draw()
+            w.grab()
+            self.assertEqual(w._scene.drums.text,'346.2')
+            self.assertNotIn('pressure', w._scene.clocks)
+            self.assertNotIn('cache', w._scene.clocks)
+            self.assertEqual(w._scene.clocks['turns'][0],'12345')
+            snap['turn'].update(speed_value='--',speed_numeric=None)
+            snap['session'].update(cache_hit_percent=None,cache_hit_text='—')
+            w.draw()
+            w.grab()
+            self.assertNotIn('pressure',w._scene.clocks)
+            self.assertNotIn('cache',w._scene.clocks)
+            self.assertTrue(any(k=='time-stats' and '怀表长针走秒' in tip for _,k,tip in w._hit_regions))
+
+    def test_steam_speed_window_and_outer_ticks_clear_each_other(self):
+        import skin_industrial as steam
+        from PySide6.QtCore import QRectF
+        from ui_language import Language
+
+        scene = steam.Scene()
+        scene.roll = False
+        frame = QImage(348, steam.SPEED_HEIGHT, QImage.Format_ARGB32_Premultiplied)
+        session = dict(cache_hit_text='99.8%', cache_hit_percent=99.8)
+        with QPainter(frame) as painter:
+            for rate, expected_text in ((0, '000.0'), (4.8, '004.8'), (52.2, '052.2'),
+                                        (100, '100.0'), (346.2, '346.2'), (1234.5, '1234.5')):
+                frame_rects = []
+                turn = dict(speed_numeric=rate, speed_value=f'{rate:.1f}')
+                with (patch.object(steam, 'drum_tile', wraps=steam.drum_tile) as drums,
+                      patch.object(steam, 'counter_cell', wraps=steam.counter_cell) as cells):
+                    scene.instruments(painter, 0, turn, session, 22, False, Language('zh'))
+                self.assertEqual(scene.drums.text, expected_text)
+                count = len(expected_text) - 1
+                self.assertEqual(drums.call_count, count)
+                speed_rects, _ = steam.speed_drum_slots(steam.SPEED_WINDOW, count)
+                speed = QRectF()
+                for rect in speed_rects:
+                    speed = speed.united(rect)
+                rounds = QRectF()
+                for cell in cells.call_args_list:
+                    rounds = rounds.united(cell.args[1])
+                self.assertGreater(speed.height(), rounds.height() * 2.5)
+                self.assertGreater(speed.width(), rounds.width() * 3.0)
+                self.assertLess(abs(speed.left() - 18), 1)
+                self.assertLess(abs(speed.center().x() - steam.SPEED_WINDOW.center().x()), 1)
+                self.assertLess(speed.right(), 170)
+            # 核对大滚筒右侧暖金刻度齿与金色压印数字像素均存在（末帧为 1234.5，共 5 只滚筒）。
+            first_slot = steam.speed_drum_slots(steam.SPEED_WINDOW, 5)[0][0]
+            tick_colors = [frame.pixelColor(int(first_slot.right()) - 1, y)
+                           for y in range(round(first_slot.top()) + 6, round(first_slot.bottom()) - 6)]
+            self.assertTrue(any(c.red() > 95 and c.green() > 85 and c.red() > c.blue() + 12 for c in tick_colors))
+            # 尚无测速读数时仍保留四只独立凹框黑底滚筒（以「–」占位，不留空白缺口）。
+            frame.fill(Qt.transparent)
+            with patch.object(steam, 'drum_tile', wraps=steam.drum_tile) as idle_drums:
+                scene.instruments(painter, 0, dict(speed_numeric=None, speed_value='--'), session, None, False, Language('zh'))
+            self.assertEqual([c.args[0] for c in idle_drums.call_args_list], ['–', '–', '–', '–'])
+            self.assertEqual(scene.drums.text, '')
+            idle_slot = steam.speed_drum_slots(steam.SPEED_WINDOW, 4)[0][0]
+            self.assertLess(frame.pixelColor(round(idle_slot.center().x()), round(idle_slot.top() + 6)).lightness(), 70)
+
+    def test_steam_session_plate_shows_three_or_more_digits_and_cache_thermometer(self):
+        from skin_industrial import Scene, ROLL_SECONDS, SPEED_HEIGHT
+        from ui_language import Language
+
+        scene = Scene()
+        scene.enabled = scene.roll = True
+        scene.widget_scale = 1
+        image = QImage(348, SPEED_HEIGHT, QImage.Format_ARGB32_Premultiplied)
+        scene.bounds = image.rect()
+
+        def render(count, percent=99.8, lang='zh'):
+            image.fill(Qt.transparent)
+            scene.jobs.clear()
+            with QPainter(image) as painter:
+                session = dict(
+                    cache_hit_percent=percent, cache_hit_text='—' if percent is None else f'{percent:.1f}%'
+                )
+                scene.session_plate(painter, 0, session, count, Language(lang))
+            return image.copy()
+
+        first = render(22)
+        self.assertEqual(scene.clocks['turns'][0], '022')
+        # 60、80、100 的标线在 x=201、259、317，液管中心在 y=30。只数玻璃管中的红色，不含球泡。
+        for percent, end in ((None, None), (0, None), (59.9, None), (60, 201), (80, 259), (100, 317)):
+            other = render(22, percent)
+            self.assertFalse(scene.running())
+            self.assertNotEqual(first, other)
+            self.assertEqual(first.copy(178, 38, 154, 17), other.copy(178, 38, 154, 17))
+            self.assertEqual(other.pixelColor(193, 30).green() < 80, percent is not None)
+            liquid = [x for x in range(198, 321) if other.pixelColor(x, 30).green() < 80]
+            if end is None:
+                self.assertFalse(liquid)
+            else:
+                self.assertAlmostEqual(max(liquid) + 1, end, delta=1)
+        for count in (0, 9, 10, 99, 100, 999, 1000, 12345):
+            render(count)
+            text, _, slots = scene.clocks['turns']
+            self.assertEqual(text, str(count).zfill(3))
+            if count in (10, 100, 1000):
+                self.assertEqual(len(slots), len(str(count)))
+                self.assertTrue(scene.running())
+            scene.last += ROLL_SECONDS + 0.01
+            self.assertFalse(scene.running())
+        render(None)
+        self.assertEqual(scene.clocks['turns'][0], '—')
+        self.assertNotEqual(render(22), render(22, lang='en'))
+
+    def test_steam_stopwatch_and_rulers_use_distinct_times(self):
+        from PySide6.QtCore import QRectF
+        from skin_industrial import RULER_HEIGHT, time_rulers
+        from hud_model import short_duration
+
+        def render(elapsed, model):
+            entries = [('Turn', elapsed), ('Average', 4000), ('Model', model), ('Tool', 2000)]
+            image = QImage(632, 2 * RULER_HEIGHT, QImage.Format_ARGB32)
+            image.fill(Qt.transparent)
+            with QPainter(image) as p:
+                p.scale(2, 2)
+                time_rulers(p, QRectF(0, 0, 316, RULER_HEIGHT), [(k, v, short_duration(v)) for k, v in entries], str)
+            return image
+
+        current = render(15000, None)
+        later = render(75000, 0)
+        # 经过一分钟，秒针仍在右边，分针前进，三条单行标尺不受怀表时间影响。
+        # 2x 下怀表中心位于 (50, 54)，分针上端在 (50, 36..54)，秒针右端在 (68..83, 54)。
+        self.assertNotEqual(current.copy(32, 34, 36, 40), later.copy(32, 34, 36, 40))
+        self.assertEqual(current.copy(68, 48, 16, 12), later.copy(68, 48, 16, 12))
+        self.assertNotEqual(current.copy(68, 48, 16, 12), render(30000, None).copy(68, 48, 16, 12))
+        # 单行标尺起点 x=179、终点 267（2x 下 358..534），三行红色游标线位于 y≈21 / 50 / 79。
+        for image, markers in ((current, [534, None, 446]), (later, [534, 358, 446])):
+            for i, x in enumerate(markers):
+                y_scan = round(2 * (3.0 + i * 14.5 + 7.6))
+                marks = [u for u in range(352, 540) if image.pixelColor(u, y_scan).name() == '#a3291b']
+                if x is None:
+                    self.assertFalse(marks)
+                else:
+                    self.assertTrue(any(abs(x - u) <= 1 for u in marks))
+
+    def test_steam_cost_fraction_and_whole_share_baseline(self):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QFontMetricsF
+        from skin_industrial import fare_window
+
+        # 只比较数字的墨迹，排除本身有上下延伸的美元符号。
+        face = self.w._font(13, bold=True)
+        metrics = QFontMetricsF(face)
+        for text in ('本轮  $22.22', '本对话  $222.22', 'Chat  $222.22'):
+            image = QImage(484, 88, QImage.Format_RGB32)
+            image.fill(Qt.white)
+            with QPainter(image) as p:
+                p.scale(4, 4)
+                p.setFont(face)
+                fare_window(p, QRectF(0, 0, 121, 22), text, False)
+            origin = 59.5 - metrics.horizontalAdvance(text) / 2
+
+            def bounds(start, end):
+                x0 = round(4 * (origin + metrics.horizontalAdvance(text[:start])))
+                x1 = round(4 * (origin + metrics.horizontalAdvance(text[:end])))
+                pixels = [
+                    y for x in range(x0, x1) for y in range(14, 74) if image.pixelColor(x, y).green() < 75
+                ]
+                return min(pixels), max(pixels)
+
+            integer = bounds(text.index('$') + 1, text.index('.'))
+            fraction = bounds(text.index('.') + 1, len(text))
+            for left, right in zip(integer, fraction):
+                self.assertAlmostEqual(left, right, delta=1)
 
     def test_steam_movement_is_clipped_and_has_independent_rotors(self):
         import skin_industrial as steam
@@ -1011,6 +1313,39 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertNotEqual(sample(.2),sample(.8))
         self.assertEqual(sample(None),sample(None))
         self.assertEqual(sample(.2).copy(90,0,60,20),sample(None).copy(90,0,60,20))
+
+    def test_steel_cache_preserves_scaled_texture_pixels(self):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor
+        from skin_industrial import steel_texture
+        for name, source in (
+            ('steam-steel.jpg', QRectF(70,95,548,990)),
+            ('steam-plates.jpg', QRectF(34,281,604,132)),
+            ('steam-nameplate.jpg', QRectF(68,36,606,110)),
+        ):
+            full = QImage(str(Path(__file__).resolve().parents[1]/name))
+            cached = steel_texture(name)
+            self.assertFalse(cached.isNull())
+            self.assertLess(cached.sizeInBytes(),full.sizeInBytes())
+            local = source.translated(-cached.offset())
+            self.assertEqual(full.copy(source.toRect()), cached.copy(local.toRect()))
+
+            def draw(image, rect):
+                result = QImage(560,400,QImage.Format_ARGB32_Premultiplied)
+                result.fill(QColor('#707075'))
+                with QPainter(result) as p:
+                    p.setRenderHint(QPainter.Antialiasing)
+                    p.setRenderHint(QPainter.SmoothPixmapTransform,smooth)
+                    p.scale(scale,scale)
+                    p.setOpacity(.27)
+                    p.drawImage(QRectF(2,2,312,51),image,rect)
+                    p.drawImage(QRectF(64,71,242,44),image,rect)
+                return result
+
+            for scale in (0.7,1,1.13906757163338,1.25,1.5,2,2.25):
+                for smooth in (False,True):
+                    with self.subTest(name=name,scale=scale,smooth=smooth):
+                        self.assertEqual(draw(full,source),draw(cached,local))
 
     def test_steam_lamp_and_sight_glass_share_data_and_hit_geometry(self):
         from skin_industrial import lamp,steel_texture
@@ -1128,15 +1463,16 @@ class HUDInteractionTests(unittest.TestCase):
         w.draw()
         self.finish_animation()
         labels = []
-        class Capture(QPainter):
+        class Capture:
             def drawText(self, *args):
                 labels.append(args[-1])
                 return super().drawText(*args)
-        with patch.object(w,'_draw_pixel_number',wraps=w._draw_pixel_number) as digits, patch('hud_qt.QPainter', Capture):
+        with patch.object(w,'_draw_pixel_number',wraps=w._draw_pixel_number) as digits, record_painters(Capture):
             w.grab()
             self.assertTrue(digits.called)
             self.assertEqual(digits.call_args.args[3],'42.2')
-        self.assertIn('tok/S', labels)
+        self.assertNotIn('tok/S', labels)
+        self.assertNotIn('tok/s', labels)
         self.assertNotIn('t/s', labels)
         from PySide6.QtGui import QColor
         image = QImage(16, 16, QImage.Format_ARGB32)
@@ -1145,6 +1481,39 @@ class HUDInteractionTests(unittest.TestCase):
             p.setRenderHint(QPainter.Antialiasing)
             w._draw_pixel_number(p, 0, 0, '4', 2, '#6ef087')
         self.assertTrue(all(image.pixelColor(x,6)==QColor('#6ef087') for x in range(10)))
+
+    def test_featured_themes_omit_tok_unit_in_floating_views(self):
+        w = self.w
+        w._init_demo_data()
+        for skin in ('ocean', 'cosmos', 'forest', 'industrial'):
+            w.set_skin(skin)
+            for mode in ('expanded', 'floating'):
+                with self.subTest(skin=skin, mode=mode):
+                    w.set_view_mode(mode)
+                    w.panel_open = False
+                    w.draw()
+                    self.finish_animation()
+                    drawn = []
+                    class Capture:
+                        def drawText(self, *args):
+                            drawn.extend(x for x in args if isinstance(x, str))
+                            return super().drawText(*args)
+                    with record_painters(Capture):
+                        w.grab()
+                    self.assertFalse(any('tok/s' in t.lower() for t in drawn), (skin, mode, drawn))
+        w.set_skin('obsidian')
+        w.set_view_mode('floating')
+        w.panel_open = False
+        w.draw()
+        self.finish_animation()
+        drawn = []
+        class CapturePlain:
+            def drawText(self, *args):
+                drawn.extend(x for x in args if isinstance(x, str))
+                return super().drawText(*args)
+        with record_painters(CapturePlain):
+            w.grab()
+        self.assertTrue(any('tok/s' in t for t in drawn), drawn)
 
     def test_forest_character_states_and_number_alignment(self):
         from PySide6.QtCore import QRectF
@@ -1303,13 +1672,13 @@ class HUDInteractionTests(unittest.TestCase):
             dict(valid=True, rate=30+i, number=10+i, duration_ms=1000, output_tokens=30+i)
             for i in range(10)]
         drawn = []
-        class Recorder(QPainter):
+        class Recorder:
             def drawText(self, *args):
                 drawn.extend(x for x in args if isinstance(x, str))
                 return super().drawText(*args)
         with patch.object(w, 'hud_snapshot', return_value=snap):
             self.expand()
-            with patch('hud_qt.QPainter', Recorder):
+            with record_painters(Recorder):
                 w.grab()
             self.assertIn('近 10 轮', drawn)
             self.assertIn('峰值 39.0', drawn)
@@ -1320,20 +1689,22 @@ class HUDInteractionTests(unittest.TestCase):
                 self.assertIn(f'{30+i}.0 tok/s', tip)
                 self.assertIn('输出', tip)
                 drawn.clear()
-                with patch('hud_qt.QPainter', Recorder):
+                with record_painters(Recorder):
                     w.grab()
                 self.assertTrue(any(f'近 10 轮    #{10+i}' in x for x in drawn))
                 self.assertFalse(any('均速' in x for x in drawn))
                 self.assertIn('缓存命中', drawn)
                 self.assertIn('已完成', drawn)
                 self.assertNotIn('19.5', drawn)  # 半峰值不是实际读数
-                self.assertEqual(f'{30+i}.0 tok/s' in drawn, i != 9)
+                self.assertEqual(f'{30+i}.0' in drawn, i != 9)
+                self.assertFalse(any('tok/s' in x for x in drawn))
             w.display_options['full'] = ['speed']
             w.draw()
             drawn.clear()
-            with patch('hud_qt.QPainter', Recorder):
+            with record_painters(Recorder):
                 w.grab()
-            self.assertIn('39.0 tok/s', drawn)
+            self.assertIn('39.0', drawn)
+            self.assertFalse(any('tok/s' in x for x in drawn))
 
     def test_standard_speed_does_not_hide_unusual_multipliers(self):
         w = self.w
@@ -1755,12 +2126,12 @@ class HUDInteractionTests(unittest.TestCase):
                                                tool_names=['exec'],tool_elapsed_ms=500)
                 w.draw()
                 calls = []
-                class Recorder(QPainter):
+                class Recorder:
                     def drawText(self, *args):
                         if args[-1] in ('63.9', '63.9 tok/s', 'tok/s', '~63.9', '~63.9 tok/s'):
                             calls.append((args[-1],args[0].left(),self.font().pixelSize()))
                         return super().drawText(*args)
-                with patch('hud_qt.QPainter', Recorder):
+                with record_painters(Recorder):
                     w.grab()
                 self.assertTrue(calls)
                 readings.append(calls)
@@ -1789,12 +2160,12 @@ class HUDInteractionTests(unittest.TestCase):
                                               tool_names=['exec'],tool_elapsed_ms=500)
                 snap['cost']['speed_mode'] = dict(tier='fast', included='',payg='2') if count else None
                 calls = []
-                class Capture(QPainter):
+                class Capture:
                     def drawText(self, *args):
                         if args[-1].startswith(w.ui(status)):
                             calls.append(args[0].getRect())
                         return super().drawText(*args)
-                with patch.object(w,'hud_snapshot',return_value=snap), patch('hud_qt.QPainter', Capture):
+                with patch.object(w,'hud_snapshot',return_value=snap), record_painters(Capture):
                     w.draw()
                     w.grab()
                 self.assertTrue(calls, status)
@@ -1836,6 +2207,28 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertFalse(w._activity_timer.isActive())
         self.assertIsNone(w._activity_box)
 
+    def test_cosmos_countdown_marker_follows_edges_and_face_is_transparent(self):
+        from PySide6.QtCore import QRectF
+        import skin_cosmos
+        from skins import hud_theme
+        for ticks in (5, 7):
+            vertices = skin_cosmos.dial_vertices(ticks)
+            box = QRectF(0,0,380,560 if ticks == 5 else 380)
+            for elapsed in [i/2 for i in range(2*ticks+1)] + [None]:
+                image = QImage(box.size().toSize(),QImage.Format_ARGB32_Premultiplied)
+                image.fill(Qt.transparent)
+                pct = None if elapsed is None else 100 * (1 - elapsed / ticks)
+                with QPainter(image) as p:
+                    skin_cosmos.polar_dial(p,box,pct,ticks,'',hud_theme('cosmos'))
+                self.assertEqual(image.pixelColor(box.center().toPoint()).alpha(),0)
+                if elapsed is None or elapsed == ticks:
+                    self.assertTrue(all(image.pixelColor((box.center()+v*10).toPoint()).red()<200 for v in vertices))
+                    continue
+                i = int(elapsed)
+                a, b = vertices[i], vertices[(i+1)%ticks]
+                pos = box.center() + (a + (b-a)*(elapsed-i))*10
+                self.assertEqual(image.pixelColor(pos.toPoint()).name(),'#ffffff')
+
     def test_quota_clocks_drain_from_top_or_left_of_twelve(self):
         from PySide6.QtCore import QRectF
         from PySide6.QtGui import QColor
@@ -1864,7 +2257,17 @@ class HUDInteractionTests(unittest.TestCase):
                         self.assertAlmostEqual(max(liquid), 41*6-1, delta=1)
                         self.assertFalse(any(image.pixelColor(156,y)==QColor(LEVEL) for y in range(320)))
                         continue
-                    green = QColor(theme.get('quota_ring', theme.get('tide_ring', theme['green'])))
+                    if key == 'cosmos':
+                        # 75% 时从顶星到左上角的一条边已暗，右上方最后一条边仍亮。
+                        points = skin_cosmos.dial_vertices(ticks)
+                        def edge_color(index):
+                            scale = 38/56 if ticks == 5 else 1
+                            pos = (box.center() + (points[0]+points[index])*(.5*scale))*6
+                            return image.pixelColor(pos.toPoint())
+                        self.assertEqual(edge_color(-1), QColor(theme['quota_ring']))
+                        self.assertLess(edge_color(1).lightness(), edge_color(-1).lightness()/2)
+                        continue
+                    green = QColor(theme.get('tide_ring', theme['green']))
                     def green_pixels(start):
                         return sum(image.pixelColor(x,y)==green for x in range(start,start+55)
                                    for y in range(33,89))
@@ -1947,12 +2350,12 @@ class HUDInteractionTests(unittest.TestCase):
         ]
         snap = w.hud_snapshot()
         drawn = {}
-        class Measure(QPainter):
+        class Measure:
             def drawText(self, *args):
                 if isinstance(args[0], QRectF) and isinstance(args[-1], str):
                     drawn[args[-1]] = (args[0], QFontMetricsF(self.font()).horizontalAdvance(args[-1]))
                 return super().drawText(*args)
-        with patch.object(w, 'hud_snapshot', return_value=snap), patch('hud_qt.QPainter', Measure):
+        with patch.object(w, 'hud_snapshot', return_value=snap), record_painters(Measure):
             self.expand()
             w.grab()
             for index, (label, remaining, threshold) in enumerate([
@@ -2083,6 +2486,198 @@ class HUDInteractionTests(unittest.TestCase):
         dialog.reject()
         self.assertEqual(w.auto_probe.guard.modes[300],'hello')
 
+    def test_guard_limits_only_its_stdio_workers(self):
+        from hud_qt import GuardPoller
+        import os
+        import json
+        import subprocess
+
+        poller = GuardPoller()
+        with patch.dict(os.environ, TOKIO_WORKER_THREADS='12'), patch('hud_qt.subprocess.Popen') as factory, \
+                patch('hud_qt.threading.Thread') as reader:
+            proc = factory.return_value
+            proc.stdin.write.side_effect = len
+            poller._start(self.w.meter.home, 'codex.exe', 100)
+            env = factory.call_args.kwargs['env']
+            self.assertEqual(env['TOKIO_WORKER_THREADS'], '1')
+            self.assertEqual(env['CODEX_HOME'], str(self.w.meter.home))
+            self.assertEqual(os.environ['TOKIO_WORKER_THREADS'], '12')
+            command = factory.call_args.args[0]
+            self.assertEqual(command[:5], ['codex.exe', 'app-server', '--listen', 'stdio://', '--log-dir'])
+            logs = Path(command[5])
+            self.assertTrue(logs.is_dir())
+            self.assertEqual(len(command), 6)
+            (logs/'logs_fixture.sqlite').touch()
+            if os.name == 'nt':
+                self.assertEqual(factory.call_args.kwargs['creationflags'], subprocess.DETACHED_PROCESS)
+            reader.return_value.start.assert_called_once()
+            self.assertEqual(json.loads(proc.stdin.write.call_args.args[0])['method'], 'initialize')
+            proc.stdin.flush.assert_called_once()
+            old = poller._replies
+            poller.close()
+            self.assertFalse(logs.exists())
+            old.put((105, b'{}'))
+            self.assertTrue(poller._replies.empty())
+            reader.return_value.start.side_effect = RuntimeError()
+            with self.assertRaises(OSError):
+                poller._start(self.w.meter.home, 'codex.exe', 106)
+            self.assertIsNone(poller.process)
+            proc.stdout.close.assert_called_once()
+
+    def test_guard_log_option_falls_back_only_during_handshake(self):
+        from types import SimpleNamespace
+        from hud_qt import GuardPoller
+        from accounts import auth_signature
+        home = self.w.meter.home
+        home.mkdir(exist_ok=True, parents=True)
+        (home/'auth.json').touch()
+        auto = SimpleNamespace(home=home, login=auth_signature(home), demo=False,
+                               guard=SimpleNamespace(enabled=True, interval=30))
+        poller = GuardPoller()
+        with patch('hud_qt.subprocess.Popen') as factory, patch('hud_qt.threading.Thread'), \
+                patch('hud_qt.time.time', return_value=101):
+            proc = factory.return_value
+            proc.stdin.write.side_effect = len
+            proc.poll.return_value = 2
+            poller._start(home, 'codex.exe', 100)
+            logs = Path(factory.call_args.args[0][-1])
+            self.assertIsNone(poller.poll(auto))
+            self.assertFalse(logs.exists())
+            self.assertEqual(poller.next_read, 101)
+            poller._start(home, 'codex.exe', 101)
+            self.assertEqual(factory.call_args.args[0], ['codex.exe','app-server','--listen','stdio://'])
+            self.assertIsNone(poller.poll(auto))
+            self.assertEqual(poller.next_read, 161)
+            self.assertEqual(proc.stdin.write.call_count, 2)
+
+            with patch('accounts.tempfile.TemporaryDirectory', side_effect=OSError):
+                fresh = GuardPoller()
+                fresh._start(home, 'codex.exe', 101)
+                self.assertNotIn('--log-dir', factory.call_args.args[0])
+                fresh.close()
+
+    def test_guard_reader_needs_a_complete_line_and_reports_eof(self):
+        import io
+        from hud_qt import GuardPoller
+        poller = GuardPoller()
+        stream = io.BytesIO(b'{"id":1}\r\n{"id":2}\n{"id":3}')
+        with patch('hud_qt.time.time', side_effect=[101, 103]):
+            poller._listen(stream, poller._replies)
+        self.assertTrue(stream.closed)
+        self.assertEqual(poller._replies.get_nowait(), (101, b'{"id":1}\r\n'))
+        self.assertEqual(poller._replies.get_nowait(), (103, b'{"id":2}\n'))
+        with self.assertRaises(OSError):
+            poller._receive(105)
+
+    def test_guard_deadline_uses_complete_reply_arrival_before_the_next_tick(self):
+        import json
+        from types import SimpleNamespace
+        from hud_qt import GuardPoller
+        from accounts import auth_signature
+        home = self.w.meter.home
+        home.mkdir(exist_ok=True, parents=True)
+        (home/'auth.json').touch()
+        auto = SimpleNamespace(home=home, login=auth_signature(home), demo=False,
+                               guard=SimpleNamespace(enabled=True, interval=30))
+        raw = dict(limitId='codex', primary=dict(windowDurationMins=300,usedPercent=40,resetsAt=2000))
+        reply = json.dumps(dict(id=2, result=dict(rateLimits=raw))).encode()+b'\n'
+        for case in ('complete', 'late', 'wrong-id', 'empty', 'exited', 'broken-pipe', 'changed-login'):
+            with self.subTest(case=case), patch('hud_qt.subprocess.Popen') as factory, \
+                    patch('hud_qt.threading.Thread'), \
+                    patch('hud_qt.time.time', return_value=100) as clock:
+                poller = GuardPoller()
+                proc = factory.return_value
+                proc.stdin.write.side_effect = len
+                proc.poll.return_value = None
+                poller._start(home, 'codex.exe', 100)
+                poller.guard = auto.guard
+                poller._replies.put((100, b'{"id":1,"result":{}}\n'))
+                self.assertIsNone(poller.poll(auto))
+                self.assertEqual(poller.request, 2)
+                if case in ('complete', 'changed-login', 'exited'):
+                    poller._replies.put((114.99, reply))
+                elif case == 'wrong-id':
+                    poller._replies.put((114.99, b'{"id":999,"result":{}}\n'))
+                clock.return_value = 115.01
+                if case in ('wrong-id', 'late'):
+                    poller._replies.put((115.01, reply))
+                elif case == 'changed-login':
+                    (home/'auth.json').write_text('changed')
+                elif case == 'exited':
+                    proc.poll.return_value = 1
+                elif case == 'broken-pipe':
+                    poller._replies.put(None)
+                    proc.stdin.close.side_effect = BrokenPipeError()
+                result = poller.poll(auto)
+                if case == 'complete':
+                    self.assertEqual(result,(raw,100))
+                    self.assertIs(poller.process,proc)
+                    self.assertEqual(poller.next_read,130)
+                    self.assertFalse(poller.error)
+                    poller.close()
+                else:
+                    self.assertIsNone(result)
+                    self.assertIsNone(poller.process)
+                    if case != 'changed-login':
+                        self.assertTrue(poller.error)
+                        self.assertAlmostEqual(poller.next_read,175.01)
+
+    def test_guard_timeout_after_a_good_read_recovers_at_next_regular_slot_only_once(self):
+        import json
+        from types import SimpleNamespace
+        from accounts import auth_signature, POLL_SECONDS
+        from hud_qt import GuardPoller
+        home = self.w.meter.home
+        home.mkdir(exist_ok=True, parents=True)
+        (home/'auth.json').touch()
+        raw = dict(limitId='codex', primary=dict(windowDurationMins=300, usedPercent=32, resetsAt=5000))
+        for interval in POLL_SECONDS:
+            for cause in ('timeout', 'late_reply', 'rpc_error', 'invalid_reply'):
+                with self.subTest(interval=interval, cause=cause), patch('hud_qt.subprocess.Popen') as popen, \
+                        patch('hud_qt.threading.Thread'), patch('hud_qt.time.time', return_value=100) as clock:
+                    auto = SimpleNamespace(home=home, login=auth_signature(home), demo=False,
+                                           guard=SimpleNamespace(enabled=True, interval=interval))
+                    poller = GuardPoller()
+                    proc = popen.return_value
+                    proc.poll.return_value = None
+                    proc.stdin.write.side_effect = len
+                    def connect(now):
+                        poller._start(home, 'codex.exe', now)
+                        poller._replies.put((now, b'{"id":1,"result":{}}\n'))
+                        self.assertIsNone(poller.poll(auto))
+                    connect(100)
+                    poller._replies.put((101, json.dumps(dict(id=2, result=dict(rateLimits=raw))).encode()))
+                    clock.return_value = 101
+                    self.assertEqual(poller.poll(auto), (raw, 100))
+                    sent = 100 + interval
+                    clock.return_value = sent
+                    self.assertIsNone(poller.poll(auto))
+                    old = poller._replies
+                    if cause == 'late_reply':
+                        old.put((sent+15.5, json.dumps(dict(id=3, result=dict(rateLimits=raw))).encode()))
+                    elif cause == 'rpc_error':
+                        old.put((sent+2, b'{"id":3,"error":{"message":"private-marker"}}'))
+                    elif cause == 'invalid_reply':
+                        old.put((sent+2, b'private-marker'))
+                    clock.return_value = now = sent+16
+                    self.assertIsNone(poller.poll(auto))
+                    self.assertIsNone(poller.process)
+                    self.assertEqual(poller.last_failure['reason'], cause)
+                    self.assertNotIn('private-marker', json.dumps(poller.last_failure))
+                    if cause in ('timeout', 'late_reply'):
+                        self.assertEqual(poller.next_read, max(now, sent+interval))
+                    else:
+                        self.assertEqual(poller.next_read, now+max(60, interval))
+                    clock.return_value = retry = poller.next_read
+                    old.put((retry, b'{"id":2,"result":{}}'))
+                    connect(retry)
+                    clock.return_value = retry+16
+                    self.assertIsNone(poller.poll(auto))
+                    self.assertEqual(poller.next_read, retry+16+max(60, interval))
+                    self.assertEqual(poller.last_failure['reason'], 'timeout')
+                    poller.close()
+                    self.assertIsNone(poller.last_failure)
+
     def test_guard_poll_reuses_connection_and_ignores_stale_reply(self):
         from unittest.mock import Mock
         import json
@@ -2095,26 +2690,24 @@ class HUDInteractionTests(unittest.TestCase):
         poller = GuardPoller()
         proc = Mock()
         poller.process, poller.guard = proc,auto.guard
-        lines = []
-        proc.canReadLine.side_effect = lambda: bool(lines)
-        proc.readLine.side_effect = lambda: lines.pop(0)
-        proc.write.side_effect = len
+        proc.poll.return_value = None
+        proc.stdin.write.side_effect = len
         poller.request, poller.sent = 1, 100
         def send(**args):
-            lines.append(json.dumps(args).encode())
+            poller._replies.put((clock.return_value, json.dumps(args).encode()))
         raw = dict(limitId='codex', primary=dict(windowDurationMins=300, resetsAt=17000, usedPercent=40))
         with patch('hud_qt.time.time',return_value=101) as clock:
             send(id=1,result={})
             self.assertIsNone(poller.poll(auto))
-            self.assertEqual(json.loads(proc.write.call_args.args[0])['method'],'account/rateLimits/read')
+            self.assertEqual(json.loads(proc.stdin.write.call_args.args[0])['method'],'account/rateLimits/read')
             send(id=2,result=dict(rateLimitsByLimitId=dict(codex=raw)))
             self.assertEqual(poller.poll(auto),(raw,101))
             clock.return_value = 115
             poller.poll(auto)
-            self.assertEqual(proc.write.call_count,2)
+            self.assertEqual(proc.stdin.write.call_count,2)
             clock.return_value = 116
             poller.poll(auto)
-            self.assertEqual(proc.write.call_count,3)
+            self.assertEqual(proc.stdin.write.call_count,3)
             clock.return_value = 117
             send(method='account/rateLimits/updated',params=dict(rateLimits=raw))
             send(id=3,result=dict(rateLimits=raw))
@@ -2122,7 +2715,7 @@ class HUDInteractionTests(unittest.TestCase):
             auto.configure_guard({300:'off',10080:'off'},[])
             self.assertIsNone(poller.poll(auto))
             self.assertIsNone(poller.process)
-            proc.closeWriteChannel.assert_called_once()
+            proc.stdin.close.assert_called_once()
 
     def test_subscription_snapshot_reaches_guard_before_timer_without_chat(self):
         w = self.w
@@ -2205,13 +2798,13 @@ class HUDInteractionTests(unittest.TestCase):
         self.expand()
         self.assertLess(self.hit('clock-0').y(), self.hit('clock-1').y())
         lines = []
-        class ClockPainter(QPainter):
+        class ClockPainter:
             def drawLine(self, *args):
                 if len(args) == 2 and isinstance(args[0], QPointF):
                     lines.append(args)
                 super().drawLine(*args)
 
-        with patch('hud_qt.QPainter', ClockPainter):
+        with record_painters(ClockPainter):
             w.grab()
         regions = {key: rect for rect, key, _ in w._hit_regions}
         for i, count in enumerate((5, 7)):
@@ -2311,6 +2904,50 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertEqual(snap['composer'], ('读取中', '慢点用', True))
         self.assertIn('本机未找到',snap['feedback']['message'])
 
+    def test_guard_dialog_open_during_identity_check_restores_saved_modes(self):
+        from accounts import AccountBoundary
+        w = self.w
+        auto = w.auto_probe
+        auto.home.mkdir(exist_ok=True,parents=True)
+        (auto.home/'auth.json').touch()
+        w.account_boundary = AccountBoundary(auto.home)
+        auto.reset_login()
+        auto.configure(False,False)
+        self.assertTrue(auto.configure_guard({300:'hello',10080:'probe'},[],interval=120))
+        auto.verify_account = True
+        auto.reset_login()
+        w.show_quota_guard()
+        dialog = w.guard_dialog
+        self.assertFalse(dialog.save_button.isEnabled())
+        with patch('auto_probe.read_account_key',return_value='f'*64):
+            auto.check_identity()
+            auto.identity_check.result(timeout=3)
+            auto.check_identity()
+        dialog.refresh()
+        self.assertTrue(dialog.save_button.isEnabled())
+        self.assertTrue(dialog.buttons[300,'hello'].isChecked())
+        self.assertTrue(dialog.buttons[10080,'probe'].isChecked())
+        self.assertEqual(dialog.intervals.checkedId(),120)
+        dialog.reject()
+
+    def test_quota_empty_refresh_does_not_enable_guard_or_probe(self):
+        from skins import SKINS
+        w = self.w
+        w.set_view_mode('expanded')
+        w.windows = []
+        with patch.object(w, 'request_quota_refresh') as refresh, patch('auto_probe.Detection') as probe:
+            for skin in SKINS:
+                w.set_skin(skin)
+                w.draw()
+                self.finish_animation()
+                point = self.hit('refresh-quota')
+                self.mouse(QEvent.MouseButtonPress, point)
+                self.mouse(QEvent.MouseButtonRelease, point)
+                refresh.assert_called_once_with()
+                refresh.reset_mock()
+            self.assertFalse(w.auto_probe.guard.enabled)
+            probe.assert_not_called()
+
     def test_pending_quota_scan_throttled_and_dropped_after_login_change(self):
         from accounts import AccountBoundary
         w = self.w
@@ -2349,7 +2986,7 @@ class HUDInteractionTests(unittest.TestCase):
         snap = w.hud_snapshot()
         snap['header'].update(model='hidden-model', chat_title='hidden-chat', full_title='hidden-chat' * 20)
         texts = []
-        class TextPainter(QPainter):
+        class TextPainter:
             def drawText(self, *args):
                 texts.extend(x for x in args if isinstance(x, str))
                 return super().drawText(*args)
@@ -2360,7 +2997,7 @@ class HUDInteractionTests(unittest.TestCase):
             w._morph_anim.stop()
             w._sync_size_immediate(snap)
             texts.clear()
-            with patch('hud_qt.QPainter', TextPainter):
+            with record_painters(TextPainter):
                 w.grab()
             self.assertIn('Astra-Take-me-away', texts)
             self.assertNotIn('hidden-model', ''.join(texts))
@@ -2666,6 +3303,29 @@ class HUDInteractionTests(unittest.TestCase):
         self.assertEqual((normal.value(), tight.value()), (5, 10))
         self.assertNotIn('compaction_limits', read_preferences(w.preferences_path)['display'])
 
+    def test_context_categories_without_hover_expansion(self):
+        from skins import SKINS
+        w = self.w
+        w._init_demo_data()
+        snap = w.hud_snapshot()
+        snap['context_window'] = dict(used=8100, limit=10000, free=1900, percent=81)
+        snap['context_mix'] = dict(counts=dict(exchange=6000, tools=2100), overflow=False)
+        w.set_hover_opens_panel(False)
+        with patch.object(w, 'hud_snapshot', return_value=snap):
+            w.set_view_mode('expanded')
+            self.finish_animation()
+            for skin in SKINS:
+                w.set_skin(skin)
+                self.finish_animation()
+                self.mouse(QEvent.MouseMove, self.hit('context-bar-exchange'))
+                self.assertTrue(w._tooltip.isVisible(), skin)
+                self.assertIn('工具交互', w._tooltip._text)
+                self.assertIn('60.00%', w._tooltip._text)
+                self.mouse(QEvent.MouseMove, self.hit('context-share'))
+                self.assertIn('系统工具', w._tooltip._text)
+                self.mouse(QEvent.MouseMove, self.hit('quota-0'))
+                self.assertFalse(w._tooltip.isVisible(), skin)
+
     def test_hover_over_ranked_segments_on_both_sides_of_expansion(self):
         w = self.w
         snap = w.hud_snapshot()
@@ -2724,7 +3384,7 @@ class HUDInteractionTests(unittest.TestCase):
                     with Measure(img) as painter:
                         w._paint_context(painter,QRectF(0,0,320,65),snap,theme,None,None)
                     self.assertEqual(painter.percent_color, theme[ink])
-                    self.assertEqual(img.pixelColor(26,30).name(), green)
+                    self.assertEqual(img.pixelColor(26,27).name(), green)
 
     def test_collapsed_log_keeps_counting_until_context_is_shown(self):
         import json
@@ -2899,7 +3559,7 @@ class HUDInteractionTests(unittest.TestCase):
             w.grab()
             layout = w._expanded_parts(w._paint_snapshot)[0]
             self.assertEqual(layout.cost_title, layout.amounts)
-            self.assertEqual(layout.cost_title.top, layout.quotas.bottom + 4)
+            self.assertEqual(layout.cost_title.top, layout.quotas.bottom + 2)
             rects = {key:rect for rect,key,_ in w._hit_regions}
             for key in ('anttrail', 'cost-turn', 'cost-session'):
                 self.assertEqual(rects[key].top(),layout.cost_title.top)
@@ -2943,24 +3603,30 @@ class HUDInteractionTests(unittest.TestCase):
                                 w.grab()
                             layout = w._expanded_parts(w._paint_snapshot)[0]
                             keys = [key for _, key, _ in w._hit_regions]
-                            self.assertEqual('cost-turn' in keys, not (hide or limit))
+                            cost_shown = not (hide or limit)
+                            self.assertEqual('cost-turn' in keys, cost_shown)
                             self.assertEqual(keys.count('anttrail'), 1)
-                            if not hide and not limit:
+                            if cost_shown:
                                 normal_height = layout.height
-                            elif hide:
-                                self.assertEqual(layout.height, normal_height)
                             else:
                                 self.assertLess(layout.height, normal_height)
                             if skin == 'industrial':
-                                self.assertTrue(any(c.args == ('steam-nameplate.jpg',) for c in textures.call_args_list))
-                            else:
-                                stops = w._scene.backdrop[0][-1]
-                                if not hide and not limit:
-                                    original = stops
+                                self.assertEqual(
+                                    any(c.args == ('steam-nameplate.jpg',) for c in textures.call_args_list),
+                                    cost_shown,
+                                )
+                            elif skin == 'ocean':
+                                _, panel_h, *_, stops = w._scene.backdrop[0]
+                                if cost_shown:
+                                    self.assertGreaterEqual(panel_h - stops[-1], 31)
                                 else:
-                                    self.assertEqual(stops, original)
-                                if skin == 'ocean':
-                                    self.assertGreaterEqual(layout.height - stops[-1], 32)
+                                    self.assertEqual(stops[-1], panel_h)
+                            elif skin == 'forest':
+                                _, panel_h, *_, stops = w._scene.backdrop[0]
+                                if cost_shown:
+                                    self.assertLess(stops[0], panel_h)
+                                else:
+                                    self.assertEqual(stops[0], panel_h)
 
     def test_anttrail_survives_hidden_cost_and_height_limit_in_every_theme(self):
         from skins import SKINS
@@ -3091,11 +3757,11 @@ class HUDInteractionTests(unittest.TestCase):
                             breakdown=dict(turn=detail(100), session=detail(200)))
         def basis_count():
             labels = []
-            class CostPainter(QPainter):
+            class CostPainter:
                 def drawText(self, *args):
                     labels.extend(x for x in args if isinstance(x, str))
                     return super().drawText(*args)
-            with patch('hud_qt.QPainter', CostPainter):
+            with record_painters(CostPainter):
                 w.grab()
             return labels.count('按 Codex 企业公开价估算 · 非实际账单')
 
@@ -3339,6 +4005,20 @@ class HUDInteractionTests(unittest.TestCase):
             QTest.mouseClick(picker._list.viewport(), Qt.LeftButton, Qt.NoModifier, point)
             self.app.processEvents()
             bind.assert_called_once_with(b, manual=True)
+
+    def test_picker_searches_end_of_packed_title_and_old_alias(self):
+        from routing import PackedTitle
+        w = self.w
+        name = '一二三' * 500 + '末尾目标'
+        alias = 'ABC' * 500 + 'Straße'
+        w.sessions = [dict(id='a', name=PackedTitle(name), aliases=[PackedTitle(alias)]),
+                      dict(id='b', name='其他会话')]
+        w.choose()
+        for query in ['末尾目标', 'STRASSE']:
+            w.selector._search.setText(query)
+            self.assertEqual(w.selector._list.count(), 1)
+            self.assertTrue(w.selector._list.item(0).text().startswith(name+'\n'))
+        w._ui_close_selector()
 
     def test_selecting_a_chat_finishes_after_mouse_release_then_disposes_the_picker(self):
         w = self.w
@@ -3890,13 +4570,13 @@ class HUDInteractionTests(unittest.TestCase):
         w.display_options['phrases']['critical'] = '这条提示比较长需要注意哦'
         w.update_available = dict(version='2.0.0')
         texts = {}
-        class Capture(QPainter):
+        class Capture:
             def drawText(self, *args):
                 box = args[0]
                 x = box.left() if isinstance(box, QRectF) else box.x()
                 texts[args[-1]] = x + QFontMetricsF(self.font()).horizontalAdvance(args[-1])
                 return super().drawText(*args)
-        with patch('hud_qt.QPainter', Capture), patch.object(w, '_small_probe_badge', return_value=('模型一致','likely_match')):
+        with record_painters(Capture), patch.object(w, '_small_probe_badge', return_value=('模型一致','likely_match')):
             for mode, width in [('auto',400),('auto',155),('floating',0)]:
                 w.host['composer_slot'] = (-3280, w.host['y']+880, -3280+width, w.host['y']+908)
                 w.set_view_mode(mode)

@@ -368,9 +368,10 @@ Function Validate
         !insertmacro SetupResult 6
         Abort
       ${EndIf}
-      MessageBox MB_YESNO|MB_ICONQUESTION "$(Migrate)" /SD IDNO IDYES +3
+      MessageBox MB_YESNO|MB_ICONQUESTION "$(Migrate)" /SD IDNO IDYES migration_confirmed
       !insertmacro SetupResult 7
       Abort
+      migration_confirmed:
     ${EndIf}
   ${EndIf}
   ; “离开页面时验证”仍须检查 NSIS 对规范化路径的判定和磁盘空间。
@@ -439,7 +440,11 @@ Section
   ; 用 NSIS 生成快捷方式，辅助程序将这些文件与注册表作为同一次登记发布。
   ClearErrors
   SetOutPath "$INSTDIR"
-  CreateShortcut "$PLUGINSDIR\Startup.lnk" "$INSTDIR\app\AstraHUD.exe" "--startup"
+  !ifdef RUST_LAUNCHER
+    CreateShortcut "$PLUGINSDIR\Startup.lnk" "$INSTDIR\app\AstraLauncher.exe" "--startup" "$INSTDIR\app\AstraHUD.exe"
+  !else
+    CreateShortcut "$PLUGINSDIR\Startup.lnk" "$INSTDIR\app\AstraHUD.exe" "--startup"
+  !endif
   CreateShortcut "$PLUGINSDIR\Menu.lnk" "$INSTDIR\app\AstraHUD.exe"
   CreateShortcut "$PLUGINSDIR\Desktop.lnk" "$INSTDIR\app\AstraHUD.exe"
   IfErrors rollback

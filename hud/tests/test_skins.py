@@ -317,12 +317,44 @@ class SkinTests(unittest.TestCase):
                     steps.append(hypot(delta.x(),delta.y()))
             self.assertLess(max(steps)/min(steps),1.1)
 
+    def test_clock_figures_preserve_atlas_positions_and_magnitudes(self):
+        from itertools import combinations
+        from math import dist, hypot
+        from sky_atlas import catalog
+        from skin_cosmos import DIAL_STARS
+        stars, lines = catalog()
+        for name, indices in (
+            ('Cep', (25393, 24570, 23920, 22971, 23165)),
+            ('Psc', (25212, 25406, 25489, 25436, 25189, 25029, 25093)),
+        ):
+            shape = DIAL_STARS[len(indices)]
+            self.assertEqual([p[2] for p in shape], [stars[i][3] for i in indices])
+            self.assertEqual(shape[0][1], min(y for x,y,m in shape))
+            self.assertLess(sum(shape[i-1][0]*y - shape[i-1][1]*x
+                                for i,(x,y,m) in enumerate(shape)), 0)
+            for i, star in enumerate(indices):
+                self.assertIn(sorted((indices[i-1], star)), lines[name])
+
+            # 以星群平均方向为切面法向，比较所有点对（含对角线），允许平移、旋转与统一缩放。
+            vectors = [stars[i][:3] for i in indices]
+            total = tuple(map(sum, zip(*vectors)))
+            normal = tuple(x/hypot(*total) for x in total)
+            projected = []
+            for v in vectors:
+                denom = 1 + sum(a*b for a,b in zip(normal,v))
+                projected.append(tuple((a+b)/denom for a,b in zip(normal,v)))
+            scale = dist(shape[0][:2],shape[1][:2])/dist(projected[0],projected[1])
+            for i,j in combinations(range(len(shape)),2):
+                self.assertAlmostEqual(dist(shape[i][:2],shape[j][:2]),
+                                       scale*dist(projected[i],projected[j]), delta=.001)
+
     def test_cosmos_digit_pitch_time_and_band_contrast(self):
-        from skin_cosmos import advance,dial_arcs,CONSTELLATION_SEGMENTS
+        from skin_cosmos import advance,CONSTELLATION_SEGMENTS
+        from skin_scene import remaining_arcs
         from transparent import contrast
         t=hud_theme('cosmos')
         self.assertGreaterEqual(contrast(t['quota_ring'],t['track']),3)
-        self.assertLess(contrast(t['quota_ring'],t['bg']),contrast(t['green'],t['bg']))
+        self.assertLess(contrast(t['quota_ring'],t['bg']),contrast(t['fg'],t['bg']))
         self.assertGreaterEqual(contrast(t['series1'],t['track']),3)
         self.assertLess(contrast(t['series1'],t['bg']),contrast(t['green'],t['bg']))
         self.assertTrue(set('0123456789~')<=set(CONSTELLATION_SEGMENTS))
@@ -330,10 +362,8 @@ class SkinTests(unittest.TestCase):
         self.assertEqual(advance('.'),.26)
         for n in (5,7):
             for pct in (0,25,50,94,100):
-                arcs=list(dial_arcs(pct,n))
-                self.assertEqual(len(arcs),n)
-                self.assertAlmostEqual(sum(1-a[2] for a in arcs),pct*n/100)
-        self.assertAlmostEqual(next(dial_arcs(100*(1-4/168),7))[2],1/6)
+                self.assertAlmostEqual(sum(remaining_arcs(pct,n)),pct*n/100)
+        self.assertAlmostEqual(1-remaining_arcs(100*(1-4/168),7)[0],1/6)
         for level,color in t['quota_text'].items():
             self.assertGreaterEqual(contrast(color,t['surface']),4.5)
             self.assertGreaterEqual(contrast(t['quota_bar'][level],t['track']),3)
@@ -359,8 +389,7 @@ class SkinTests(unittest.TestCase):
                 self.assertEqual(sand + COST_INSET, layout.cost_title.top)
                 self.assertLess(sand, layout.amounts.top)
             else:
-                self.assertEqual(sand + COST_INSET, layout.ant_footer.top)
-                self.assertGreaterEqual(layout.height - sand, 32)
+                self.assertEqual(sand, layout.height)
 
     def test_sticker_contrast_on_every_card(self):
         from transparent import contrast
@@ -583,6 +612,26 @@ class QtViewModeStateTests(unittest.TestCase):
                 w.close()
                 w.deleteLater()
                 app.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def test_cosmos_frame_and_dialog_edges_avoid_bright_white_rims(self):
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtWidgets import QApplication
+        from skin_art import dialog_edge
+        from skin_cosmos import shell
+        QApplication.instance() or QApplication([])
+        for skin in ('cosmos', 'ocean', 'pop', 'cyber', 'industrial', 'forest'):
+            theme = hud_theme(skin)
+            self.assertIn('border-radius:0px;', dialog_edge(theme))
+            if skin != 'forest':
+                self.assertNotIn('border-radius:0px;', dialog_edge(theme, frameless=True))
+        t = hud_theme('cosmos')
+        im = QImage(376, 596, QImage.Format_RGB32)
+        im.fill(0xff000003)
+        with QPainter(im) as p:
+            p.setRenderHint(QPainter.Antialiasing)
+            shell(p, 376, 596, t, False, False, ())
+        top_edge = [max(im.pixelColor(x, 1).getRgb()[:3]) for x in range(30, 346)]
+        self.assertLess(max(top_edge), 95)
 
 
 class TkMotionTests(unittest.TestCase):

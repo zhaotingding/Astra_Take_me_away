@@ -19,6 +19,87 @@ class TurnStatsTests(unittest.TestCase):
         self.t = SessionTelemetry('unused', 's1')
         self.t.consume(start())
 
+    def test_sparse_clock_allocation_and_late_events_are_isolated(self):
+        from telemetry import TurnRecord
+        a, b = TurnRecord(), TurnRecord()
+        for key in ('calls', 'names', 'started', 'spans', 'model_spans', 'output_spans'):
+            self.assertIsNone(getattr(a.clock, key))
+        a.clock.item(dict(type='item_completed', item=dict(type='AgentMessage'),
+                          started_at_ms=1000, completed_at_ms=3000))
+        self.assertEqual(a.clock.output_spans, {(1000, 3000)})
+        self.assertIsNone(a.clock.started)
+        self.assertIsNone(b.clock.output_spans)
+        a.clock.call('function_call_output', 'late', 4, None)
+        a.clock.call('function_call', 'late', 3, None)
+        a.start, a.complete, a.duration_ms = 1, True, 4000
+        self.assertEqual(a.clock.values(a, 5)['tool_ms'], 1000)
+        self.assertIsNone(b.clock.calls)
+
+    def test_exact_request_supersedes_only_fallback_price_samples(self):
+        t = self.t
+        t.consume(snap())
+        row = t.turns['t1']
+        t.consume(raw(a={'output_tokens': 3}))
+        self.assertEqual(len(row.price_fallback), 1)
+        t.consume(raw())
+        self.assertFalse(row.price_fallback)
+        t.consume(snap(amount(200,40),3))
+        self.assertFalse(row.price_fallback)
+        self.assertEqual(row.fallback['output_tokens'], 40)
+        self.assertEqual(t.outputs, 20)
+        self.assertTrue(row.fallback_observed)
+
+    def test_packed_history_accepts_late_tool_return_and_new_output(self):
+        t = self.t
+        for i in range(24):
+            self.message(i*100, i*100+80)
+        t.consume(obj('response_item',dict(type='function_call',call_id='late',name='exec'),4))
+        t.consume(raw(s=8))
+        t.consume(end())
+        row = t.turns['t1']
+        self.assertIsNone(t.completed_performance('t1')['model_tokens_per_second'])
+        self.assertIsInstance(row.clock._packed, bytes)
+        t.consume(obj('response_item',dict(type='function_call_output',call_id='late',turn_id='t1'),6))
+        self.message(6100,7800)
+        self.assertEqual(row.clock.values(row,row.end)['tool_ms'],2000)
+        self.assertEqual(len(row.clock.output_spans),25)
+        self.assertEqual(row.clock.names['late'],'exec')
+        self.assertEqual(t.completed_performance('t1')['output_tokens'],20)
+        self.assertEqual(row.clock.values(row,row.end)['tool_ms'],2000)
+
+    def test_completed_timing_stays_packed_and_invalidates_after_late_events(self):
+        from unittest.mock import patch
+        from turn_stats import TurnClock
+        for i in range(24):
+            self.message(i*100, i*100+80)
+        self.t.consume(obj('response_item',dict(type='function_call',call_id='a'),4))
+        self.t.consume(end())
+        first = turn_metrics(self.t)
+        self.assertIsNone(first['tool_ms'])
+        first['tool_ms'] = 1
+        clock = self.t.turns['t1'].clock
+        self.assertIsInstance(clock._packed, bytes)
+        with patch.object(TurnClock, '_restore', side_effect=AssertionError('unnecessary restore')):
+            self.assertIsNone(turn_metrics(self.t)['tool_ms'])
+        self.t.consume(obj('response_item',dict(type='function_call_output',call_id='a',turn_id='t1'),6))
+        self.assertEqual(turn_metrics(self.t)['tool_ms'], 2000)
+        self.assertIsInstance(clock._packed, bytes)
+        self.t.consume(start('next', 12))
+        self.assertIsNone(turn_metrics(self.t)['tool_ms'])
+        self.assertEqual(turn_metrics(self.t)['average_ms'], 10000)
+
+    def test_request_index_and_fingerprints_follow_valid_and_late_usage(self):
+        t = self.t
+        t.consume(raw('a', a={'output_tokens': 2}, system_fingerprint='fp-1'))
+        row = t.turns['t1']
+        self.assertFalse(row.requests)
+        t.consume(raw('a', system_fingerprint='fp-2'))
+        t.consume(raw('a', system_fingerprint='fp-1'))
+        self.assertEqual(row.requests, {'a'})
+        self.assertEqual(row.fingerprints, {'fp-1', 'fp-2'})
+        self.assertEqual(len(row.output_samples), 1)
+        self.assertFalse(row.unmeasured_requests)
+
     def message(self, begin_ms, end_ms):
         base = round(self.t.turns['t1'].start * 1000)
         self.t.consume(obj('event_msg', dict(type='item_completed',item=dict(type='AgentMessage'),

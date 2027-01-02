@@ -156,12 +156,14 @@ def watch_turn(tail, ident):
     # 逐请求模型只认用量记录本身，档位允许引用当时生效的设置，并在明细标明来源。
     contexts = effective_history(row.watch_contexts)
     settings = effective_history(tail.price_settings)
-    events = list(row.price_requests.items()) + list(row.unmeasured_requests.items())
-    events.sort(key=lambda event: event[1][0] or 0)
+    # 与计价一样按请求解包一次。未报告推理量和明确报告零必须区分。
+    events = [(at, model, tier, direct, reasoning if measured else None)
+              for _, _, reasoning, at, model, tier, direct, measured in row.price_requests.billable()]
+    events.extend((*meta, None) for meta in row.unmeasured_requests.values())
+    events.sort(key=lambda event: event[0] or 0)
     samples, expected, settings_efforts = [], [], []
     mismatch = effort_diff = missing_setting = False
-    for rid, meta in events:
-        at, model, tier, direct = meta[:4]
+    for at, model, tier, direct, reasoning in events:
         planned, planned_tier, effort = resolve_sample_identity('', '', '', at, contexts, settings)
         if planned:
             expected.append(planned)
@@ -173,11 +175,10 @@ def watch_turn(tail, ident):
         mismatch |= wrong_model
         effort_diff |= wrong_effort
         missing_setting |= not (planned and effort)
-        tokens = tail.requests.get((ident, rid))
         samples.append(dict(at=at, model=model, effort=direct or effort, direct=bool(direct), tier=tier or planned_tier,
                             planned_model=planned, planned_effort=effort,
                             model_mismatch=wrong_model, effort_mismatch=wrong_effort,
-                            reasoning=tokens['reasoning_output_tokens'] if tokens and meta[-1] is True else None))
+                            reasoning=reasoning))
 
     # 保留先前请求的异常，即使同一轮最后一次请求已回到目标模型。
     latest_request = samples[-1]['at'] if samples else None

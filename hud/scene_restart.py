@@ -13,7 +13,7 @@ import uuid
 
 from PySide6.QtCore import QIODevice, QSaveFile, QTimer
 
-from global_view import PALETTES, surface_matches
+from global_view import PALETTES, SEMANTIC_COLORS, surface_matches
 from local_io import write_json_atomic
 from native_window import windows_dll
 
@@ -24,9 +24,14 @@ BACKUP = 'codex-theme-backup.json'
 MODE = 'appearanceTheme'
 LEGACY_FIELDS = ('surface', 'ink', 'accent', 'accentSource', 'opaqueWindows')
 FIELDS = (*LEGACY_FIELDS, 'contrast')
+SUBTABLES = ('fonts', 'semanticColors')
+SEMANTIC_FIELDS = ('diffAdded', 'diffRemoved', 'skill')
+HEX_COLOR = re.compile(r'^#[0-9a-fA-F]{6}$')
 TABLES = ('appearanceDarkChromeTheme', 'appearanceLightChromeTheme')
 FIELD_NAMES = {MODE:'明暗模式', 'surface':'背景', 'ink':'文字', 'accent':'强调色',
-               'accentSource':'强调色来源', 'opaqueWindows':'窗口透明效果', 'contrast':'主题对比度'}
+               'accentSource':'强调色来源', 'opaqueWindows':'窗口透明效果', 'contrast':'主题对比度',
+               'fonts':'字体配置', 'semanticColors':'语义配色',
+               'diffAdded':'语义配色', 'diffRemoved':'语义配色', 'skill':'语义配色'}
 
 
 def _check_fields(values):
@@ -36,11 +41,24 @@ def _check_fields(values):
         if key == MODE:
             if value is not None and not isinstance(value, str):
                 raise ValueError
-        elif key in TABLES and isinstance(value, dict) and set(value) in (set(LEGACY_FIELDS), set(FIELDS)):
+        elif key in TABLES and isinstance(value, dict):
+            scalar_keys = set(value) - set(SUBTABLES)
+            if scalar_keys not in (set(LEGACY_FIELDS), set(FIELDS)):
+                raise ValueError
             for name, color in value.items():
-                if color is None:
+                if name == 'fonts':
+                    if color is not None and color != {}:
+                        raise ValueError
+                elif name == 'semanticColors':
+                    if (not isinstance(color, dict) or not color
+                            or not set(color).issubset(SEMANTIC_FIELDS)):
+                        raise ValueError
+                    for sub_val in color.values():
+                        if sub_val is not None and not (isinstance(sub_val, str) and HEX_COLOR.fullmatch(sub_val)):
+                            raise ValueError
+                elif color is None:
                     continue
-                if name == 'contrast':
+                elif name == 'contrast':
                     if type(color) is not int or not 0 <= color <= 100:
                         raise ValueError
                 elif not isinstance(color, bool if name == 'opaqueWindows' else str):
@@ -49,17 +67,18 @@ def _check_fields(values):
             raise ValueError
 
 
-def _replace_table(lines, name, values, newline):
+def _replace_table(lines, name, values, newline, *, create_empty=False, remove_empty=False):
     # Require plain TOML tables and simple scalars. Preserve inline comments and other settings.
     header = re.compile(r'\s*\[' + re.escape(name) + r'\]\s*(?:#.*)?$')
-    start = next((i+1 for i, line in enumerate(lines) if header.fullmatch(line.rstrip())), None)
-    if start is None:
-        if all(value is None for value in values.values()):
-            return
+    header_idx = next((i for i, line in enumerate(lines) if header.fullmatch(line.rstrip())), None)
+    if header_idx is None:
+        if not create_empty and all(value is None for value in values.values()):
+            return False
         if lines and not lines[-1].endswith('\n'):
             lines[-1] += newline
         lines.append(f'[{name}]' + newline)
-        start = len(lines)
+        header_idx = len(lines) - 1
+    start = header_idx + 1
     end = next((i for i in range(start, len(lines)) if lines[i].lstrip().startswith('[')), len(lines))
     for key, value in values.items():
         pattern = re.compile(r'([ \t]*' + key + r"""[ \t]*=[ \t]*)(?:"(?:[^"\\]|\\.)*"|'[^']*'|true|false|[0-9]+)([ \t]*(?:#[^\r\n]*)?\r?\n?)""")
@@ -74,6 +93,25 @@ def _replace_table(lines, name, values, newline):
                     lines[start-1] += newline
                 lines.insert(start, key + ' = ' + json.dumps(value) + newline)
                 end += 1
+    if remove_empty and all(not lines[i].strip() for i in range(start, end)):
+        lines[header_idx:end] = []
+        return True
+    return False
+
+
+def _remove_inline_empty_table(lines, table, key):
+    # Codex 重写 config.toml 时可能把空子表改写为内联 `fonts = {}`。
+    header = re.compile(r'\s*\[' + re.escape(table) + r'\]\s*(?:#.*)?$')
+    start = next((i + 1 for i, line in enumerate(lines) if header.fullmatch(line.rstrip())), None)
+    if start is None:
+        return False
+    end = next((i for i in range(start, len(lines)) if lines[i].lstrip().startswith('[')), len(lines))
+    pattern = re.compile(r'[ \t]*' + re.escape(key) + r'[ \t]*=[ \t]*\{[ \t]*\}[ \t]*(?:#[^\r\n]*)?\r?\n?')
+    for i in range(start, end):
+        if pattern.fullmatch(lines[i]):
+            lines[i] = ''
+            return True
+    return False
 
 
 def _render(raw, document, changes):
@@ -83,19 +121,57 @@ def _render(raw, document, changes):
     newline = '\r\n' if '\r\n' in text else '\n'
     lines = text.splitlines(keepends=True)
     desktop = expected.setdefault('desktop', {})
+    if not isinstance(desktop, dict):
+        raise ValueError
+    orig_desktop = document.get('desktop', {}) if isinstance(document.get('desktop'), dict) else {}
     for key, value in changes.items():
         if key == MODE:
-            table, target, values = 'desktop', desktop, {key: value}
-        else:
-            table, target, values = 'desktop.' + key, desktop.setdefault(key, {}), value
+            if value is None:
+                desktop.pop(key, None)
+            else:
+                desktop[key] = value
+            _replace_table(lines, 'desktop', {key: value}, newline)
+            continue
+        table = 'desktop.' + key
+        target = desktop.setdefault(key, {})
         if not isinstance(target, dict):
             raise ValueError
-        for field, new in values.items():
+        orig_table = orig_desktop.get(key, {}) if isinstance(orig_desktop.get(key), dict) else {}
+        scalars = {k: v for k, v in value.items() if k not in SUBTABLES}
+        for field, new in scalars.items():
             if new is None:
                 target.pop(field, None)
             else:
                 target[field] = new
-        _replace_table(lines, table, values, newline)
+        _replace_table(lines, table, scalars, newline)
+        # 同步 Codex 校验必需的 fonts 与 semanticColors 子表，恢复时只清理 Astra 新增的空子表。
+        if 'fonts' in value:
+            fonts = value['fonts']
+            if fonts is None:
+                removed = (_replace_table(lines, table + '.fonts', {}, newline, remove_empty=True)
+                           or _remove_inline_empty_table(lines, table, 'fonts'))
+                if removed or target.get('fonts') is None:
+                    target.pop('fonts', None)
+            else:
+                existing = target.setdefault('fonts', {})
+                if not isinstance(existing, dict):
+                    raise ValueError
+                if 'fonts' not in orig_table:
+                    _replace_table(lines, table + '.fonts', {}, newline, create_empty=True)
+        if 'semanticColors' in value:
+            semantic = value['semanticColors']
+            sub_target = target.setdefault('semanticColors', {})
+            if not isinstance(sub_target, dict):
+                raise ValueError
+            for field, new in semantic.items():
+                if new is None:
+                    sub_target.pop(field, None)
+                else:
+                    sub_target[field] = new
+            removed = _replace_table(lines, table + '.semanticColors', semantic, newline,
+                                     remove_empty=not sub_target)
+            if not sub_target and (removed or 'semanticColors' not in orig_table):
+                target.pop('semanticColors', None)
     result = ''.join(lines)
     if tomllib.loads(result) != expected:
         raise ValueError('Ambiguous desktop settings')
@@ -142,6 +218,10 @@ class PaletteChange:
                 colors.update(accentSource='custom', opaqueWindows=True)
                 if name == 'ocean':
                     colors.update(surface='#D5F7FC', ink='#0D2A3F', accent='#065C8C')
+                if 'fonts' in self.saved[table]:
+                    colors['fonts'] = {}
+                if 'semanticColors' in self.saved[table]:
+                    colors['semanticColors'] = {k: SEMANTIC_COLORS[name][k] for k in self.saved[table]['semanticColors']}
                 self.last[table] = colors
                 if desktop.get(MODE) == mode:
                     self.last[MODE] = mode
@@ -158,9 +238,43 @@ class PaletteChange:
             current = desktop.get(name, {})
             if not isinstance(current, dict):
                 raise ValueError
+            saved_table = self.saved.get(name, {})
             for field, value in self.last.get(name, {}).items():
-                if current.get(field) != value and field in self.saved.get(name, {}):
-                    self.saved[name][field] = current.get(field)
+                if field == 'fonts':
+                    # 用户后来配置了字体时释放接管，避免恢复时删掉用户字体。
+                    if current.get('fonts') not in (None, {}) and 'fonts' in saved_table:
+                        saved_table.pop('fonts', None)
+                    continue
+                if field == 'semanticColors':
+                    current_sem = current.get('semanticColors', {})
+                    if not isinstance(current_sem, dict):
+                        raise ValueError
+                    saved_sem = saved_table.get('semanticColors')
+                    if not isinstance(saved_sem, dict):
+                        continue
+                    for sub_key, sub_val in value.items():
+                        if sub_key not in saved_sem:
+                            continue
+                        actual = current_sem.get(sub_key)
+                        same = (isinstance(actual, str) and isinstance(sub_val, str)
+                                and actual.lower() == sub_val.lower())
+                        if not same:
+                            if actual is None:
+                                saved_sem[sub_key] = None
+                            elif isinstance(actual, str) and HEX_COLOR.fullmatch(actual):
+                                saved_sem.pop(sub_key, None)
+                            else:
+                                raise ValueError
+                    if not saved_sem:
+                        saved_table.pop('semanticColors', None)
+                    continue
+                actual = current.get(field)
+                if field in ('surface','ink','accent') and isinstance(actual,str) and isinstance(value,str):
+                    same = actual.lower() == value.lower()
+                else:
+                    same = type(actual) is type(value) and actual == value
+                if not same and field in saved_table:
+                    saved_table[field] = actual
         _check_fields(self.saved)
 
     def differences(self):
@@ -177,6 +291,23 @@ class PaletteChange:
                 raise ValueError
             for field, expected in fields.items():
                 actual = group.get(field)
+                if field == 'fonts':
+                    ok = (actual is None) if expected is None else isinstance(actual, dict)
+                    if not ok:
+                        changed.append(FIELD_NAMES[field])
+                    continue
+                if field == 'semanticColors':
+                    if not isinstance(actual, dict):
+                        if any(v is not None for v in expected.values()):
+                            changed.append(FIELD_NAMES[field])
+                        continue
+                    for sub_key, sub_exp in expected.items():
+                        sub_act = actual.get(sub_key)
+                        if isinstance(sub_act, str) and isinstance(sub_exp, str):
+                            sub_act, sub_exp = sub_act.lower(), sub_exp.lower()
+                        if type(sub_act) is not type(sub_exp) or sub_act != sub_exp:
+                            changed.append(FIELD_NAMES[sub_key])
+                    continue
                 if field in ('surface','ink','accent') and isinstance(actual,str) and isinstance(expected,str):
                     actual, expected = actual.lower(), expected.lower()
                 if type(actual) is not type(expected) or actual != expected:
@@ -203,8 +334,34 @@ class PaletteChange:
         saved = self.saved.setdefault(name, {})
         for key in FIELDS:
             saved.setdefault(key, before.get(key))
-        _check_fields(self.saved)
         colors.update(accentSource='custom', opaqueWindows=True)
+        # 补齐 Codex 校验必需的 fonts 与 semanticColors，同时保留用户已有的自定义配置。
+        before_fonts = before.get('fonts')
+        if before_fonts is not None and not isinstance(before_fonts, dict):
+            raise ValueError
+        if before_fonts is None or 'fonts' in saved:
+            saved.setdefault('fonts', None)
+            colors['fonts'] = {}
+        before_sem = before.get('semanticColors')
+        if before_sem is not None and not isinstance(before_sem, dict):
+            raise ValueError
+        before_sem = before_sem or {}
+        saved_sem = saved.get('semanticColors')
+        if saved_sem is not None and not isinstance(saved_sem, dict):
+            raise ValueError
+        missing_sem = {}
+        for sub_key in SEMANTIC_FIELDS:
+            cur = before_sem.get(sub_key)
+            if cur is not None and not (isinstance(cur, str) and HEX_COLOR.fullmatch(cur)):
+                raise ValueError
+            if cur is None or (saved_sem and sub_key in saved_sem):
+                missing_sem[sub_key] = SEMANTIC_COLORS[self.scene][sub_key]
+        if missing_sem:
+            target_sem = saved.setdefault('semanticColors', {})
+            for sub_key in missing_sem:
+                target_sem.setdefault(sub_key, before_sem.get(sub_key))
+            colors['semanticColors'] = missing_sem
+        _check_fields(self.saved)
         self.expected = {MODE: mode, name: colors}
         return _render(raw, document, self.expected)
 

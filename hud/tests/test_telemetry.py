@@ -23,6 +23,83 @@ class TelemetryTests(unittest.TestCase):
     def test_duplicate_and_foreign_response_ignored(self):
         for row in [start(),raw(),raw(),raw('foreign',thread='s2')]:self.t.consume(row)
         self.assertEqual(self.t.outputs,20)
+
+    def test_compact_requests_preserve_all_counts_order_and_late_reasoning(self):
+        from astra_watch import watch_turn
+        normal = dict(amount(500, 30, 230, 12), cache_write_input_tokens=43)
+        early = normal.copy()
+        del early['reasoning_output_tokens']
+        large = dict(amount(2**70, 2**32, 2**37, 2**31), cache_write_input_tokens=2**35)
+        for event in (start(), raw(a=early), raw(a=normal), end(),
+                      start('t2',11), raw(turn='t2',s=12,a=large), raw(turn='t2',s=12,a=large)):
+            self.t.consume(event)
+        index = self.t.requests
+        self.assertEqual(list(index.items()), [(('t1','r1'), usage(normal)), (('t2','r1'), usage(large))])
+        self.assertEqual(index.billing(('t1','r1')), ((500,230,30),12))
+        self.assertEqual(index.billing(('t2','r1')), ((2**70,2**37,2**32),2**31))
+        self.assertEqual(self.t.turn_usage('t1')['reasoning_output_tokens'],12)
+        self.assertEqual(self.t.turn_usage('t2'), usage(large))
+        self.assertEqual(len(self.t.turns['t1'].output_samples),1)
+        self.assertEqual(self.t.rejected_records,0)
+        self.assertEqual(watch_turn(self.t,'t1')['requests'][0]['reasoning'],12)
+
+    def test_interleaved_requests_keep_original_sample_time_and_late_metadata(self):
+        from astra_watch import watch_turn
+        base = BASE_TIME.timestamp()
+        t = self.t
+        t.consume(start())
+        t.consume(raw('a', s=1, a={'output_tokens': 3}, model='gpt-a'))
+        early = amount()
+        del early['reasoning_output_tokens']
+        t.consume(raw('a', s=3, a=early))
+        row = t.turns['t1']
+        self.assertEqual(row.output_samples, [(base + 3, 20)])
+        self.assertEqual(row.price_requests['a'][0], base + 1)
+        self.assertIsNone(watch_turn(t, 't1')['requests'][0]['reasoning'])
+        t.consume(start('t2', 11))
+        t.consume(raw('a', 't2', s=12, model='gpt-b'))
+        t.consume(raw('b', s=2, model='gpt-c', a=amount(o=31, r=0)))
+        t.consume(raw('a', s=20, effort='high'))
+        t.consume(raw('a', s=21, a=early, service_tier='priority'))
+        self.assertEqual(list(t.requests), [('t1', 'a'), ('t2', 'a'), ('t1', 'b')])
+        self.assertEqual(row.price_requests['a'], (base + 1, 'gpt-a', 'fast', 'high', True))
+        self.assertEqual(t.requests.reasoning(('t1', 'a')), 5)
+        self.assertEqual([r['reasoning'] for r in watch_turn(t, 't1')['requests']], [5, 0])
+        expected = [(base + 3, 20), (base + 2, 31)]
+        self.assertEqual(row.output_samples, expected)
+        t.consume(end())
+        self.assertEqual(row.output_samples, expected)
+        self.assertEqual(t.completed_performance('t1')['kind'], 'completed_turn')
+        t.consume(raw('late', s=11))
+        self.assertEqual(t.completed_performance('t1')['kind'], 'unavailable')
+        self.assertEqual(row.output_samples, expected + [(base + 11, 20)])
+
+    def test_request_window_checks_missing_and_out_of_order_times(self):
+        base = BASE_TIME.timestamp()
+        for bad in (None, -1, 16):
+            with self.subTest(bad=bad):
+                t = SessionTelemetry(Path('unused'), 's1')
+                t.consume(start())
+                t.consume(raw('a', s=9))
+                event = raw('b', s=bad or 0)
+                if bad is None:
+                    del event['timestamp']
+                t.consume(event)
+                t.consume(raw('c', s=4))
+                self.assertEqual(t.performance(now=base + 10)['kind'], 'unavailable')
+                t.consume(end())
+                self.assertEqual(t.completed_performance('t1')['kind'], 'unavailable')
+
+    def test_zero_request_establishes_boundary_but_invalid_usage_does_not(self):
+        self.t.consume(start())
+        self.t.consume(raw(a=amount(0,0,0,0)))
+        boundary = self.t.context_mix.boundary
+        self.assertEqual(boundary[1],0)
+        self.t.consume(raw('r2',s=2,a={'output_tokens':4}))
+        self.assertEqual(self.t.context_mix.boundary,boundary)
+        self.assertIsNone(self.t.requests.get(('t1','r2')))
+        self.assertEqual(self.t.requests.reasoning(('t1','r1')),0)
+
     def test_mirror_notification_not_added_to_request(self):
         for row in [start(),raw(),snap(),snap(s=3)]:self.t.consume(row)
         self.assertEqual(self.t.outputs,20);self.assertEqual(self.t.reasoning,5)

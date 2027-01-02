@@ -64,16 +64,17 @@ def build_capture(work):
     return output
 
 
-def build_rust_capture(work):
-    """Resolve the collector and notices from the same locked Rust build."""
-    manifest = ROOT/'native/Cargo.toml'
+def build_native(work, manifest, binary_name, notice, env=None, *, library=False):
+    """Resolve the executable and notices from the same locked Rust build."""
     args = ['--locked', '--manifest-path', str(manifest)]
     target = os.environ.get('CARGO_TARGET_DIR') or str(work/'cargo-target')
-    log = subprocess.check_output(['cargo', 'build', '--release', *args, '--target-dir', target,
-                                   '--message-format=json-render-diagnostics'], text=True, encoding='utf8')
+    component = ['--lib'] if library else ['--bin', binary_name]
+    log = subprocess.check_output(['cargo', 'build', '--release', *args, *component,
+                                   '--target-dir', target, '--message-format=json-render-diagnostics'],
+                                  text=True, encoding='utf8', env=env)
     artifacts = [row for row in map(json.loads, log.splitlines()) if row['reason'] == 'compiler-artifact']
-    binary, = [Path(row['executable']) for row in artifacts
-               if row.get('executable') and row['target']['name'] == 'astra-capture']
+    binary, = [Path(path) for row in artifacts if row['target']['name'] == binary_name
+               for path in row['filenames'] if path.endswith('.dll' if library else '.exe')]
     used = {row['package_id'] for row in artifacts}
     packages = json.loads(subprocess.check_output(['cargo', 'metadata', '--format-version', '1', *args]))
     notices = []
@@ -90,8 +91,28 @@ def build_rust_capture(work):
     sysroot = Path(subprocess.check_output(['rustc', '--print', 'sysroot'], encoding='utf8').strip())
     for name in ('MIT', 'Apache-2.0'):
         notices.append((sysroot/'share/doc/rust/licenses'/(name+'.txt')).read_text(encoding='utf8'))
-    (work/'Rust.txt').write_text('\n\n'.join(notices), encoding='utf8')
+    (work/notice).write_text('\n\n'.join(notices), encoding='utf8')
     return binary
+
+
+def build_rust_capture(work):
+    return build_native(work, ROOT/'native/Cargo.toml', 'astra-capture', 'Rust.txt')
+
+
+def bundle_launcher(work, app):
+    from PyInstaller.utils.win32 import icon as win_icon, versioninfo
+    binary = build_native(work, ROOT/'native/astra-launcher/Cargo.toml', 'astra-launcher',
+                          'RustLauncher.txt', dict(os.environ, ASTRA_LAUNCHER_APP_ID=release.APP_ID))
+    launcher = app/'AstraLauncher.exe'
+    shutil.copyfile(binary, launcher)
+    win_icon.CopyIcons_FromIco(str(launcher), [str(work/'astra.ico')])
+    path = work/'launcher-version.txt'
+    path.write_text((work/'version.txt').read_text().replace('AstraHUD.exe', launcher.name))
+    info = versioninfo.load_version_info_from_text_file(str(path))
+    versioninfo.write_version_info_to_executable(str(launcher), info)
+    shutil.copy2(work/'RustLauncher.txt', app/'licenses')
+    if not launcher.stat().st_size or not (app/'licenses/RustLauncher.txt').stat().st_size:
+        raise RuntimeError('Missing Rust launcher or license')
 
 
 def windows_version(version):
@@ -99,7 +120,25 @@ def windows_version(version):
     return (*parsed.release, parsed.pre[1] if parsed.pre else 0)
 
 
-def freeze(work, version, test, pub, *, rust_capture=True):
+def bundle_sky(work, app):
+    from sky_atlas import catalog
+    from sky_projection import read_table, write_table
+
+    binary = build_native(work, ROOT/'native/astra-sky/Cargo.toml', 'astra_sky',
+                          'RustSky.txt', library=True)
+    source = app/'_internal/sky_catalog.json.gz'
+    table = source.with_name('sky_catalog.bin')
+    stars, lines = catalog()
+    write_table(source, table, stars, lines)
+    packed, edges = read_table(source, table)
+    if list(packed) != stars or edges != lines:
+        raise ValueError('Sky atlas round trip failed')
+    shutil.copy2(binary, app/'_internal/AstraSky.dll')
+    shutil.copy2(work/'RustSky.txt', app/'licenses')
+
+
+def freeze(work, version, test, pub, *, rust_capture=True, rust_launcher=False, rust_token=False,
+           rust_sky=False):
     src = work/'src'
     src.mkdir(parents=True, exist_ok=True)
     for file in HUD.glob('*.py'):
@@ -120,6 +159,12 @@ def freeze(work, version, test, pub, *, rust_capture=True):
             if count != 1:
                 raise ValueError(f'Missing or duplicate release assignment: {name}')
         channel += "\nBASE = 'http://127.0.0.1:49261/releases'\nRELEASES_API = BASE\nCHANNEL_BASE = BASE + '/channel'\n"
+    # 只读绘图缓存随绘制代码及原始材质失效，同版本本机迭代也能识别。
+    art = hashlib.sha256()
+    textures = (name for name in THEME_ASSETS if name.startswith('steam-'))
+    for name in ('skin_industrial.py', 'skin_scene.py', 'steam_material.py', *textures):
+        art.update((src/name).read_bytes())
+    channel += f"\nSTEAM_ART = {art.hexdigest()!r}\n"
     (src/'release.py').write_text(channel, encoding='utf-8')
     capture = build_capture(work)
     native = build_rust_capture(work) if rust_capture else None
@@ -146,6 +191,10 @@ def freeze(work, version, test, pub, *, rust_capture=True):
         raise RuntimeError('Unexpected Tcl/Tk dependencies in the Qt distribution')
     for name in THEME_ASSETS:
         shutil.copy2(src/name,app/'_internal'/name)
+    import steam_material
+    from skin_industrial import render_bubbles
+    steam_material.build(app/'_internal')
+    steam_material.build_bubbles(app/'_internal', render_bubbles)
     shutil.copy2(capture, app/'_internal'/capture.name)
     # 只打包自测通过的计分资源，开发目录可能同时保留旧版对照环境。
     runtime = Path('dubias/runtime')
@@ -176,6 +225,15 @@ def freeze(work, version, test, pub, *, rust_capture=True):
     shutil.copy2(ROOT/'使用说明.md', app)
     licenses = app/'licenses'
     licenses.mkdir()
+    if rust_launcher:
+        bundle_launcher(work, app)
+    if rust_sky:
+        bundle_sky(work, app)
+    if rust_token:
+        token = build_native(work, ROOT/'native/astra-token/Cargo.toml', 'astra_token',
+                             'RustToken.txt', dict(os.environ, ASTRA_BUILD_PYTHON=sys.executable), library=True)
+        shutil.copy2(token, app/'_internal/AstraToken.dll')
+        shutil.copy2(work/'RustToken.txt', licenses)
     if native:
         shutil.copy2(native, app/'_internal/AstraCaptureRust.exe')
         shutil.copy2(work/'Rust.txt', licenses)
@@ -239,9 +297,12 @@ def compile_setup(work, app, output, test, version, *, delta_from=None):
     # 两种包共用完整清单、事务助手和卸载器，只有安装数据段不同。
     if not delta_from:
         build_transaction(work, app, test, version)
+    # 增量包可能复用已有启动器，登录入口以目标完整清单为准。
+    launcher = 'AstraLauncher.exe' in inventory(work, version)
     subprocess.run([str(nsis), '/V2', '/INPUTCHARSET', 'UTF8', '/DVERSION='+version,
                     '/DWINVERSION=' + '.'.join(map(str, windows_version(version))),
                     '/DID='+release.APP_ID, '/DWORK='+str(work), '/DOUTPUT='+str(output),
+                    *(['/DRUST_LAUNCHER'] if launcher else []),
                     *(['/DDELTA_FROM='+delta_from, '/DDELTA_FILES='+str(app)] if delta_from else []),
                     *(['/DTEST'] if test else []), str(HERE/'windows'/'setup.nsi')], check=True)
 
@@ -289,6 +350,9 @@ def main():
     parser.add_argument('--delta-from', action='append', help='Repeat for each source version. First is the legacy delta.')
     parser.add_argument('--rust-capture', action=argparse.BooleanOptionalAction, default=True,
                         help='Bundle Rust with C# fallback (default). Disable only for C# diagnostics.')
+    parser.add_argument('--rust-launcher', action='store_true', help='Use AstraLauncher for login supervision')
+    parser.add_argument('--rust-token', action='store_true', help='Use compact o200k_base counting with tiktoken fallback')
+    parser.add_argument('--rust-sky', action='store_true', help='Bundle the offline star table and Rust sky projector')
     args = parser.parse_args()
     test = args.test_version is not None
     version = args.test_version if test else args.beta_version if args.beta_version is not None else release.VERSION
@@ -337,7 +401,8 @@ def main():
         parser.error('Beta requires at least one previous build for delta updates')
     work = target/'work'
     output = target/release.filename(version)
-    app = freeze(work, version, test, public, rust_capture=args.rust_capture)
+    app = freeze(work, version, test, public, rust_capture=args.rust_capture,
+                 rust_launcher=args.rust_launcher, rust_token=args.rust_token, rust_sky=args.rust_sky)
     if beta:
         # 旧客户端按标准文件名发现更新。该文件仍为增量，不能新装。
         build_transaction(work, app, test, version)

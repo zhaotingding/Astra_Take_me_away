@@ -278,7 +278,7 @@ class Widget(RuntimeEngine):
         panel.geometry('540x160')
         tk.Label(panel, text='手动固定；右键菜单可以恢复自动跟随。', anchor='w').pack(padx=16, pady=(18, 9), fill='x')
         # Catalog refreshes continue while the picker is open. Bind against what it displays.
-        choices = [(s['id'], s['name']) for s in self.sessions]
+        choices = [(s['id'], str(s['name'])) for s in self.sessions]
         choice = ttk.Combobox(panel, state='readonly', values=[name + ' · ' + ident[:8] for ident, name in choices])
         choice.pack(padx=16, fill='x')
         if choices:

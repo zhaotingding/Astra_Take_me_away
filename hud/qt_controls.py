@@ -6,8 +6,7 @@ from PySide6.QtWidgets import (QAbstractButton, QCheckBox, QComboBox, QHBoxLayou
                                QPushButton, QSizePolicy, QToolButton, QToolTip)
 from transparent import contrast
 import skin_ocean as ocean
-import skin_cosmos as cosmos
-import skin_forest as forest
+import qt_scenes
 import skin_industrial as steam
 
 
@@ -115,12 +114,12 @@ class TabButton(QPushButton):
         if self.property('forest') and self.isChecked():
             with QPainter(self) as p:
                 for x in range(2,self.width()-3,6):
-                    forest.px(p,x,self.height()-2,4,2,forest.LEAF)
+                    qt_scenes.forest.px(p,x,self.height()-2,4,2,qt_scenes.forest.LEAF)
         if self.property('cosmos') and self.isChecked():
             with QPainter(self) as p:
                 p.setRenderHint(QPainter.Antialiasing)
                 for x in (4,self.width()-4):
-                    cosmos.star(p,QPointF(x,self.height()-3),3,cosmos.ICE)
+                    qt_scenes.cosmos.star(p,QPointF(x,self.height()-3),3,qt_scenes.cosmos.ICE)
         if self.property('ocean') and self.isChecked():
             with QPainter(self) as p:
                 p.setRenderHint(QPainter.Antialiasing)
@@ -143,9 +142,9 @@ class HelpDot(QToolButton):
     def paintEvent(self,event):
         if self.property('forest'):
             with QPainter(self) as p:
-                forest.stepped(p,QRectF(0,0,18,18),forest.GOLD if self.underMouse() or self.hasFocus() else '#45945c',3)
-                forest.stepped(p,QRectF(1,1,16,16),'#143321',2)
-                p.setPen(QColor(forest.GOLD))
+                qt_scenes.forest.stepped(p,QRectF(0,0,18,18),qt_scenes.forest.GOLD if self.underMouse() or self.hasFocus() else '#45945c',3)
+                qt_scenes.forest.stepped(p,QRectF(1,1,16,16),'#143321',2)
+                p.setPen(QColor(qt_scenes.forest.GOLD))
                 p.drawText(self.rect(),Qt.AlignCenter,'?')
             return
         if self.property('ocean'):
@@ -208,21 +207,21 @@ class Switch(QAbstractButton):
                 steam.bolt(p,rect.center().x(),14,3.4)
                 return
             if t['shell']=='forest':
-                forest.stepped(p,QRectF(2,4,36,20),t['ink'],3)
-                forest.stepped(p,QRectF(4,6,32,16),t['dim'],2)
+                qt_scenes.forest.stepped(p,QRectF(2,4,36,20),t['ink'],3)
+                qt_scenes.forest.stepped(p,QRectF(4,6,32,16),t['dim'],2)
                 if self.isChecked():
-                    forest.px(p,21,7,14,14,t['border'])
-                    forest.px(p,23,9,10,10,t['accent'])
-                    forest.firefly(p,28,14)
+                    qt_scenes.forest.px(p,21,7,14,14,t['border'])
+                    qt_scenes.forest.px(p,23,9,10,10,t['accent'])
+                    qt_scenes.forest.firefly(p,28,14)
                 else:
-                    forest.px(p,5,7,14,14,t['muted'])
+                    qt_scenes.forest.px(p,5,7,14,14,t['muted'])
                 return
             if t['shell']=='cosmos':
                 p.setBrush(QColor(t['green'] if self.isChecked() else t['track']))
                 p.drawRoundedRect(QRectF(3,5,34,18),9,9)
                 center=QPointF(28 if self.isChecked() else 12,14)
-                cosmos.disk(p,center,7,t['bg'])
-                cosmos.star(p,center,5,t['fg'])
+                qt_scenes.cosmos.disk(p,center,7,t['bg'])
+                qt_scenes.cosmos.star(p,center,5,t['fg'])
                 return
             p.setBrush(QColor(t['accent'] if self.isChecked() else t['track'] if t['shell']=='ocean' else t['dim']))
             p.drawRoundedRect(QRectF(3, 5, 34, 18), radius, radius)
