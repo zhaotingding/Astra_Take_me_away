@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT/'hud'/'tests'
 # Some Qt modules exercise multiple features. A union still loads each file once.
 GROUPS = {
-    'ui': 'astra_panel composer global_cosmos global_ocean global_view scene_restart hud_interaction hud_model placement sizing skins transparent window_controls',
+    'ui': 'astra_panel composer global_cosmos global_ocean global_view scene_restart sky_projection label_layout steam_material hud_interaction hud_model placement sizing skins transparent window_controls',
     'fingerprint': 'astra_panel astra_watch auto_probe dubias_local',
     'telemetry': 'accounts algorithm catalog context_mix costs live meter round_history telemetry turn_stats',
     'runtime': 'capture_recovery lifecycle read_recovery routing message_match widget_state',

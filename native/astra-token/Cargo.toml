@@ -1,0 +1,18 @@
+[package]
+name = "astra-token"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[build-dependencies]
+regex-syntax = { version = "0.8", default-features = false, features = ["std", "unicode-perl", "unicode-gencat"] }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+codegen-units = 1

@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from astra_watch import TARGET
 from hud_qt import QtHUDWindow
+from hud_fixtures import record_painters
 from telemetry import SessionTelemetry
 from widget_control import SHOW_PANEL, WidgetRequests
 from release_fixtures import NEXT_MINOR, NEXT_PATCH, SignedChannel
@@ -951,11 +952,11 @@ class PanelTests(unittest.TestCase):
         self.assertTrue(settings.contains('PendingProbe'))
         self.assertFalse(auto.queue)
         drawn = []
-        class Capture(QPainter):
+        class Capture:
             def drawText(self, *args):
                 drawn.extend(x for x in args if isinstance(x, str))
                 return super().drawText(*args)
-        with patch('auto_probe.Detection') as detect, patch('auto_probe.ModelBankRun') as review, patch('hud_qt.QPainter', Capture):
+        with patch('auto_probe.Detection') as detect, patch('auto_probe.ModelBankRun') as review, record_painters(Capture):
             review.return_value.phase = '正在从 ModelBank 获取三道原题'
             task = detect.return_value
             task.proc.poll.return_value = 0
@@ -1049,6 +1050,74 @@ class PanelTests(unittest.TestCase):
         self.assertTrue(dialog.retry.isVisible())
         self.assertFalse(w.auto_probe.running)
         self.assertFalse(w.auto_probe.guard.enabled)
+
+    def test_background_settings_keep_update_state_and_build_controls_once(self):
+        from update_panel import Settings
+        w = self.win
+        w.resident = True
+        with patch('update_panel.QTimer.singleShot') as start:
+            dialog = w.settings_dialog = Settings(w, defer_controls=True)
+        self.assertTrue(dialog.timer.isActive())
+        self.assertEqual(dialog.timer.interval(),30000)
+        self.assertEqual(start.call_args.args[0],1800)
+        with patch('updates.check', return_value=dict(version=NEXT_PATCH)) as check:
+            dialog.check_if_due()
+            for _ in range(100):
+                if not dialog.working:
+                    break
+                QTest.qWait(10)
+            self.assertFalse(dialog.working)
+            check.assert_called_once()
+        self.assertIn(NEXT_PATCH,dialog.status.text())
+        self.assertFalse(dialog.isVisible())
+        w.set_language('en')
+        w.set_skin('industrial')
+        dialog.sync_proxy()
+        self.assertFalse(hasattr(dialog,'theme'))
+        w.show_settings()
+        self.app.processEvents()
+        self.assertTrue(dialog.install.isVisible())
+        self.assertIn(NEXT_PATCH,dialog.status.text())
+        self.assertEqual(dialog.theme.currentData(),'industrial')
+        self.assertEqual(dialog.language_box.currentData(),'en')
+        widget = dialog.theme
+        dialog.hide()
+        w.show_settings()
+        self.assertIs(dialog.theme,widget)
+
+    def test_background_settings_materialize_before_beta_confirmation(self):
+        from update_panel import Settings
+        w = self.win
+        dialog = w.settings_dialog = Settings(w, defer_controls=True)
+        with patch('update_panel.QDialog.exec',return_value=0):
+            dialog.confirm_beta()
+        self.assertTrue(dialog.styleSheet())
+        self.assertEqual(dialog.theme.currentData(),w.skin)
+        self.assertFalse(dialog.isVisible())
+        self.assertFalse(w.beta_updates)
+
+    def test_deferred_settings_match_eager_geometry_and_status_after_background_check(self):
+        from update_panel import Settings
+        w = self.win
+        w.resident = True
+        for value, error in [(None,''), (dict(version=NEXT_PATCH,size=9000000),''), (None,'检查失败')]:
+            snapshots = []
+            for defer in (False,True):
+                with patch('update_panel.QTimer.singleShot'):
+                    dialog = Settings(w, defer_controls=defer)
+                try:
+                    dialog.timer.stop()
+                    dialog.finish(value,error)
+                    dialog.present()
+                    self.app.processEvents()
+                    snapshots.append((dialog.size(),dialog.status.text(),dialog.status.geometry(),
+                                      dialog.install.isVisible(),dialog.theme.geometry(),
+                                      dialog.language_box.geometry(),dialog.about.geometry()))
+                finally:
+                    dialog.close()
+                    dialog.deleteLater()
+                    self.app.sendPostedEvents(None,QEvent.DeferredDelete)
+            self.assertEqual(snapshots[0],snapshots[1])
 
     def test_resident_update_checks_survive_sleep_and_offline_without_popups(self):
         from update_panel import Settings, CHECK_SECONDS, RETRY_SECONDS
@@ -1378,11 +1447,11 @@ class PanelTests(unittest.TestCase):
         win.auto_probe.history.append(old)
         win.draw()
         drawn = []
-        class Capture(QPainter):
+        class Capture:
             def drawText(self, *args):
                 drawn.extend(x for x in args if isinstance(x, str))
                 return super().drawText(*args)
-        with patch('hud_qt.QPainter', Capture):
+        with record_painters(Capture):
             win.grab()
         self.assertIn('暂无结果', drawn)
         self.assertNotIn('指纹存疑', drawn)
@@ -1466,11 +1535,11 @@ class PanelTests(unittest.TestCase):
             self.load_turn()
             win.draw()
             drawn = []
-            class Capture(QPainter):
+            class Capture:
                 def drawText(self, *args):
                     drawn.extend(x for x in args if isinstance(x, str))
                     return super().drawText(*args)
-            with patch('hud_qt.QPainter', Capture):
+            with record_painters(Capture):
                 win.grab()
             stamp = probe_time(expected.finished_at)
             self.assertIn('最近抽检 ' + stamp, drawn)

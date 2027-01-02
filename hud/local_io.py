@@ -22,7 +22,15 @@ def write_json_atomic(path, value):
     try:
         with stream:
             json.dump(value, stream, ensure_ascii=False)
-        temp.replace(path)
+        # Windows 上短暂的共享冲突也可能报访问被拒。只重试已完整写入的同一份文件。
+        for delay in (0.005, 0.010, 0.020, None):
+            try:
+                temp.replace(path)
+                break
+            except OSError as exc:
+                if delay is None or getattr(exc, 'winerror', None) not in (5, 32, 33):
+                    raise
+                time.sleep(delay)
     finally:
         temp.unlink(missing_ok=True)
 

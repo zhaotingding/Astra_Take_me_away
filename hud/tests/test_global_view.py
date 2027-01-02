@@ -279,6 +279,50 @@ class SceneAdaptationTests(unittest.TestCase):
                 w.deleteLater()
                 self.app.sendPostedEvents(None,QEvent.DeferredDelete)
 
+    def test_lossless_background_first_frame_repaint_sampling_and_resize(self):
+        from global_view import _SceneImage, _render_scene
+        from global_cosmos import BEIJING, _render_chart
+        w,h = 1603, 913
+        sky,counts = _render_scene(_render_chart,w,h,1798740000,BEIJING,True,False,'black')
+        self.assertTrue(counts)
+        for layer in (sky, _render_scene(render_ocean,w,h), _render_scene(render_ocean,w,h,True)):
+            self.assertIsInstance(layer,_SceneImage)
+            reference = layer._image
+            self.assertEqual(layer.size(), reference.size())
+            self.assertLess(sum(map(len,layer._parts)),reference.sizeInBytes())
+            def draw(scale, resize, packed):
+                image = QImage(w*2,h*2,QImage.Format_ARGB32_Premultiplied)
+                image.fill(Qt.transparent)
+                with QPainter(image) as p:
+                    p.scale(scale,scale)
+                    rect = reference.rect().adjusted(0,0,-100,-75) if resize else reference.rect()
+                    if packed:
+                        layer.paint(p,rect)
+                    elif resize:
+                        p.drawImage(rect,reference)
+                    else:
+                        p.drawImage(0,0,reference)
+                return image
+            expected = draw(1,False,False)
+            self.assertEqual(draw(1,False,True),expected)
+            self.assertIsNone(layer._image)
+            self.assertEqual(draw(1,False,True),expected)
+            for x,y in [(0,0),(w-1,h-1),*((i*37%w,i*19%h) for i in range(140))]:
+                self.assertEqual(layer.pixelColor(x,y), reference.pixelColor(x,y))
+            self.assertLessEqual(len(layer._colors),128)
+            self.assertEqual(draw(1.25,False,True), draw(1.25,False,False))
+            self.assertEqual(draw(1,True,True), draw(1,True,False))
+            old = layer._image
+            self.assertIsNotNone(old)
+            self.assertEqual(draw(1,True,True), draw(1,True,False))
+            self.assertIs(layer._image,old)
+            self.assertEqual(draw(1,False,True),expected)
+            self.assertIsNone(layer._image)
+
+    def test_small_background_stays_unpacked(self):
+        from global_view import _render_scene
+        self.assertIsInstance(_render_scene(render_ocean,720,540), QImage)
+
     def test_region_samples_account_for_sky_glow_and_ocean_highlights(self):
         width,height = 960,610
         bounds = dict(x=-1000,y=10,width=width,height=height)

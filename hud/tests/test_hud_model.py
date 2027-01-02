@@ -348,8 +348,8 @@ class HUDModelTests(unittest.TestCase):
     def test_trend_uses_compact_height_and_damped_scale(self):
         with_chart = detail_layout(2, False, True)
         without = detail_layout(2, False, False)
-        self.assertEqual(with_chart.height - without.height, 80)
-        self.assertEqual(with_chart.trend.height, 71)
+        self.assertEqual(with_chart.height - without.height, 67)
+        self.assertEqual(with_chart.trend.height, 62)
         for rates in ((0,), (42.0,), (49.9, 50.1), (38, 50), (0, 100), (3, 4)):
             low, high = trend_bounds(rates)
             self.assertGreaterEqual(low, 0)
@@ -433,7 +433,7 @@ class QtHUDSmokeTests(unittest.TestCase):
                             self.assertGreaterEqual(brand.width(), QFontMetricsF(w._font(11, bold=True)).horizontalAdvance('Astra-Take-me-away'))
                             self.assertLess(brand.right(), regions['version'].left())
                             self.assertEqual(brand.top(), regions['version'].top())
-                            self.assertEqual(regions['model-watch'].top() - brand.bottom(), 8)
+                            self.assertEqual(regions['model-watch'].top() - brand.bottom(), 5)
             finally:
                 w.close()
                 w.meter.db.close()

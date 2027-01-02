@@ -84,11 +84,17 @@ class DesktopTurns:
         if signature == self.index_key and now < self.refresh_at:
             return self.index_rows
         with closing(sqlite3.connect(db.as_uri()+'?mode=ro', uri=True, timeout=.4)) as conn:
+            # 这是短连接。多数会话未归档，但本次启动以来更新的会话很少。
+            # 提示规划器优先按时间缩小范围，不依赖某个版本的索引名。
+            conn.execute('PRAGMA cache_size=-128')
+            table = conn.execute("PRAGMA table_list('threads')").fetchone()
+            # 扫描结果还按发送时间稳定排序。同秒的事件沿用归档索引内的行号顺序。
+            order = ' ORDER BY rowid' if table and not table[4] else ''
             rows = conn.execute("""
                 SELECT id, rollout_path, created_at FROM threads
-                WHERE updated_at >= ? AND originator='Codex Desktop' AND thread_source='user'
-                  AND archived=0 AND agent_role IS NULL AND attached_thread_parent_id IS NULL
-            """, (int(self.since),)).fetchall()
+                WHERE likelihood(updated_at >= ?, 0.001) AND originator='Codex Desktop' AND thread_source='user'
+                  AND likelihood(archived=0, 0.9) AND agent_role IS NULL AND attached_thread_parent_id IS NULL
+            """ + order, (int(self.since),)).fetchall()
         self.index_rows = [(thread, Path(file), created) for thread, path, created in rows
                            if UUID.fullmatch(thread) and (file := local_rollout(self.home, path))]
         self.index_key, self.refresh_at = signature, now + 30

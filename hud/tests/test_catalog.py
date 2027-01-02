@@ -11,6 +11,110 @@ from unittest.mock import patch
 A='00000001-0000-7000-8000-000000000001'
 B='00000002-0000-7000-8000-000000000002'
 class CatalogTests(unittest.TestCase):
+    def test_long_title_reuse_preserves_distinct_anchors_and_aliases(self):
+        from routing import PackedTitle, normalized
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            cache = CatalogRefresh(home)
+            prefix = '界面\0🚂' * 400
+            long = prefix + '甲'
+            padded = ' ' * 1300 + ' Straße 🚂 '
+            with closing(sqlite3.connect(home/'state_5.sqlite')) as db:
+                db.execute('CREATE TABLE threads(id,title,rollout_path,first_user_message,name,cwd)')
+                db.executemany('INSERT INTO threads VALUES(?,?,?,?,?,?)', [
+                    (A, long, '', long, '别名', folder),
+                    (B, padded, '', padded, None, folder)])
+                db.commit()
+                initial = cache.initial()
+                self.assertIsInstance(initial[0]['name'], PackedTitle)
+                self.assertIsInstance(initial[1]['name'], PackedTitle)
+                again = cache.poll(initial, 0)
+                self.assertIs(initial[0]['name'], again[0]['name'])
+                self.assertEqual(again[0]['anchors'], [])
+                self.assertEqual(again[1]['anchors'], [normalized(padded)])
+                db.execute('UPDATE threads SET first_user_message=? WHERE id=?', (' 同名 消歧 ', A))
+                db.commit()
+                changed = cache.poll(again, 0)
+                self.assertEqual(changed[0]['anchors'], ['同名消歧'])
+                self.assertEqual(again[0]['anchors'], [])
+                db.execute('UPDATE threads SET title=?, first_user_message=? WHERE id=?',
+                           (prefix+'乙', '中'*400, A))
+                db.commit()
+                latest = cache.poll(changed, 0)
+                self.assertEqual(list(map(str, latest[0]['aliases'])), ['别名', long, prefix+'乙'])
+                self.assertEqual(latest[0]['anchors'], ['同名消歧', '中'*400])
+                self.assertEqual(str(again[0]['name']), long)
+                self.assertEqual(json.dumps(latest, default=str), json.dumps(read_catalog(home, changed), default=str))
+
+    def test_refresh_shares_unchanged_lists_and_detaches_updates(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            (home/'sessions').mkdir()
+            file = str(home/'sessions'/f'rollout-{A}.jsonl')
+            new_file = str(home/'sessions'/f'rollout-next-{A}.jsonl')
+            with closing(sqlite3.connect(home/'state_5.sqlite')) as db:
+                db.execute('CREATE TABLE threads(id,title,rollout_path,first_user_message,cwd)')
+                db.execute('INSERT INTO threads VALUES(?,?,?,?,?)', (A,'one',file,'first',folder))
+                db.commit()
+                cache = CatalogRefresh(home)
+                first = cache.history()
+                second = cache.poll(first,0)
+                self.assertEqual(first,second)
+                for field in ('files','aliases','anchors'):
+                    self.assertIs(first[0][field],second[0][field])
+                db.execute('UPDATE threads SET title=?,rollout_path=?,first_user_message=?',
+                           ('two',new_file,'later'))
+                db.commit()
+                third = cache.poll(second,0)
+                self.assertEqual(third,read_catalog(home,second))
+                self.assertEqual(first[0]['aliases'],['one'])
+                self.assertEqual(second[0]['files'],[file])
+                self.assertEqual(first[0]['anchors'],['first'])
+                self.assertEqual(third[0]['aliases'],['one','two'])
+                self.assertEqual(third[0]['files'],[file,new_file])
+                self.assertEqual(third[0]['anchors'],['first','later'])
+
+    def test_owned_archive_path_fast_path_still_checks_foreign_and_segment(self):
+        from catalog import stale_foreign_rollout
+        with tempfile.TemporaryDirectory() as folder:
+            own = str(Path(folder)/f'rollout-time-{A}.jsonl.zst')
+            foreign = str(Path(folder)/f'rollout-time-{B}.jsonl.zst')
+            segment = str(Path(folder)/f'rollout-time-{A}_{B}.jsonl.zst')
+            with patch('catalog.Path',side_effect=AssertionError('parsed own path')):
+                self.assertFalse(stale_foreign_rollout(own,A))
+            self.assertTrue(stale_foreign_rollout(foreign,A))
+            self.assertFalse(stale_foreign_rollout(segment,A))
+            self.assertFalse(stale_foreign_rollout(Path(own),A))
+
+    def test_long_title_survives_rename_search_and_cross_session_matching(self):
+        from routing import current_title_matches, normalized, resolve_thread
+
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            cache = CatalogRefresh(home)
+            shared = '消息与代码 abc 123\n' * 350
+            first, other = shared + 'Straße', shared + '另一条'
+            with closing(sqlite3.connect(home/'state_5.sqlite')) as db:
+                db.execute('CREATE TABLE threads(id,title,rollout_path)')
+                db.executemany('INSERT INTO threads VALUES(?,?,?)', [(A,first,''), (B,other,'')])
+                db.commit()
+                rows = cache.history()
+                rows = cache.poll(rows, 0)
+                self.assertTrue(rows[0]['name'] is rows[0]['aliases'][0])
+                self.assertEqual(str(rows[0]['name']), first)
+                self.assertEqual(str(rows[1]['name']), other)
+                self.assertEqual(current_title_matches(rows, {normalized(first)}), [rows[0]])
+                self.assertFalse(current_title_matches(rows, {normalized(shared+'Street')}))
+                self.assertEqual(resolve_thread({'document_title': shared+'STRASSE'}, rows, {})[0], A)
+                db.execute("UPDATE threads SET title='短标题' WHERE id=?", (A,))
+                db.commit()
+                updated = cache.poll(rows, 0)
+            self.assertEqual(updated[0]['name'], '短标题')
+            self.assertEqual(list(map(str, updated[0]['aliases'])), [first,'短标题'])
+            self.assertEqual(resolve_thread({'document_title': first}, updated, {})[0], A)
+            self.assertEqual(str(rows[0]['name']), first)
+            self.assertIsInstance(read_catalog(home)[1]['name'], str)
+
     def test_scan_skips_external_links_and_filters_archives(self):
         from catalog import rollout_paths
         with tempfile.TemporaryDirectory() as folder:

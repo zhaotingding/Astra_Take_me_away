@@ -5,11 +5,16 @@ ccusage advancing-snapshot deduplication, Codex Token Overlay latest-snapshot vi
 """
 
 from accounts import timestamp
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 import hashlib
 import json
+import marshal
 from pathlib import Path
 import re
+from operator import itemgetter
+from struct import Struct, error as StructError
 import time
 from copy import deepcopy
 from heapq import nlargest
@@ -18,6 +23,7 @@ from catalog import foreign_rollout_name, open_rollout, plain_path
 from astra_watch import QUESTION_PATTERN, capture_answer, provider_id, turn_model
 from costs import price_identity
 from turn_stats import TurnClock, context_snapshot, model_rate, usable_generation_window
+import context_mix
 from context_mix import ContextMix, count_item
 
 FIELDS = (
@@ -99,6 +105,133 @@ def usage(raw):
     return result
 
 
+_usage_fields = itemgetter(*FIELDS)
+_request_layout = Struct(f'<d{len(FIELDS)}I')
+
+
+class _TurnRequests(Mapping):
+    """同一轮按请求 ID 保存一份记录。计价和测速时间不同的记录分别保留。"""
+
+    __slots__ = ('_records', '_identity', '_earliest', '_latest')
+
+    def __init__(self):
+        self._records = {}
+        self._identity = None
+        self._earliest = self._latest = None
+
+    def __len__(self):
+        return len(self._records)
+
+    def __iter__(self):
+        return iter(self._records)
+
+    def __contains__(self, rid):
+        return rid in self._records
+
+    def keys(self):
+        return self._records.keys()
+
+    def __getitem__(self, rid):
+        record = self._records[rid]
+        if isinstance(record, bytes):
+            return (_request_layout.unpack(record)[0], *self._identity)
+        return record[0]
+
+    def counts(self, rid):
+        record = self._records[rid]
+        if isinstance(record, bytes):
+            return _request_layout.unpack(record)[1:]
+        return record[1]
+
+    def billable(self):
+        for rid, record in self._records.items():
+            if isinstance(record, bytes):
+                at, inputs, cached, _, outputs, reasoning, _ = _request_layout.unpack(record)
+                yield rid, (inputs, cached, outputs), reasoning, at, *self._identity
+            else:
+                meta, (inputs, cached, _, outputs, reasoning, _), _ = record
+                yield rid, (inputs, cached, outputs), reasoning, *meta
+
+    def samples(self):
+        for record in self._records.values():
+            if isinstance(record, bytes):
+                at, _, _, _, outputs, _, _ = _request_layout.unpack(record)
+                yield at, outputs
+            else:
+                yield record[2], record[1][3]
+
+    def in_window(self, start, end):
+        # 只在有请求时调用。缺少任一测速时间即不可用于整轮测速。
+        return (self._earliest is not None and end is not None
+                and (start is None or self._earliest >= start) and self._latest <= end)
+
+    def append(self, rid, values, meta, at):
+        if not self._records or at is None:
+            self._earliest = self._latest = at
+        elif self._earliest is not None:
+            self._earliest = min(self._earliest, at)
+            self._latest = max(self._latest, at)
+        self._store(rid, values, meta, at)
+
+    def _store(self, rid, values, meta, at):
+        counts = _usage_fields(values)
+        identity = meta[1:]
+        if self._identity is None:
+            self._identity = identity
+        if type(at) is float and type(meta[0]) is float and meta[0] == at and identity == self._identity:
+            try:
+                self._records[rid] = _request_layout.pack(at, *counts)
+                return
+            except StructError:
+                pass
+        # 超宽整数、缺失时间、同轮不同身份及先失败再补报的记录均按原值保留。
+        self._records[rid] = meta, counts, at
+
+    def enrich(self, rid, values, meta):
+        # 补充计价参数或推理量不能延长原先的测速区间。
+        record = self._records[rid]
+        at = _request_layout.unpack(record)[0] if isinstance(record, bytes) else record[2]
+        self._store(rid, values, meta, at)
+
+
+class _RequestIndex(Mapping):
+    """只保留跨轮次插入顺序。精确用量与计价共用轮内索引。"""
+
+    def __init__(self, turns):
+        self._turns = turns
+        self._idents = []
+        self._rids = []
+
+    def __len__(self):
+        return len(self._rids)
+
+    def __iter__(self):
+        return zip(self._idents, self._rids)
+
+    def _counts(self, key):
+        if not isinstance(key, tuple) or len(key) != 2:
+            raise KeyError(key)
+        ident, rid = key
+        try:
+            return self._turns[ident].price_requests.counts(rid)
+        except KeyError:
+            raise KeyError(key) from None
+
+    def __getitem__(self, key):
+        return dict(zip(FIELDS, self._counts(key)))
+
+    def billing(self, key):
+        inputs, cached, _, outputs, reasoning, _ = self._counts(key)
+        return (inputs, cached, outputs), reasoning
+
+    def reasoning(self, key):
+        return self._counts(key)[4]
+
+    def append(self, ident, rid):
+        self._idents.append(ident)
+        self._rids.append(rid)
+
+
 def zero():
     return dict.fromkeys(FIELDS, 0)
 
@@ -132,21 +265,34 @@ class TurnRecord:
     reported_at: float | None = None
     last_output_at: float | None = None
     rejected_usage: bool = False
-    requests: set = field(default_factory=set)
-    output_samples: list = field(default_factory=list)
     unmeasured_requests: dict = field(default_factory=dict)
     anonymous_requests: bool = False
-    price_requests: dict = field(default_factory=dict)
+    price_requests: _TurnRequests = field(default_factory=_TurnRequests)
     price_contexts: list = field(default_factory=list)
     price_fallback: list = field(default_factory=list)
     questions: dict = field(default_factory=dict)
     watch_contexts: list = field(default_factory=list)
     model_routes: list = field(default_factory=list)
-    fingerprints: set = field(default_factory=set)
+    fingerprints: frozenset = frozenset()
     identity_conflict: bool = False
     number_sample: dict | bool | None = None
     revision: int = 0
     performance_cache: dict | None = None
+    _live_samples: list | None = None
+
+    @property
+    def output_samples(self):
+        # 活跃轮次的测速高频重用同一批样本。已结束轮次仅在回看时还原。
+        if self.complete:
+            return list(self.price_requests.samples())
+        if self._live_samples is None:
+            self._live_samples = list(self.price_requests.samples())
+        return self._live_samples
+
+    @property
+    def requests(self):
+        # 每个有效请求都有计价元数据，直接使用其键集合，避免维护两份请求索引。
+        return self.price_requests.keys()
 
     # Legacy extensions still read and update individual named fields.
     def __getitem__(self, name):
@@ -170,9 +316,301 @@ _MEDIA_PREFIX = re.compile(
     rb'"type"\s*:\s*"(?:input_|output_)?(image|audio)"\s*,\s*"\1_url"\s*:\s*"data:\1/[\w.+-]+;base64,'
 )
 _READ_CHUNK = 512 * 1024
+_PACK_BATCH_BYTES = 1024 * 1024
+_EVENT_BLOCK_BYTES = 512 * 1024
+_DEFAULT_POLL_HOOKS = (
+    _PACK_BATCH_BYTES,
+    _EVENT_BLOCK_BYTES,
+    zstd,
+    marshal.dumps,
+    count_item,
+    json.loads,
+    context_mix.local_encoder,
+)
 _INTERESTING_HEAD = re.compile(
     rb'"(?:session_meta|event_msg|turn_context|token_usage_record|response_item|compacted)"'
 )
+_NATIVE_CATEGORIES = (
+    'skills',
+    'rules',
+    'plugins',
+    'tools',
+    'memory',
+    'collaboration',
+    'runtime',
+    'system',
+    'messages',
+    'other',
+    'exchange',
+)
+
+
+@lru_cache(maxsize=1)
+def _event_sorter(library):
+    if not library:
+        return None
+    import ctypes
+    try:
+        sort = ctypes.CDLL(str(library)).astra_order_v1
+    except (OSError, AttributeError):
+        return None
+    sort.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    sort.restype = ctypes.c_int
+    return sort
+
+
+@lru_cache(maxsize=1)
+def _rollout_api(library):
+    if not library:
+        return None
+    import ctypes
+    try:
+        dll = ctypes.CDLL(str(library))
+        new = dll.astra_rollout_new_v1
+        free = dll.astra_rollout_free_v1
+        mark = dll.astra_rollout_mark_v1
+        truncate = dll.astra_rollout_truncate_v1
+        line = dll.astra_rollout_line_v1
+        scratch = dll.astra_rollout_scratch_v1
+        count = dll.astra_rollout_count_v1
+    except (OSError, AttributeError):
+        return None
+    c_char_ptr = ctypes.POINTER(ctypes.c_char)
+    c_size_ptr = ctypes.POINTER(ctypes.c_size_t)
+    c_u64_ptr = ctypes.POINTER(ctypes.c_uint64)
+    new.argtypes = []
+    new.restype = ctypes.c_void_p
+    free.argtypes = [ctypes.c_void_p]
+    free.restype = None
+    mark.argtypes = [ctypes.c_void_p, c_size_ptr]
+    mark.restype = ctypes.c_int
+    truncate.argtypes = [ctypes.c_void_p, c_size_ptr]
+    truncate.restype = ctypes.c_int
+    line.argtypes = [
+        ctypes.c_void_p,
+        c_char_ptr,
+        ctypes.c_size_t,
+        ctypes.c_int,
+        c_char_ptr,
+        ctypes.c_size_t,
+        c_size_ptr,
+    ]
+    line.restype = ctypes.c_int
+    scratch.argtypes = [ctypes.c_void_p, c_char_ptr, ctypes.c_size_t]
+    scratch.restype = ctypes.c_ssize_t
+    count.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, c_u64_ptr, c_u64_ptr]
+    count.restype = ctypes.c_int
+    return ctypes, new, free, mark, truncate, line, scratch, count
+
+
+class _NativeRolloutStore:
+    """持有单次扫描的独立原生 VirtualAlloc 页块，完成后立即整块释放给系统。"""
+
+    __slots__ = ('_ctypes', '_free', '_mark_fn', '_trunc_fn', '_line_fn', '_scratch_fn',
+                 '_count_fn', '_handle', '_buf', '_out_len', '_mark_buf', '_counts', '_tools')
+
+    def __init__(self, api):
+        (
+            self._ctypes,
+            new,
+            self._free,
+            self._mark_fn,
+            self._trunc_fn,
+            self._line_fn,
+            self._scratch_fn,
+            self._count_fn,
+        ) = api
+        self._handle = new()
+        if not self._handle:
+            raise MemoryError('AstraToken rollout arena unavailable')
+        self._buf = self._ctypes.create_string_buffer(4096)
+        self._out_len = self._ctypes.c_size_t()
+        self._mark_buf = (self._ctypes.c_size_t * 5)()
+        self._counts = (self._ctypes.c_uint64 * len(_NATIVE_CATEGORIES))()
+        self._tools = (self._ctypes.c_uint64 * len(_NATIVE_CATEGORIES))()
+
+    def close(self):
+        handle, self._handle = self._handle, None
+        if handle:
+            self._free(handle)
+
+    def __del__(self):
+        self.close()
+
+    def mark(self):
+        self._mark_fn(self._handle, self._mark_buf)
+        return tuple(self._mark_buf)
+
+    def truncate(self, saved):
+        for i, val in enumerate(saved):
+            self._mark_buf[i] = val
+        self._trunc_fn(self._handle, self._mark_buf)
+
+    def distill(self, raw_line, track_context):
+        code = self._line_fn(
+            self._handle,
+            raw_line,
+            len(raw_line),
+            int(bool(track_context)),
+            self._buf,
+            len(self._buf),
+            self._ctypes.byref(self._out_len),
+        )
+        if code == 3:
+            needed = self._out_len.value
+            self._buf = self._ctypes.create_string_buffer(max(needed, len(self._buf) * 2))
+            written = self._scratch_fn(self._handle, self._buf, len(self._buf))
+            if written < 0:
+                return 2, None
+            return 1, self._buf[:written]
+        if code == 1:
+            return 1, self._buf[:self._out_len.value]
+        return code, None
+
+    def count_item(self, mix_id):
+        from collections import Counter
+        if not self._handle or not mix_id:
+            return Counter()
+        if not isinstance(context_mix.local_encoder(), context_mix._CompactEncoder):
+            return Counter()
+        has_tools = self._count_fn(self._handle, mix_id, 0, self._counts, self._tools)
+        if has_tools < 0:
+            return Counter()
+        src = self._tools if has_tools else self._counts
+        return Counter({name: val for name, val in zip(_NATIVE_CATEGORIES, src) if val})
+
+    def apply_compact(self, mix, at, compact_id):
+        from collections import Counter
+        if mix.cutoff is not None and at <= mix.cutoff:
+            return
+        mix.cutoff = at
+        mix.seen.clear()
+        mix.counts.clear()
+        mix.boundary = mix.snapshot = None
+        if not self._handle or not compact_id:
+            return
+        if not isinstance(context_mix.local_encoder(), context_mix._CompactEncoder):
+            return
+        has_tools = self._count_fn(self._handle, compact_id, 1, self._counts, self._tools)
+        if has_tools < 0:
+            return
+        for name, val in zip(_NATIVE_CATEGORIES, self._counts):
+            if val:
+                mix.counts[name] += val
+        if has_tools:
+            mix.tools = Counter({name: val for name, val in zip(_NATIVE_CATEGORIES, self._tools) if val})
+
+
+class _EventBatch:
+    """大批次用连续索引隔离临时排序字段，避免与长期统计对象混用小块内存池。"""
+
+    _layout = Struct('<dqQII')  # 时间、ordinal、原始位置、块内首尾偏移
+
+    def __init__(self, sorter):
+        self.sorter = sorter
+        self.keys = bytearray()
+        self.records = []
+        self.turns = []
+        self.extra = {}
+
+    def __len__(self):
+        return len(self.records)
+
+    def append(self, row):
+        at, ordinal, record, turn = row
+        if isinstance(record, tuple):
+            record, start, end = record
+        else:
+            start = end = 0
+        i = len(self.records)
+        if type(ordinal) is not int or not -(1 << 63) <= ordinal < (1 << 63):
+            # 非整数和超宽序号不截断，整批按 Python 的原比较规则排序。
+            self.extra[i] = ordinal
+            ordinal = 0
+        self.keys.extend(self._layout.pack(at if at is not None else float('nan'), ordinal, i, start, end))
+        self.records.append(record)
+        self.turns.append(turn)
+
+    def truncate(self, n):
+        del self.keys[n*self._layout.size:]
+        del self.records[n:]
+        del self.turns[n:]
+        if self.extra:
+            self.extra = {i: value for i, value in self.extra.items() if i < n}
+
+    def ordered(self):
+        import ctypes
+        from math import isnan
+        if not self.records:
+            return
+        if self.extra or not self.sorter(ctypes.byref(ctypes.c_ubyte.from_buffer(self.keys)), len(self.keys)):
+            rows = sorted(self._layout.iter_unpack(self.keys), key=lambda r: (
+                0 if isnan(r[0]) else r[0], self.extra.get(r[2], r[1])))
+        else:
+            rows = self._layout.iter_unpack(self.keys)
+        for at, _, i, start, end in rows:
+            record = self.records[i]
+            self.records[i] = None
+            if end:
+                record = (record, start, end)
+            yield None if isnan(at) else at, record, self.turns[i]
+
+
+def _ordered_events(pending):
+    if isinstance(pending, _EventBatch):
+        yield from pending.ordered()
+        return
+    pending.sort(key=lambda r: (r[0] or 0, r[1]))
+    for index, (at, _, record, turn) in enumerate(pending):
+        pending[index] = None
+        yield at, record, turn
+
+
+class _EventBlock:
+    """排序与延后分词共用的内存块。只接收本次读取已解析的 JSON，零拷贝切片读完即释放大块缓冲。"""
+
+    __slots__ = ('data', 'readers')
+
+    def __init__(self):
+        self.data = bytearray()
+        self.readers = 0
+
+    def append(self, raw):
+        start = len(self.data)
+        self.data.extend(raw)
+        self.readers += 1
+        return self, start, len(self.data)
+
+    def retain(self):
+        self.readers += 1
+
+    def release(self):
+        self.readers -= 1
+        if self.readers <= 0:
+            self.data = None
+
+    def seal(self):
+        # 已写满的块在排序阶段压缩，首次读取时还原一次。最后的短块无需压缩。
+        if self.readers > 0:
+            self.data = zstd.compress(self.data, -3)
+        else:
+            self.data = None
+
+    def read(self, start, end):
+        if isinstance(self.data, bytes):
+            self.data = memoryview(zstd.decompress(self.data))
+        return memoryview(self.data)[start:end]
+
+
+def _unpack_event(record):
+    # marshal 数据只能来自下方 poll 内的 dumps，日志字段不参与此接口。
+    if isinstance(record, tuple):
+        block, start, end = record
+        try:
+            return marshal.loads(block.read(start, end))
+        finally:
+            block.release()
+    return marshal.loads(record)
 
 
 def _read_record(stream, cancelled):
@@ -259,8 +697,8 @@ class SessionTelemetry:
         self.native_at = None
         self.last_exact = None
         self.changed = False
-        self.requests = {}
         self.turns = {}
+        self.requests = _RequestIndex(self.turns)
         self.snapshots = set()
         self.rejected_records = 0
         self.last_completed = None
@@ -269,6 +707,7 @@ class SessionTelemetry:
         self.previous_native = None
         self.file_signatures = {}
         self.trend_cache = self.duration_cache = None
+        self.finished_timing = None
         self.recent_revision = 0
         self.recent_cache = None
         self.recent_cache_revision = -1
@@ -286,6 +725,7 @@ class SessionTelemetry:
         self.context_mix = ContextMix()
         self.mix_pending = False
         self._mix_jobs = None
+        self._native_mix_store = None
         self.native_change_at = self.previous_native_change_at = self.native_change_usage = None
 
     def _turn(self, ident):
@@ -334,6 +774,7 @@ class SessionTelemetry:
                 contexts.append(context)
                 contexts.sort(key=lambda item: item[0])
                 self.price_revision += 1
+            return context
 
     def _record_native_total(self, total, at):
         if self.native_at is not None and at < self.native_at:
@@ -406,26 +847,58 @@ class SessionTelemetry:
 
     @staticmethod
     def _observe(mix, at, key, item):
+        if not isinstance(item, dict):
+            item = _unpack_event(item)['payload']
         mix.observe(at, key, item.get('type'), count_item(item))
 
-    def finish_context(self, cancelled):
-        """只用于首次加载。独立构建分类，完整后一次替换，避免发布中间快照。"""
-        mix = ContextMix()
+    @staticmethod
+    def _observe_native(mix, at, key, kind, store, mix_id):
+        mix.observe(at, key, kind, store.count_item(mix_id))
+
+    @staticmethod
+    def _compact_native(mix, at, store, compact_id):
+        store.apply_compact(mix, at, compact_id)
+
+    def finish_context(self, cancelled, *, incremental=False):
+        """首次加载独立构建，增量续用原有去重和边界。完成前由 mix_pending 隐藏分类。"""
+        mix = self.context_mix if incremental else ContextMix()
         jobs, self._mix_jobs = self._mix_jobs, None
-        for index, (method, args) in enumerate(jobs):
-            jobs[index] = None
-            if cancelled():
-                return False
-            try:
-                method(mix, *args)
-            except (TypeError, ValueError, AttributeError, KeyError):
-                self.read_warning = '日志格式异常 · 上下文分类可能不完整'
-        self.context_mix = mix
-        self.mix_pending = False
-        return True
+        store, self._native_mix_store = self._native_mix_store, None
+        try:
+            for index, (method, args) in enumerate(jobs):
+                jobs[index] = None
+                if cancelled():
+                    return False
+                try:
+                    method(mix, *args)
+                except (TypeError, ValueError, AttributeError, KeyError):
+                    self.read_warning = '日志格式异常 · 上下文分类可能不完整'
+            self.context_mix = mix
+            self.mix_pending = False
+            return True
+        finally:
+            if store is not None:
+                store.close()
 
     def poll(self, *, defer_context=False, cancelled=None):
         # 单遍读取。收集压缩边界后再按时间和序号消费，避免重复扫描、解析全部用量行。
+        if self._native_mix_store is not None:
+            self._native_mix_store.close()
+            self._native_mix_store = None
+        native_api = (
+            _rollout_api(context_mix.TOKEN_LIBRARY)
+            if (_PACK_BATCH_BYTES, _EVENT_BLOCK_BYTES, zstd, marshal.dumps,
+                count_item, json.loads, context_mix.local_encoder) == _DEFAULT_POLL_HOOKS
+            else None
+        )
+        store = _NativeRolloutStore(native_api) if native_api else None
+        try:
+            return self._poll_inner(store, defer_context=defer_context, cancelled=cancelled)
+        finally:
+            if store is not None and self._native_mix_store is not store:
+                store.close()
+
+    def _poll_inner(self, store, *, defer_context=False, cancelled=None):
         cutoff = self.context_mix.cutoff
         snapshots = set()
         pending = []
@@ -479,7 +952,16 @@ class SessionTelemetry:
                 return self._rebuild(defer_context=defer_context, cancelled=cancelled)
             state = self.file_states.setdefault(key, {'owner': None, 'turn': None, 'fork_at': None})
             first_row = len(pending)
+            store_mark = store.mark() if store is not None else None
             previous_cutoff, segment_snapshots = cutoff, set()
+            # 大批次的临时字典与长期轮次数据混在同一批内存页中，会阻碍回收。
+            # Zstd 文件的磁盘大小无法反映展开量。普通短追加仍直接传递原对象。
+            pack = path.suffix == '.zst' or size - offset >= _PACK_BATCH_BYTES
+            if pack and not pending:
+                sorter = _event_sorter(context_mix.TOKEN_LIBRARY)
+                if sorter:
+                    pending = _EventBatch(sorter)
+            block = _EventBlock() if pack else None
             with open_rollout(path) as stream:
                 if offset:
                     stream.seek(offset)
@@ -493,7 +975,15 @@ class SessionTelemetry:
                             return None
                     except (EOFError, zstd.ZstdError):
                         # 丢弃损坏分段的部分数据，不能把失败前读到的记录当作完整结果。
-                        del pending[first_row:]
+                        if isinstance(pending, _EventBatch):
+                            pending.truncate(first_row)
+                        else:
+                            del pending[first_row:]
+                        if store is not None:
+                            store.truncate(store_mark)
+                        if block is not None:
+                            block.data = None
+                            block = None
                         cutoff = previous_cutoff
                         self.file_states.pop(key, None)
                         self.read_warning = '部分日志不可读 · 将自动重试'
@@ -513,6 +1003,24 @@ class SessionTelemetry:
                         or b'"custom_tool_call' in head
                     ):
                         continue
+                    distilled = False
+                    if store is not None:
+                        code, slim = store.distill(line, self.track_context)
+                        if code == 0:
+                            del line
+                            continue
+                        if code == -1:
+                            del line
+                            self.read_warning = '日志含损坏记录 · 已跳过'
+                            continue
+                        if code == -2:
+                            del line
+                            self.read_warning = '日志格式异常 · 已跳过'
+                            continue
+                        if code == 1:
+                            del line
+                            line = slim
+                            distilled = True
                     try:
                         obj = json.loads(line)
                     except ValueError:
@@ -523,19 +1031,20 @@ class SessionTelemetry:
                         continue
                     payload = obj.get('payload') or {}
                     typ = obj.get('type')
-                    # 在排队排序前释放不参与计时、指纹或上下文统计的大字段。
-                    if typ == 'compacted':
-                        obj['payload'] = payload = _compact_payload(payload)
-                    elif typ == 'response_item':
-                        _trim_media(payload)
-                    elif typ == 'event_msg' and payload.get('type') == 'item_completed':
-                        item = payload.get('item')
-                        if isinstance(item, dict):
-                            if item.get('type') in ('UserMessage', 'userMessage', 'user_message', 'AgentMessage'):
-                                _trim_media(item)
-                            else:
-                                payload['item'] = {'type': item.get('type'), 'id': item.get('id')}
-                        del item
+                    if not distilled:
+                        # 在排队排序前释放不参与计时、指纹或上下文统计的大字段。
+                        if typ == 'compacted':
+                            obj['payload'] = payload = _compact_payload(payload)
+                        elif typ == 'response_item':
+                            _trim_media(payload)
+                        elif typ == 'event_msg' and payload.get('type') == 'item_completed':
+                            item = payload.get('item')
+                            if isinstance(item, dict):
+                                if item.get('type') in ('UserMessage', 'userMessage', 'user_message', 'AgentMessage'):
+                                    _trim_media(item)
+                                else:
+                                    payload['item'] = {'type': item.get('type'), 'id': item.get('id')}
+                            del item
                     del line
                     if typ == 'session_meta':
                         state['owner'] = payload.get('id')
@@ -558,7 +1067,41 @@ class SessionTelemetry:
                         payload.setdefault('model_provider', state.get('provider') or None)
                     if payload.get('type') in ('task_started', 'turn_started'):
                         state['turn'] = payload.get('turn_id') or state['turn']
-                    pending.append((at or 0, obj.get('ordinal') or 0, obj, state['turn']))
+                    # 已被后续压缩边界覆盖或无需上下文统计时，提前剥离不参与计时和提问的大文本载荷。
+                    if typ == 'response_item' and (
+                        not self.track_context
+                        or (cutoff is not None and cutoff not in segment_snapshots and at is not None and at < cutoff)
+                    ):
+                        ptype = payload.get('type')
+                        if '_mix' in obj and ptype != 'additional_tools':
+                            if ptype not in (
+                                'function_call',
+                                'function_call_output',
+                                'custom_tool_call',
+                                'custom_tool_call_output',
+                            ) and payload.get('role') != 'user':
+                                continue
+                            obj['_mix'] = 0
+                        if not distilled:
+                            if ptype in ('function_call', 'function_call_output', 'custom_tool_call', 'custom_tool_call_output'):
+                                obj['payload'] = payload = {
+                                    k: payload[k]
+                                    for k in ('type', 'call_id', 'turn_id', 'name', 'internal_chat_message_metadata_passthrough')
+                                    if k in payload
+                                }
+                            elif ptype == 'additional_tools' or (ptype == 'message' and payload.get('role') != 'user'):
+                                obj['payload'] = payload = {'type': ptype}
+                    # JSON 树没有循环引用，格式 2 可省去逐行维护引用表的开销。
+                    record = marshal.dumps(obj, 2) if pack else obj
+                    # 连续索引也能紧凑保存小记录的偏移。大于四分之一块的记录避免二次复制。
+                    if pack and len(record) <= _EVENT_BLOCK_BYTES // 4 and (
+                            isinstance(pending, _EventBatch) or len(record) >= 480):
+                        if len(block.data) + len(record) > _EVENT_BLOCK_BYTES:
+                            block.seal()
+                            block = _EventBlock()
+                        record = block.append(record)
+                    pending.append((at, obj.get('ordinal') or 0, record, state['turn']))
+            del block
             if key in self.file_states:
                 snapshots.update(segment_snapshots)
                 self.file_signatures[key] = signature
@@ -570,36 +1113,56 @@ class SessionTelemetry:
             cutoff = self.context_mix.cutoff  # 同时间戳按 ordinal 处理
         if self.track_context and defer_context and pending:
             self._mix_jobs = []
-        pending.sort(key=lambda r: (r[0], r[1]))
-        for index, (at, _, obj, turn) in enumerate(pending):
+        snapshots.clear()
+        segment_snapshots = None
+        for at, record, turn in _ordered_events(pending):
             if cancelled and cancelled():
                 return None
-            pending[index] = None
-            if (obj.get('type') == 'response_item' and cutoff is not None and at <= cutoff
+            if isinstance(record, dict):
+                packed = None
+                obj = record
+            else:
+                packed = record
+                if isinstance(packed, tuple):
+                    packed[0].retain()
+                obj = _unpack_event(packed)
+            if (obj.get('type') == 'response_item' and cutoff is not None and (at or 0) <= cutoff
                     and obj['payload'].get('type') != 'additional_tools'):
                 obj['_skip_mix'] = True
             try:
-                self.consume(obj, turn)
+                self._consume(obj, turn, at, packed, store)
             except (TypeError, ValueError, AttributeError, KeyError):
                 self.read_warning = '日志格式异常 · 数据可能不完整'
                 row = self._turn(turn or self.turn or 'unknown')
                 row.rejected_usage = True
                 self._touch(row)
+            finally:
+                if isinstance(packed, tuple):
+                    packed[0].release()
+        for ident, row in self.turns.items():
+            if ident != self.turn or not self.active:
+                row.clock.compact()
         self.mix_pending = bool(self._mix_jobs)
-        if not self.mix_pending:
+        if self.mix_pending:
+            self._native_mix_store = store
+        else:
             self._mix_jobs = None
         return self
 
-    def consume(self, obj, context_turn=None):
+    def consume(self, obj, context_turn=None, at=None):
+        self._consume(obj, context_turn, at, None, None)
+
+    def _consume(self, obj, context_turn, at, packed, store=None):
         p = obj.get('payload') or {}
         typ = obj.get('type')
-        at = timestamp(obj.get('timestamp'))
+        if at is None:
+            at = timestamp(obj.get('timestamp'))
         if p.get('thread_id') and p['thread_id'] != self.session:
             return
         if typ == 'response_item':
-            self._on_response_item(obj, p, at, context_turn)
+            self._on_response_item(obj, p, at, context_turn, packed, store)
         elif typ == 'compacted':
-            self._on_compacted(p, at)
+            self._on_compacted(obj, p, at, store)
         elif typ == 'turn_context':
             self._on_turn_context(p, at, context_turn)
         elif typ == 'event_msg':
@@ -607,10 +1170,19 @@ class SessionTelemetry:
         elif typ == 'token_usage_record':
             self._on_usage_record(obj, p, at, context_turn)
 
-    def _on_response_item(self, obj, p, at, context_turn):
+    def _on_response_item(self, obj, p, at, context_turn, packed, store=None):
         key = (p.get('type'), p.get('id') or p.get('call_id') or (at, obj.get('ordinal')))
         if at is not None and not obj.get('_skip_mix'):
-            self._mix_event(self._observe, at, key, p)
+            if store is not None and '_mix' in obj:
+                mix_id = obj['_mix']
+                if mix_id:
+                    self._mix_event(self._observe_native, at, key, p.get('type'), store, mix_id)
+            else:
+                # 首屏发布前避免分词队列同时保留所有工具输出和消息的字典树。
+                use_packed = self._mix_jobs is not None and packed is not None
+                if use_packed and isinstance(packed, tuple):
+                    packed[0].retain()
+                self._mix_event(self._observe, at, key, packed if use_packed else p)
         if p.get('type') in (
             'function_call',
             'function_call_output',
@@ -644,27 +1216,40 @@ class SessionTelemetry:
                     self.prompt = prompt
             return
 
-    def _on_compacted(self, p, at):
+    def _on_compacted(self, obj, p, at, store=None):
         if at is not None:
             new_boundary = at not in self.compactions and (
                 self.context_mix.cutoff is None or at > self.context_mix.cutoff
             )
             self.compactions.add(at)
             if self.window_at is None or at > self.window_at:
-                history = p.get('replacement_history')
+                use_native = store is not None and '_compact' in obj
+                history = None if use_native else p.get('replacement_history')
+                has_tools = (
+                    bool(obj.get('_has_tools'))
+                    if use_native
+                    else (
+                        isinstance(history, list)
+                        and any(isinstance(item, dict) and item.get('type') == 'additional_tools' for item in history)
+                    )
+                )
                 # Only a replacement with its own tool definitions supersedes all prior
                 # classification work. Billing, timing and turn history were consumed separately.
-                if new_boundary and self._mix_jobs and isinstance(history, list) and any(
-                    isinstance(item, dict) and item.get('type') == 'additional_tools' for item in history
-                ):
+                if new_boundary and self._mix_jobs and has_tools:
+                    for _, job_args in self._mix_jobs:
+                        if len(job_args) == 3 and isinstance(job_args[2], tuple):
+                            job_args[2][0].release()
                     self._mix_jobs.clear()
-                self._mix_event(ContextMix.compact, at, history)
+                if use_native:
+                    self._mix_event(self._compact_native, at, store, obj['_compact'])
+                else:
+                    self._mix_event(ContextMix.compact, at, history)
                 self.window_usage, self.window_at = None, at
         return
 
     def _on_turn_context(self, p, at, context_turn):
         ident = p.get('turn_id') or context_turn or self.turn
-        self._price_context(ident, p, at)
+        context = self._price_context(ident, p, at)
         # 对照用的原始设置单独保留，改路后的计价模型不能覆盖它。
         if ident:
             row = self._turn(ident)
@@ -678,7 +1263,9 @@ class SessionTelemetry:
                 row.probe_model = model
                 self.price_revision += 1
             contexts = row.watch_contexts
-            context = (at or 0, *price_identity(p))
+            # 两份历史独立追加，原始设置只共享不可变元组。空设置仍进入指纹历史。
+            if context is None:
+                context = (at or 0, '', '', '')
             if context not in contexts:
                 contexts.append(context)
                 contexts.sort(key=lambda value: value[0])
@@ -748,6 +1335,7 @@ class SessionTelemetry:
         if kind in ('task_complete', 'task_completed', 'turn_complete', 'turn_completed', 'turn_aborted'):
             row = self._turn(ident)
             row.complete = True
+            row._live_samples = None
             row.failed |= kind == 'turn_aborted' or p.get('error') is not None
             if not row.failed:
                 capture_answer(row, p.get('last_agent_message'))
@@ -761,6 +1349,7 @@ class SessionTelemetry:
                 if row.duration_ms is not None and row.duration_ms != duration:
                     row.completion_conflict = True
                 row.duration_ms = duration
+            row.clock.compact()
             self._touch(row)
             if ident == self.turn:
                 self.active = False
@@ -836,9 +1425,10 @@ class SessionTelemetry:
             ):
                 delta['reasoning_output_tokens'] = last['reasoning_output_tokens']
                 has_reasoning = True
-            row.price_fallback.append((delta, at, model, tier, effort, has_reasoning))
-            if not row.requests and delta['output_tokens'] and at is not None:
-                row.last_output_at = at
+            if not row.requests:
+                row.price_fallback.append((delta, at, model, tier, effort, has_reasoning))
+                if delta['output_tokens'] and at is not None:
+                    row.last_output_at = at
             if model:
                 self.price_models.add(model)
             for k in FIELDS:
@@ -857,13 +1447,14 @@ class SessionTelemetry:
         fingerprint = p.get('system_fingerprint')
         if isinstance(fingerprint, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', fingerprint):
             if fingerprint not in row.fingerprints:
-                row.fingerprints.add(fingerprint)
+                row.fingerprints = row.fingerprints.union((fingerprint,))
                 self.price_revision += 1
         model, tier, effort = price_identity(p)
         if model:
+            if model == self.model:
+                model = self.model
             self.price_models.add(model)
         values = usage(p.get('usage'))
-        self._mix_event(ContextMix.finish_request, at, values)
         if values is None:
             self.rejected_records += 1
             if rid:
@@ -873,12 +1464,13 @@ class SessionTelemetry:
                 row.rejected_usage = True
             self._touch(row)
             return
+        # 延后分词只需用量边界，避免队列再持有一份完整请求字典。
+        self._mix_event(ContextMix.finish_request, at, values['total_tokens'])
         if rid is None:
             row.anonymous_requests = True
             rid = hashlib.sha256(
                 json.dumps([obj.get('timestamp'), values, ident], sort_keys=True).encode()
             ).hexdigest()
-        key = (ident, rid)
         pending = row.unmeasured_requests.pop(rid, None)
         if pending:
             old_at, old_model, old_tier, old_effort = pending
@@ -886,14 +1478,15 @@ class SessionTelemetry:
         else:
             old_at = None
         has_reasoning = 'reasoning_output_tokens' in p['usage']
-        if key in self.requests:
-            old_at, old_model, old_tier, old_effort, old_has_reasoning = row.price_requests[rid]
+        if rid in row.price_requests:
+            previous = row.price_requests[rid]
+            old_at, old_model, old_tier, old_effort, old_has_reasoning = previous
             if (old_model and model and old_model != model) or (
                 old_effort and effort and old_effort != effort
             ):
                 row.identity_conflict = True
                 self.price_revision += 1
-            prior = self.requests[key]
+            prior = self.requests[ident, rid]
             if any(
                 prior[k] != values[k]
                 for k in FIELDS
@@ -907,7 +1500,6 @@ class SessionTelemetry:
                 row.canonical['reasoning_output_tokens'] += (
                     values['reasoning_output_tokens'] - prior['reasoning_output_tokens']
                 )
-                self.requests[key] = values
                 if self.last_exact and self.last_exact['response_id'] == rid:
                     self.last_exact['reasoning_output_tokens'] = values['reasoning_output_tokens']
                 self._touch(row)
@@ -918,20 +1510,24 @@ class SessionTelemetry:
                 old_effort or effort,
                 old_has_reasoning or has_reasoning,
             )
-            if row.price_requests[rid] != enriched:
-                row.price_requests[rid] = enriched
+            if previous != enriched:
+                row.price_requests.enrich(rid, values if has_reasoning else prior, enriched)
                 self.price_revision += 1
         else:
-            row.price_requests[rid] = (
+            # 精确请求索引只增不减。此后计价只用精确记录，仍累计快照校验完整性。
+            if row.price_fallback:
+                row.price_fallback.clear()
+            meta = (
                 old_at if old_at is not None else at,
                 model,
                 tier,
                 effort,
                 has_reasoning,
             )
-            self.requests[key] = values
-            row.requests.add(rid)
-            row.output_samples.append((at, values['output_tokens']))
+            row.price_requests.append(rid, values, meta, at)
+            if row._live_samples is not None:
+                row._live_samples.append((at, values['output_tokens']))
+            self.requests.append(self.turn if ident == self.turn else ident, rid)
             for k in FIELDS:
                 row.canonical[k] += values[k]
             self.last_exact = {'response_id': rid, 'timestamp': obj.get('timestamp'), **values}
@@ -1013,9 +1609,7 @@ class SessionTelemetry:
                 seconds = elapsed + time.monotonic() - anchor
             if seconds <= 0:
                 return result
-            if row.requests and any(
-                t is None or t < row.start or t > row.start + seconds + 5 for t, _ in row.output_samples
-            ):
+            if row.requests and not row.price_requests.in_window(row.start, row.start + seconds + 5):
                 return result
             result.update(
                 tokens_per_second=output / seconds,
@@ -1067,10 +1661,7 @@ class SessionTelemetry:
             return result
         if row.reported_usage and row.canonical['output_tokens'] != row.reported_usage['output_tokens']:
             return result
-        if row.requests and any(
-            t is None or row.end is None or t > row.end or (row.start is not None and t < row.start)
-            for t, _ in row.output_samples
-        ):
+        if row.requests and not row.price_requests.in_window(row.start, row.end):
             return result
         result.update(
             tokens_per_second=output * 1000 / row.duration_ms,
@@ -1079,6 +1670,7 @@ class SessionTelemetry:
         )
         self._model_speed(result, row, row.clock.values(row, row.end))
         row.performance_cache = dict(result)
+        row.clock.compact()
         return result
 
     def recent_average(self):

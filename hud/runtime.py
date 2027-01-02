@@ -14,8 +14,9 @@ from local_io import StatusWriter, observe_desktop
 from native_window import create_mutex, windows_dll
 from accounts import AccountBoundary, QuotaReadings, auth_signature, recent_limit_events
 from astra_watch import visible_watch, watch_turn
-from catalog import CatalogRefresh, read_catalog
+from catalog import CatalogRefresh
 from composer import ComposerStrip, free_composer_slot
+from context_mix import local_encoder
 from costs import estimate
 from hud_model import (
     HUD_NAME, VIEW_MODES,
@@ -48,6 +49,9 @@ from transparent import (
     palette,
     sample_points,
 )
+
+
+ENCODER_IDLE_SECONDS = 300
 
 
 def snapshot_caption(at, now):
@@ -174,6 +178,7 @@ class RuntimeEngine:
         self.quota_files = {}
         self.next_quota_scan = 0
         self.count_busy = False
+        self._encoder_idle = None
         self.log_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='astra-log')
         self.follow = True
         self.loading = True
@@ -291,7 +296,7 @@ class RuntimeEngine:
     def initialize(self, cache):
         try:
             # Routing should not wait for a whole-history database scan.
-            initial = read_catalog(cache.home, index_titles=cache.index_titles)
+            initial = cache.initial()
             self._post_route_event('catalog_event', (cache, 'catalog', initial))
             sessions = cache.history(initial)
             self._post_route_event('catalog_event', (cache, 'sessions', sessions))
@@ -539,7 +544,9 @@ class RuntimeEngine:
                     stderr=subprocess.STDOUT,
                     encoding='utf-8', errors='replace',
                     text=True,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
+                    # Rust 只用重定向的管道，避免为它常驻一个隐藏的 conhost。
+                    creationflags=(subprocess.DETACHED_PROCESS if backend == 'rust'
+                                   else subprocess.CREATE_NO_WINDOW),
                 )
                 self.capture_heartbeat = time.monotonic()
                 self.capture = process
@@ -702,9 +709,15 @@ class RuntimeEngine:
         self._ui_hide()
 
     def _small_overlay_covered(self, host):
-        return bool(host and getattr(self, 'native_handle', None) and self.view_mode in ('auto', 'floating')
-                    and not self.panel_open
-                    and self.desktop_colors.foreground_covers(host.get('hwnd'), self.native_handle))
+        if not (host and getattr(self, 'native_handle', None)):
+            return False
+        if self.view_mode in ('auto', 'floating') and not self.panel_open:
+            return bool(self.desktop_colors.foreground_covers(host.get('hwnd'), self.native_handle))
+        # 展开面板处于置顶层；当系统托盘菜单或应用弹窗与浮窗区域重叠时主动让位，防止遮挡右键选项。
+        return bool(
+            hasattr(self.desktop_colors, 'foreground_popup_covers')
+            and self.desktop_colors.foreground_popup_covers(host.get('hwnd'), self.native_handle)
+        )
 
     def _detach_desktop(self):
         # 最后一个宿主窗口退出。保留设置和额度任务，清除旧窗口锚点和对话归属。
@@ -1070,13 +1083,38 @@ class RuntimeEngine:
             self.confirmed_thread = None
             self.proposed = None
 
+    def _check_idle_encoder(self, needed):
+        # 复用日志轮询。收起后仍在分词时，缓存命中次数的变化会重置计时。
+        usage = local_encoder.cache_info()
+        if needed or not usage.currsize:
+            self._encoder_idle = None
+            return
+        now = time.monotonic()
+        if self._encoder_idle is None or self._encoder_idle[0] != usage:
+            self._encoder_idle = (usage, now)
+            return
+        if now - self._encoder_idle[1] < ENCODER_IDLE_SECONDS:
+            return
+
+        # 排在本轮日志任务之后。排队期间有新文本、切换会话或重新展开时取消释放。
+        generation = self.epoch
+        self._encoder_idle = pending = (usage, now)
+
+        def release():
+            if (not self.closed and generation == self.epoch and self._encoder_idle is pending
+                    and local_encoder.cache_info() == usage):
+                local_encoder.cache_clear()
+
+        self.log_pool.submit(release)
+
     def poll_logs_once(self):
         if self.closed:
             return
+        needed = self._needs_context_mix()
         if self.tail and not self.tail.mix_pending and not self.count_busy:
             tail = self.tail
             activate = (not tail.track_context and not self.loading
-                        and tail.window_usage is not None and self._needs_context_mix())
+                        and tail.window_usage is not None and needed)
             generation = self.epoch
             lock = self.read_locks[tail.session]
             price_state, request = self.price_catalog.state, self.round_browser.request_turn
@@ -1100,7 +1138,8 @@ class RuntimeEngine:
                             self._cost_for(fresh, price_state, request)
                         else:
                             before = tail.file_signatures.copy(), tail.read_warning
-                            tail.poll()
+                            # 冷启动时先发布用量和测速，不让重建词表挡住整批日志。
+                            tail.poll(defer_context=not local_encoder.cache_info().currsize)
                             if before == (tail.file_signatures, tail.read_warning) and not self.error:
                                 return
                             self._cost_for(tail, price_state, request)
@@ -1108,12 +1147,16 @@ class RuntimeEngine:
                         self._post_route_event('loaded', (generation, fresh.session, fresh))
                     else:
                         self._post_route_event('polled', (generation, tail))
+                        # 游标已经前移。切换会话仍须完成缓存对象的分类，旧代次不更新界面。
+                        if tail.mix_pending and tail.finish_context(lambda: self.closed, incremental=True):
+                            self._post_route_event('context_ready', (generation, tail.session, tail))
                 except Exception as exc:
                     self._post_route_event('load_error', (generation, '日志读取失败 · ' + type(exc).__name__))
                 finally:
                     self._post_route_event('poll_done', None)
 
             self.log_pool.submit(work)
+        self._check_idle_encoder(needed)
 
     def accept_tail(self, tail):
         self.tail = tail
@@ -1138,7 +1181,7 @@ class RuntimeEngine:
             if isinstance(self.tail, SessionTelemetry):
                 self.performance['timing'] = turn_metrics(self.tail)
                 self.performance['context_window'] = self.tail.window_usage
-                self.performance['context_mix'] = self.tail.context_mix.snapshot
+                self.performance['context_mix'] = None if self.tail.mix_pending else self.tail.context_mix.snapshot
                 self.performance['compactions'] = len(self.tail.compactions)
                 self.sync_costs(self.tail)
                 # 与计价共享已经取得的日志锁。仅在记录或轮次变动时重新核对。

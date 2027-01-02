@@ -25,8 +25,13 @@ public static class MeterWindow {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder path, ref int size);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr process);
     [StructLayout(LayoutKind.Sequential)] struct Point { public int X; public int Y; }
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect rect);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
 
     // A portable installation can still be unpacking when the window appears.
     static readonly Dictionary<string, long> PathCache = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
@@ -101,6 +106,29 @@ public static class MeterWindow {
         return hit == hwnd || (owner != 0 && ProcessId(hit) == owner);
     }
 
+    static bool IsHostWindow(IntPtr h) {
+        if (GetWindow(h, 4) != IntPtr.Zero) return false;
+        int cloaked = 0;
+        if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return false;
+        if (String.IsNullOrWhiteSpace(Title(h))) return false;
+        uint style = unchecked((uint)GetWindowLong(h, -16));
+        uint ex = unchecked((uint)GetWindowLong(h, -20));
+        if ((style & 0x40000000u) != 0 || (ex & 0x08000080u) != 0) return false;
+        bool iconic = IsIconic(h);
+        int width = 0, height = 0;
+        if (!iconic) {
+            Rect r;
+            if (!GetWindowRect(h, out r)) return false;
+            width = r.Right - r.Left;
+            height = r.Bottom - r.Top;
+        }
+        bool resizableOrTitled = (style & 0x00040000u) != 0
+            || ((style & 0x80000000u) == 0 && (style & 0x00C00000u) != 0);
+        bool fullscreen = !iconic && width >= 800 && height >= 600 && (ex & 0x00000008u) == 0;
+        if (!resizableOrTitled && !fullscreen) return false;
+        return iconic || (width >= 360 && height >= 260);
+    }
+
     public static IntPtr[] Windows() {
         var result = new List<IntPtr>();
         // Cache PID -> match only within this enumeration because PIDs can be reused.
@@ -110,6 +138,7 @@ public static class MeterWindow {
         EnumWindows((h, p) => {
             if (!IsWindowVisible(h) || GetClassName(h, cls, cls.Capacity) == 0 || cls.ToString() != "Chrome_WidgetWin_1")
                 return true;
+            if (!IsHostWindow(h)) return true;
             uint pid = ProcessId(h);
             bool match;
             if (!matches.TryGetValue(pid, out match)) matches[pid] = match = IsCodex(pid);

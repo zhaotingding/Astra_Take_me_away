@@ -73,14 +73,16 @@ def collect(o, q):
                 "-c",
                 "model_providers." + p["name"] + "={" + fields + "}",
             ]
-        # 仅对本组进程树限时。退出前先释放子孙进程的管道和工作目录句柄。
+        # 三个独立 CLI 各自只处理一个请求。限制子进程的异步工作线程，不改父进程或三路并发。
+        # 三条标准流均由管道接管，无需再为每个 CLI 常驻一个控制台。
         proc = subprocess.Popen(
             cmd + ["-"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=tmp,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            env=dict(os.environ, TOKIO_WORKER_THREADS="1"),
+            creationflags=subprocess.DETACHED_PROCESS,
         )
         job = KillJob(proc)
         try:

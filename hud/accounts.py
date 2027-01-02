@@ -1,5 +1,6 @@
 """Offline account-boundary detection. Auth files are stat'ed, never opened."""
 
+from contextlib import suppress
 from datetime import datetime, timezone
 import hashlib
 import heapq
@@ -8,7 +9,9 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import threading
+import time
 
 from local_io import desktop_codex, write_json_atomic
 
@@ -34,6 +37,18 @@ def account_key(result):
     return hashlib.sha256(json.dumps(ids, separators=(',', ':')).encode()).hexdigest()
 
 
+def app_server_logs():
+    """供只读 CLI 独占的短期诊断目录。保留原登录目录与会话索引。"""
+    try:
+        return tempfile.TemporaryDirectory(prefix='astra-guard-', ignore_cleanup_errors=True)
+    except OSError:
+        return None
+
+
+class _HandshakeClosed(OSError):
+    """CLI 在首次账号查询前已关闭管道。"""
+
+
 def read_account_key(home, login):
     """后台短连接，只读 account/read。登录文件在查询途中变化时丢弃答复。"""
     if not login or auth_signature(home) != login:
@@ -41,14 +56,30 @@ def read_account_key(home, login):
     env = {k:v for k,v in os.environ.items() if k.upper() in (
         'SYSTEMROOT','WINDIR','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','PATH')}
     env['CODEX_HOME'] = str(home)
-    with subprocess.Popen([str(desktop_codex(for_probe=True)), 'app-server', '--listen', 'stdio://'],
-                          cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW) as proc:
+    env['TOKIO_WORKER_THREADS'] = '1'
+    command = [str(desktop_codex(for_probe=True)), 'app-server', '--listen', 'stdio://']
+    deadline = time.monotonic() + 12
+    logs = app_server_logs()
+    if logs is not None:
+        with logs:
+            try:
+                return _query_account(home, login, command + ['--log-dir', logs.name], env, deadline)
+            except _HandshakeClosed:
+                # 旧 CLI 不支持日志目录选项。只在尚未发出 account/read 时回退一次。
+                if auth_signature(home) != login or time.monotonic() >= deadline:
+                    return None
+    return _query_account(home, login, command, env, deadline)
+
+
+def _query_account(home, login, command, env, deadline):
+    with subprocess.Popen(command, cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, creationflags=subprocess.DETACHED_PROCESS) as proc:
         def send(method, **fields):
             proc.stdin.write(json.dumps(dict(method=method, **fields)).encode()+b'\n')
             proc.stdin.flush()
 
-        timer = threading.Timer(12, proc.kill)
+        queried = False
+        timer = threading.Timer(max(0, deadline-time.monotonic()), proc.kill)
         timer.start()
         try:
             send('initialize', id=1, params=dict(clientInfo=dict(name='astra_hud', title='Astra', version='1')))
@@ -56,20 +87,34 @@ def read_account_key(home, login):
                 msg = json.loads(line)
                 if not isinstance(msg, dict) or 'method' in msg:
                     continue
-                if msg.get('id') == 1:
-                    if 'error' in msg:
+                if time.monotonic() >= deadline:
+                    return None
+                if msg.get('id') == 1 and not queried:
+                    if 'error' in msg or auth_signature(home) != login:
                         return None
                     send('initialized')
+                    queried = True
                     send('account/read', id=2, params=dict(refreshToken=False))
-                elif msg.get('id') == 2:
-                    return account_key(msg.get('result')) if auth_signature(home) == login else None
+                elif msg.get('id') == 2 and queried:
+                    if 'error' in msg or auth_signature(home) != login:
+                        return None
+                    return account_key(msg.get('result'))
+            if not queried:
+                raise _HandshakeClosed
+        except BrokenPipeError as exc:
+            if not queried:
+                raise _HandshakeClosed from exc
+            raise
         finally:
-            proc.stdin.close()
             try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-            timer.cancel()
+                with suppress(BrokenPipeError):
+                    proc.stdin.close()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            finally:
+                timer.cancel()
     return None
 
 
@@ -475,8 +520,6 @@ def recent_limit_events(home, *, cache=None):
 
 
 def read_local_limits(home, now=None):
-    import time
-
     now = time.time() if now is None else now
     boundary = AccountBoundary(home)
     best = None

@@ -389,8 +389,7 @@ class SkinTests(unittest.TestCase):
                 self.assertEqual(sand + COST_INSET, layout.cost_title.top)
                 self.assertLess(sand, layout.amounts.top)
             else:
-                self.assertEqual(sand + COST_INSET, layout.ant_footer.top)
-                self.assertGreaterEqual(layout.height - sand, 32)
+                self.assertEqual(sand, layout.height)
 
     def test_sticker_contrast_on_every_card(self):
         from transparent import contrast

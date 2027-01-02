@@ -10,12 +10,14 @@ import ctypes
 from ctypes import wintypes
 import json
 import math
+import queue
 import subprocess
 import os
 import sys
+import threading
 import time
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation, Signal, Slot
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation, Signal, Slot
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -30,7 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 import release
-from accounts import auth_signature, windows as quota_windows
+from accounts import app_server_logs, auth_signature, windows as quota_windows
 from astra_watch import visible_watch
 from composer import pace_ink
 from dubias_local import PROBE_COUNT, TurnRanking, guard_subscription, native_codex
@@ -45,18 +47,17 @@ from sizing import compute_drag_resize, effective_scale
 from skins import GLOBAL_THEMES, SKINS, hud_theme
 import skin_ocean
 import skin_industrial as steam
-import skin_forest
+import qt_scenes
 import skin_art
 from skin_scene import motion_allowed
-import skin_cosmos
-import global_cosmos
 from global_ocean import OceanFrame
 from global_view import client_frame, sample_regions, sample_surface, surface_matches, surface_style
 from scene_restart import BACKUP, SceneRestart
 from hud_model import QUOTA_ROW_HEIGHT
 from transparent import DEFAULT_BG, mix, palette, sample_points
 from runtime import RuntimeEngine
-from qt_dialogs import DialogActions, _TooltipBubble
+from qt_actions import DialogActions, _TooltipBubble
+from label_layout import ScenePainter
 from ui_language import Language
 from qt_painters import HUDPainting, WRAPPED_TEXT
 
@@ -98,13 +99,24 @@ def _qt_host_frame(frame, screens):
     return result
 
 
+class _GuardFailure(OSError):
+    """只传递固定的失败类别，避免状态文件包含账号、路径或原始回包。"""
+
+
 class GuardPoller:
     """仅在启用守护时复用一个 stdio 客户端。只读额度，不创建对话。"""
+    TIMEOUT = 15
+
     def __init__(self):
         self.process = self.launch = self.guard = None
         self.next_read = self.last_read = self.sent = 0
         self.error = ''
         self.request = 0
+        self._replies = queue.SimpleQueue()
+        self._read_ok = False
+        self.last_failure = None
+        self._logs = None
+        self._default_logs = False
 
     @staticmethod
     def _executable(home):
@@ -117,47 +129,96 @@ class GuardPoller:
             self.launch.cancel()
             self.launch = None
         if self.process:
-            self.process.closeWriteChannel()
-            if not self.process.waitForFinished(300):
-                self.process.kill()
-                self.process.waitForFinished(500)
-            self.process.deleteLater()
-            self.process = None
+            proc, self.process = self.process, None
+            self._replies = queue.SimpleQueue()
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=0.3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=0.5)
+        if self._logs is not None:
+            self._logs.cleanup()
+            self._logs = None
         self.guard = None
         self.next_read = self.sent = self.last_read = 0
         self.error = ''
+        self._read_ok = False
+        self.last_failure = None
 
     def _send(self, method, **params):
         line = json.dumps(dict(method=method, **params)).encode() + b'\n'
-        if self.process.write(line) != len(line):
+        if self.process.stdin.write(line) != len(line):
             raise OSError('CLI 管道不可写')
+        self.process.stdin.flush()
+
+    @staticmethod
+    def _listen(stream, replies):
+        # 每次启动独立队列。旧连接的迟到消息不会进入下一账号或下一次重连。
+        try:
+            with stream:
+                for line in stream:
+                    if line.endswith(b'\n'):
+                        replies.put((time.time(), line))
+        except OSError:
+            pass
+        finally:
+            replies.put(None)
 
     def _start(self, home, exe, now):
-        proc = self.process = QProcess()
-        proc.setStandardErrorFile(QProcess.nullDevice())
-        env = QProcessEnvironment()
+        env = {}
         for key in ('SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP',
                     'PATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'):
             if key in os.environ:
-                env.insert(key, os.environ[key])
-        env.insert('CODEX_HOME', str(home))
-        proc.setProcessEnvironment(env)
-        proc.setWorkingDirectory(str(home))
-        proc.start(exe, ['app-server', '--listen', 'stdio://'])
-        self.sent = now
+                env[key] = os.environ[key]
+        env['CODEX_HOME'] = str(home)
+        # 仅限额度子进程。单个在途查询与推送共用一个异步工作线程。
+        env['TOKIO_WORKER_THREADS'] = '1'
+        # 只隔离本次只读服务的诊断日志。另设 sqlite_home 会触发全部会话重新建索引。
+        command = [exe, 'app-server', '--listen', 'stdio://']
+        if not self._default_logs:
+            self._logs = app_server_logs()
+            if self._logs is not None:
+                command.extend(['--log-dir', self._logs.name])
+        # Windows 显式传递管道，避免为无界面的额度服务常驻一个 conhost。
         self.request = 1
+        proc = self.process = subprocess.Popen(
+            command, cwd=home, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, 'DETACHED_PROCESS', 0))
+        reader = threading.Thread(target=self._listen, args=(proc.stdout, self._replies),
+                                  name='astra-quota-reader', daemon=True)
+        try:
+            reader.start()
+        except RuntimeError as exc:
+            proc.stdout.close()
+            self.close()
+            raise OSError('无法启动额度读取线程') from exc
+        self.sent = now
         self._send('initialize', id=1, params=dict(clientInfo=dict(
             name='astra_hud', title='Astra', version=release.VERSION)))
 
     def _receive(self, now):
         latest = None
-        while self.process.canReadLine():
-            obj = json.loads(bytes(self.process.readLine()))
+        while True:
+            try:
+                reply = self._replies.get_nowait()
+            except queue.Empty:
+                break
+            if reply is None:
+                raise _GuardFailure('pipe_closed')
+            arrived, line = reply
+            if self.sent and arrived - self.sent > self.TIMEOUT:
+                raise _GuardFailure('late_reply')
+            obj = json.loads(line)
             if not isinstance(obj, dict):
                 raise ValueError
             if obj.get('id') == self.request and self.sent and 'method' not in obj:
                 if not isinstance(obj.get('result'), dict):
-                    raise ValueError
+                    raise _GuardFailure('rpc_error' if 'error' in obj else 'invalid_reply')
                 observed, self.sent = self.sent, 0
                 if self.request == 1:
                     self._send('initialized')
@@ -174,7 +235,9 @@ class GuardPoller:
             if not isinstance(row, dict) or (row.get('limitId') or 'codex') != 'codex' or not quota_windows(row):
                 if 'method' in obj:
                     continue
-                raise ValueError
+                raise _GuardFailure('invalid_limits')
+            if 'method' not in obj:
+                self._read_ok = True
             if observed >= self.last_read:
                 self.last_read, self.error = observed, ''
                 latest = (row, observed)
@@ -202,18 +265,39 @@ class GuardPoller:
                 if now >= self.next_read:
                     self.launch = auto.pool.submit(self._executable, auto.home)
                 return
-            if self.process.state() == QProcess.NotRunning or (self.sent and now-self.sent > 15):
-                raise OSError('额度查询超时或中断')
+            if self.process.poll() is not None:
+                raise _GuardFailure('process_exit')
             latest = self._receive(now)
+            if self.sent and now - self.sent > self.TIMEOUT:
+                raise _GuardFailure('timeout')
             if not self.sent and now >= self.next_read:
                 self.request += 1
                 self._send('account/rateLimits/read', id=self.request)
                 self.sent, self.next_read = now, now+guard.interval
             return latest
-        except (OSError, ValueError, subprocess.TimeoutExpired):
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            if isinstance(exc, _GuardFailure):
+                reason = exc.args[0]
+            elif self.process is None:
+                reason = 'launch'
+            else:
+                reason = 'invalid_reply' if isinstance(exc, ValueError) else 'pipe_error'
+            # 只有本连接此前成功读过额度，才允许一次超时后在下一计划时刻重连。
+            # close 清除成功标记。新连接首次失败、服务报错或无效数据仍按原策略退避。
+            scheduled = self._read_ok and self.request > 1 and reason in ('late_reply', 'timeout')
+            retry = max(now, self.next_read) if scheduled else now + max(60, guard.interval)
+            # 旧版 CLI 可能不认识 --log-dir。只在初始化阶段退出时回退一次，
+            # 尚未发送额度请求。正常查询的失败退避与回复期限保持不变。
+            if (self._logs is not None and self.request == 1
+                    and reason in ('process_exit', 'pipe_closed', 'pipe_error')):
+                self._default_logs = True
+                retry = now
+            failure = dict(reason=reason, at=int(now), retry_at=int(retry),
+                           elapsed_ms=max(0, round((now - self.sent)*1000)) if self.sent else None)
             self.close()
             self.guard = guard
-            self.next_read = now + max(60, guard.interval)
+            self.last_failure = failure
+            self.next_read = retry
             self.error = '订阅额度暂不可用，继续按本地记录守护'
 
 
@@ -461,6 +545,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         self.update_composer_dots(False)
         self._sync_pulse_timer(False)
         self._activity_timer.stop()
+        if self._scene and self._scene.layer is not None and not self._scene.layer.paintingActive():
+            self._scene.layer = None
 
     def _ui_pos(self):
         p = self.pos()
@@ -553,6 +639,10 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 self.draw()
             if self.guard_dialog and self.guard_dialog.isVisible():
                 self.guard_dialog.refresh()
+            if self.skin == 'industrial' and getattr(sys, 'frozen', False):
+                self._scene.sync_backdrop(self.log_pool)
+            if self._scene and not self._activity_timer.isActive():
+                self._scene.release_idle_layer()
 
     def arm_install_probe(self, settings):
         # 仅独立安装版在获得单实例锁后读取安装器写入的标记。
@@ -722,13 +812,11 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             self._ready_sections = timing, trend, context
         return detail_layout(
             len(snap['quotas']), snap['feedback']['visible'], trend,
-            inline_cost=inline_cost, cost_inset=(skin_cosmos.COST_INSET if self.skin=='cosmos'
-                                                 else skin_ocean.COST_INSET if self.skin=='ocean' else 6 if self.skin in ('forest','industrial') else 0),
-            quota_row_height=skin_cosmos.ROW_HEIGHT if self.skin=='cosmos' else QUOTA_ROW_HEIGHT,
-            ant_height={'cosmos': 40, 'industrial': 38, 'forest': 25}.get(self.skin, 20),
-            # 海洋的常规底景容纳单行金额，其余精选主题还留出标题行。
-            scenery_height={'ocean': 38, 'forest': 57, 'industrial': 57, 'cosmos': 57}.get(self.skin, 0),
-            amount_height=22,
+            inline_cost=inline_cost, cost_inset=(qt_scenes.cosmos.COST_INSET if self.skin=='cosmos'
+                                                 else skin_ocean.COST_INSET if self.skin=='ocean' else 3 if self.skin in ('forest','industrial') else 0),
+            quota_row_height=qt_scenes.cosmos.ROW_HEIGHT if self.skin=='cosmos' else QUOTA_ROW_HEIGHT,
+            ant_height=15,
+            amount_height=20,
             note_height=note_height,
             breakdown_height=breakdown.height,
             context_open=self.context_open and bool(snap.get('context_window')),
@@ -741,6 +829,8 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         )
 
     def _target_geometry(self, state, snap):
+        if self._display_state != state:
+            self._hit_regions.clear()
         self._paint_snapshot = snap
         self._display_state = state
         self._expanded_cache = None
@@ -838,9 +928,9 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
     # --- Theme & transparent desktop sampling ---
     def _apply_skin_palette(self):
         self._paper_shell = None
-        self._scene = (skin_cosmos.Scene() if self.skin == 'cosmos' else
+        self._scene = (qt_scenes.cosmos.Scene() if self.skin == 'cosmos' else
                        skin_ocean.Scene() if self.skin == 'ocean' else
-                       skin_forest.Scene() if self.skin == 'forest' else
+                       qt_scenes.forest.Scene() if self.skin == 'forest' else
                        steam.Scene() if self.skin == 'industrial' else None)
         self._expanded_cache = None
         self.transparent_body = self.skin == 'transparent'
@@ -1089,7 +1179,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 self._surface_task = self.log_pool.submit(sample_surface, self.desktop_colors, hwnd, native)
             elif sky and all(size) and min(size) >= 100:
                 layer = sky.chart if sky.isVisible() else None
-                self._surface_task = sky.sampler.submit(global_cosmos.sample_sky, self.desktop_colors,
+                self._surface_task = sky.sampler.submit(qt_scenes.sky.sample_sky, self.desktop_colors,
                                                         hwnd, native, layer, sky.balance)
             elif not sky:
                 layer = self.global_view.water if self.global_view.isVisible() else None
@@ -1150,7 +1240,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                 return
             scene = 'ocean' if self._scene_style == 'light' else 'cosmos'
             if self._waiting_view is None:
-                self._waiting_view = OceanFrame() if scene == 'ocean' else global_cosmos.SkyFrame()
+                self._waiting_view = OceanFrame() if scene == 'ocean' else qt_scenes.sky.SkyFrame()
             view = self._waiting_view
         elif self._waiting_view:
             self._clear_waiting_view()
@@ -1166,7 +1256,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             view.sync(area, self.host['hwnd'], motion)
             return
         view.sync(area, self.host['hwnd'], motion,
-                             options.get('sky_location', global_cosmos.BEIJING),
+                             options.get('sky_location', qt_scenes.sky.BEIJING),
                              options.get('sky_labels', False), self.ui.en, self._scene_style,
                              lines=options.get('sky_lines', True))
 
@@ -1232,7 +1322,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if self.global_theme == 'ocean':
             return OceanFrame()
         if self.global_theme == 'cosmos':
-            return global_cosmos.SkyFrame()
+            return qt_scenes.sky.SkyFrame()
         return None
 
     def set_global_view(self, scene, *, interactive=False, restore_backup=False):
@@ -1324,7 +1414,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
 
     def _pulse_rect(self):
         scale = self.render_scale
-        return QRectF(9*scale, 11*scale, 20*scale, 23*scale).toAlignedRect()
+        return QRectF(9*scale, 8*scale, 20*scale, 24*scale).toAlignedRect()
 
     def _pulse_region(self):
         region = QRegion(self._pulse_rect())
@@ -1399,7 +1489,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
             # The regular UI heartbeat wakes a due meteor without animating between flights.
             if (passive and key == self._idle_frame and self._display_state == target
                     and not (self._hover_target or '').startswith('clock-')
-                    and not (isinstance(self._scene, skin_cosmos.Scene) and self._scene.meteor_due(time.monotonic()))):
+                    and not (self.skin == 'cosmos' and isinstance(self._scene, qt_scenes.cosmos.Scene) and self._scene.meteor_due(time.monotonic()))):
                 return
             self._idle_frame = key
         else:
@@ -1423,6 +1513,9 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         inline = self.composer_strip and self._display_state == 'pill'
         if inline:
             self._sync_pulse_timer(False)
+            self._activity_timer.stop()
+            if self._scene and self._scene.layer is not None and not self._scene.layer.paintingActive():
+                self._scene.layer = None
             speed, pace, waiting = snap['composer']
             self.update_composer_dots(waiting)
             badge = self._small_probe_badge()
@@ -1839,6 +1932,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
                                    completed=sum(not p.manual for p in auto.history), error=auto.error or auto.history_error)
         value['quota_guard'] = dict(modes=dict(auto.guard.modes), due=dict(auto.guard.due),
                                     interval=auto.guard.interval, last_poll=self.guard_poller.last_read,
+                                    last_failure=self.guard_poller.last_failure,
                                     running=bool(auto.guard_batch), error=auto.guard.error or self.guard_poller.error)
         value['fingerprint'] = latest.snapshot() if latest else dict(
             signal='idle', last_at=None, used=None, grade='', confidence=None, source=None)
@@ -1909,14 +2003,14 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         scene.begin(self.display_options, snap, w, h, p.deviceTransform().m11(), self.render_scale)
         self._hit_regions.clear()
         self._compaction_rect = self._activity_box = None
-        painter_type = steam.StampedPainter if self.skin=='industrial' else QPainter
         if self.skin=='industrial':
             source=(self.thread,self._display_state,self.display_options.get('rate_mode'))
             if source!=scene.source:
                 scene.drums=steam.DrumRollState()
                 scene.clocks.clear()
                 scene.source=source
-        with painter_type(scene.layer) as layer:
+        painter = steam.StampedPainter(scene.layer, scene) if self.skin=='industrial' else ScenePainter(scene.layer)
+        with painter as layer:
             layer.setRenderHints(p.renderHints())
             if self.skin == "forest":
                 layer.setRenderHint(QPainter.Antialiasing, False)
@@ -1958,7 +2052,7 @@ class QtHUDWindow(QWidget, RuntimeEngine, DialogActions, HUDPainting):
         if (self._hit_regions and not self._toast_text and not (self.composer_strip and self._display_state == 'pill')
                 and self._morph_anim.state() == QVariantAnimation.Stopped
                 and event.region().subtracted(self._pulse_region()).isEmpty()):
-            x, y, radius = (19, h/2, h/2) if self._display_state == 'pill' else (20, 23, 16)
+            x, y, radius = (19, h/2, h/2) if self._display_state == 'pill' else (20, 19, 16)
             self._draw_card_shell(p, w, h, radius, theme)
             if self._margin_motion:
                 skin_art.margin_effect(p, w, h, theme, time.monotonic())

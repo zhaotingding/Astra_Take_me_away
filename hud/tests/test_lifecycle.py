@@ -209,6 +209,7 @@ class StandaloneDesktopTests(unittest.TestCase):
             hud = created[0]
             try:
                 hud.settings_dialog.timer.stop()
+                self.assertFalse(hud.settings_dialog._controls_ready)
                 receipt = json.loads((root / 'instance.json').read_text(encoding='utf-8'))
                 self.assertEqual(receipt['version'], release.VERSION)
                 self.assertEqual(Path(receipt['data']), data)
@@ -222,6 +223,7 @@ class StandaloneDesktopTests(unittest.TestCase):
                 stop_cb()
                 app.processEvents()
                 self.assertFalse(hud.closed)
+                self.assertTrue(hud.settings_dialog._controls_ready)
                 self.assertIn('抽测或计分中', hud.settings_dialog.status.text())
 
                 # 抽测结束后再次请求退出，正常关闭浮窗
@@ -285,24 +287,46 @@ class NativeProcessTests(unittest.TestCase):
     def test_real_widget_tree_stops_and_starts_again_without_closing_codex(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);marker=root/'started.json'
-            code="import json,os,subprocess,sys,time\nfrom pathlib import Path\np=subprocess.Popen([sys.executable,'-c','import time;time.sleep(120)'])\nPath(__file__).with_name('started.json').write_text(json.dumps({'pid':os.getpid(),'worker':p.pid}))\ntime.sleep(120)\n"
+            code="""import json,os,subprocess,sys,time
+from pathlib import Path
+p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(120)'])
+marker=Path(__file__).with_name('started.json')
+tmp=marker.with_suffix('.tmp')
+tmp.write_text(json.dumps({'pid':os.getpid(),'worker':p.pid}))
+tmp.replace(marker)
+time.sleep(120)
+"""
             (root/'widget.py').write_text(code,encoding='utf-8')
             runner=Runner(dict(plugin_root=str(root),pythonw=sys.executable,data=str(root)),grace=.1,stop_timeout=.1)
-            try:
-                self.assertEqual(runner.step(True,0),'start')
+            def started():
                 until=time.monotonic()+5
                 while not marker.exists() and time.monotonic()<until:time.sleep(.03)
-                first=json.loads(marker.read_text());child=runner.child
-                self.assertIsNotNone(runner.job.handle)
-                runner.step(False,1);self.assertEqual(runner.step(False,2),'stop')
-                self.assertIsNotNone(child.poll());self.assertIsNone(runner.child)
+                data=json.loads(marker.read_text())
+                self.assertEqual(data['pid'], runner.child.pid)
+                marker.unlink()
+                return data
+
+            def wait_worker(pid):
                 import ctypes
                 from ctypes import wintypes
                 k=ctypes.WinDLL('kernel32',use_last_error=True);k.OpenProcess.argtypes=[wintypes.DWORD,wintypes.BOOL,wintypes.DWORD];k.OpenProcess.restype=wintypes.HANDLE
                 k.WaitForSingleObject.argtypes=[wintypes.HANDLE,wintypes.DWORD];k.CloseHandle.argtypes=[wintypes.HANDLE]
-                handle=k.OpenProcess(0x100000,False,first['worker'])
-                if handle:self.assertEqual(k.WaitForSingleObject(handle,2000),0);k.CloseHandle(handle)
+                handle=k.OpenProcess(0x100000,False,pid)
+                if handle:
+                    try:self.assertEqual(k.WaitForSingleObject(handle,2000),0)
+                    finally:k.CloseHandle(handle)
+
+            try:
+                self.assertEqual(runner.step(True,0),'start')
+                first=started();child=runner.child
+                self.assertIsNotNone(runner.job.handle)
+                runner.step(False,1);self.assertEqual(runner.step(False,2),'stop')
+                self.assertIsNotNone(child.poll());self.assertIsNone(runner.child)
+                wait_worker(first['worker'])
                 self.assertEqual(runner.step(True,3),'start');self.assertNotEqual(runner.child.pid,first['pid'])
+                second=started()
             finally:runner.stop()
+            # Job 关闭后，第二轮孙进程可能还没释放临时工作目录。
+            wait_worker(second['worker'])
 
 if __name__=='__main__':unittest.main()

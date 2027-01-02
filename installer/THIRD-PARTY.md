@@ -1,6 +1,8 @@
 # Astra Take Me Away third-party components
 
 - The Windows installer bundles the Rust window collector (`AstraCaptureRust.exe`) and a C# fallback. See `Rust.txt` in this directory for Rust standard library licenses and notices for the compiled dependencies, including windows, serde_json and regex.
+- Builds with the optional Rust login supervisor (`AstraLauncher.exe`) include its standard library and dependency notices in `RustLauncher.txt`.
+- Optional `AstraToken.dll` uses the o200k_base vocabulary and segmentation rules from tiktoken 0.14 (MIT). The tiktoken notice and `RustToken.txt` cover the vocabulary implementation and Rust dependencies.
 
 - Astra Take Me Away by [zhaotingding](https://github.com/zhaotingding/Astra_Take_me_away) builds on [Codex TokenY1 v0.20.0 by yydmw7](https://github.com/yydmw7/codex-tokeny1-meter/tree/v0.20.0/plugins/codex-usage-meter). The application LICENSE contains the upstream MIT notice and the notice for these modifications.
 - Dubias lmfpd scoring code and detector ship with the upstream MIT notice in dubias/runtime. The adapter uses QuickJS-NG (MIT) and a native build of the upstream ranking module using WABT wasm2c (Apache-2.0, Copyright 2018 WebAssembly Community Group participants). See tools/prepare_dubias.py and dubias/bridge.c for the changes.
@@ -15,7 +17,7 @@
 
 - Stellar positions, visual magnitudes and B−V colour indices from [HYG v4.1](https://github.com/astronexus/HYG-Database/tree/main/hyg/CURRENT) by David Nash / Astronomy Nexus, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The atlas omits the Sun, selects stars through magnitude 7.5, converts right ascension to degrees and rounds coordinates and colour indices.
 - Constellation figures from [ConstellationLines](https://github.com/MarcvdSluys/ConstellationLines), copyright 2005–2026 Marc van der Sluys, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). HR paths are converted to undirected edges and duplicate strokes removed. Seven close pairs use the corresponding HYG system as checked against the [Yale Bright Star Catalogue, fifth edition](https://github.com/brettonw/YaleBrightStarCatalog).
-- The resulting data file `sky_catalog.json.gz` is distributed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). It contains the star rows and indexed connections. The separate program code retains its own license.
+- The resulting data file `sky_catalog.json.gz` and its optional binary representation `sky_catalog.bin` are distributed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The binary table converts the same positions to double-precision unit vectors and marks the indexed constellation endpoints. The separate program code retains its own license.
 
 ## GitHub Octicons
 

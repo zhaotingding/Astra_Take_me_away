@@ -8,7 +8,7 @@ import time
 
 from backports import zstd
 from catalog import _strip_win_verbatim, local_rollout, open_rollout, plain_path, rollout_owner
-from routing import normalized
+from routing import PackedTitle, normalized
 
 _MARKUP = re.compile(r'^(?:#{1,6}|[-*+]|[0-9]{1,3}[.)])\s+')
 _TEXT = re.compile(r'[^\W\d_]', re.UNICODE)
@@ -361,7 +361,12 @@ class VisibleMatch:
             excluded.append(row.get('name'))
             excluded.extend(row.get('aliases',()))
         for title in excluded:
-            if title:
+            if isinstance(title, PackedTitle):
+                # 项目正文核对才需要多行标题的排除键，不在每帧重复解压。
+                if title.line_keys is None:
+                    title.line_keys = _visible_lines(str(title))
+                visible.difference_update(title.line_keys)
+            elif title:
                 visible.difference_update(_visible_lines(title))
         if not visible:
             return None

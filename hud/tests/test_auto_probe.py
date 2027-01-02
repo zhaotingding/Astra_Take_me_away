@@ -537,6 +537,39 @@ class AutoProbeTests(unittest.TestCase):
         self.assertEqual([t.turn for t in reader.scan()], [second])
         self.assertEqual(reader.offsets[path][1], path.stat().st_size)
 
+    def test_recent_candidates_keep_ties_and_ignore_archived_or_background_rows(self):
+        self.db.executescript('''
+            CREATE INDEX idx_threads_updated_at ON threads(updated_at,id);
+            CREATE INDEX idx_threads_archived ON threads(archived);
+        ''')
+        first, path1 = self.create()
+        second, path2 = self.create()
+        older, _ = self.create()
+        archived, _ = self.create()
+        self.create(origin='cli')
+        self.create(source='agent')
+        self.db.execute('UPDATE threads SET updated_at=? WHERE id=?',(self.now+1,first))
+        self.db.execute('UPDATE threads SET updated_at=? WHERE id=?',(self.now-1,older))
+        self.db.execute('UPDATE threads SET archived=1 WHERE id=?',(archived,))
+        self.db.commit()
+        a, b = self.append(path1,age=-1), self.append(path2,age=-1)
+        reader = DesktopTurns(self.home, self.now)
+        self.assertEqual([i for i,_,_ in reader._desktop_rows()],[first,second])
+        self.assertEqual([turn.turn for turn in reader.scan()],[a,b])
+        self.assertEqual(reader.scan(),[])
+        self.detect.assert_not_called()
+
+    def test_candidate_query_without_rowid_and_without_secondary_index(self):
+        self.db.executescript('''
+            DROP TABLE threads;
+            CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path,created_at,updated_at,
+                originator,thread_source,archived,agent_role,attached_thread_parent_id) WITHOUT ROWID;
+        ''')
+        ident,path = self.create()
+        reader = DesktopTurns(self.home,self.now-10)
+        self.assertEqual(reader._desktop_rows(),[(ident,path,self.now-1)])
+        self.detect.assert_not_called()
+
     def test_unchanged_index_still_follows_appended_turns_without_sql(self):
         reader = DesktopTurns(self.home, self.now - 10)
         _, path = self.create()
@@ -678,6 +711,40 @@ class AutoProbeTests(unittest.TestCase):
         self.auto.configure(False, False, 37)
         restored = self.make_probe()
         self.assertEqual((restored.mode, restored.percent), ('关闭', 37))
+        self.detect.assert_not_called()
+
+    def test_temporary_windows_lock_does_not_undo_opt_out_on_restart(self):
+        replace = Path.replace
+        attempts = []
+
+        def transient(source, target):
+            attempts.append(source)
+            if len(attempts) <= 2:
+                error = PermissionError('temporary lock')
+                error.winerror = 5 if len(attempts) == 1 else 32
+                raise error
+            return replace(source, target)
+
+        with patch.object(Path, 'replace', transient):
+            self.auto.configure(False, False, 37)
+        self.assertFalse(self.auto.error)
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(len(set(attempts)), 1)
+        restored = self.make_probe()
+        self.assertEqual((restored.mode, restored.percent), ('关闭', 37))
+        self.detect.assert_not_called()
+
+    def test_persistent_windows_lock_preserves_previous_file_and_reports_failure(self):
+        before = self.auto.path.read_bytes()
+        error = PermissionError('denied')
+        error.winerror = 5
+        with patch.object(Path, 'replace', side_effect=error) as replace:
+            self.auto.configure(False, False, 37)
+        self.assertTrue(self.auto.error)
+        self.assertFalse(self.auto.enabled)
+        self.assertEqual(replace.call_count, 4)
+        self.assertEqual(self.auto.path.read_bytes(), before)
+        self.assertFalse(list(self.home.glob('astra-auto.json.*.tmp')))
         self.detect.assert_not_called()
 
     def test_daily_first_message_in_old_chat_survives_restart_and_resets_at_midnight(self):

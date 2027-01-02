@@ -68,9 +68,16 @@ class DetectionTests(unittest.TestCase):
                 task = Detection(home=home, target=TARGET, effort='medium')
             self.addCleanup(task.close)
             env = spawn.call_args.kwargs['env']
-            with patch.dict(os.environ, env, clear=True), patch('worker.subprocess.Popen') as cli:
+            with patch.dict(os.environ, dict(env, TOKIO_WORKER_THREADS='12'), clear=True), \
+                    patch('worker.subprocess.Popen') as cli:
                 cli.return_value.communicate.return_value = (b'', b'')
                 worker.collect({'codex-cli-path':'mock', 'model':TARGET, 'timeout':3, 'effort':'medium'}, {'prompt':'test'})
+                kwargs = cli.call_args.kwargs
+                self.assertEqual(kwargs['creationflags'], subprocess.DETACHED_PROCESS)
+                self.assertEqual(kwargs['env'], dict(env, TOKIO_WORKER_THREADS='1'))
+                self.assertEqual(os.environ['TOKIO_WORKER_THREADS'], '12')
+                for stream in ('stdin', 'stdout', 'stderr'):
+                    self.assertEqual(kwargs[stream], subprocess.PIPE)
                 args = cli.call_args.args[0]
                 self.assertIn('respect_system_proxy', args)
                 self.assertIn('--ignore-user-config', args)

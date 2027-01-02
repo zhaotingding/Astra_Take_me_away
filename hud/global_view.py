@@ -6,8 +6,9 @@ import os
 import json
 import time
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QPainter
+from backports import zstd
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtGui import QBackingStore, QColor, QImage, QPainter, QRegion, QWindow
 from PySide6.QtWidgets import QWidget
 
 from native_window import configure_hwnd, windows_dll
@@ -141,14 +142,11 @@ def above_host(surface, host):
     user.SetWindowPos(surface, previous, 0, 0, 0, 0, 0x0213)  # no move/size/activation/owner change
 
 
-class Decoration(QWidget):
-    def __init__(self):
-        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus |
-                         Qt.WindowTransparentForInput | Qt.NoDropShadowWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
+_LAYER_FLAGS = (Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus |
+                Qt.WindowTransparentForInput | Qt.NoDropShadowWindowHint)
 
+
+class _FollowHost:
     def follow(self, bounds, host):
         if self.geometry() != bounds:
             self.setGeometry(bounds)
@@ -159,7 +157,170 @@ class Decoration(QWidget):
             above_host(int(self.winId()), host)
 
 
-class CachedScene(Decoration):
+class Decoration(QWidget, _FollowHost):
+    def __init__(self):
+        super().__init__(None, _LAYER_FLAGS)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+
+
+class _SceneImage:
+    """无损保存大幅静态背景。鱼群和流星仍在各自的窗口绘制。"""
+
+    def __init__(self, image):
+        self._size = image.size()
+        self._format = image.format()
+        self._stride = image.bytesPerLine()
+        # 反推原生底色只读少量坐标。每次未命中最多还原约 96 KiB。
+        self._rows = max(1, 98304 // self._stride)
+        chunk = self._stride * self._rows
+        pixels = image.constBits()
+        self._parts = [zstd.compress(pixels[i:i+chunk], 1) for i in range(0, len(pixels), chunk)]
+        self._colors = {}
+        self._image = image
+
+    def size(self):
+        return self._size
+
+    def width(self):
+        return self._size.width()
+
+    def height(self):
+        return self._size.height()
+
+    def isNull(self):
+        return False
+
+    def pixelColor(self, x, y):
+        if not (0 <= x < self.width() and 0 <= y < self.height()):
+            return QColor()
+        key = (x, y)
+        color = self._colors.get(key)
+        if color is None:
+            if len(self._colors) >= 128:
+                self._colors.clear()
+            image = self._image
+            if image is not None:
+                color = image.pixelColor(x, y)
+            else:
+                index, offset = divmod(y, self._rows)
+                color = self._part(index).pixelColor(x, offset)
+            self._colors[key] = color
+        return color
+
+    def _part(self, index):
+        raw = zstd.decompress(self._parts[index])
+        return QImage(raw, self.width(), len(raw) // self._stride, self._stride, self._format)
+
+    def paint(self, painter, bounds):
+        resizing = self._size != bounds.size()
+        if self._image is None and not resizing and painter.deviceTransform().isIdentity():
+            # 等比原位重绘不需要分配第二张全屏图。缩放和高 DPI 仍采用整图采样。
+            for i in range(len(self._parts)):
+                painter.drawImage(0, i * self._rows, self._part(i))
+        elif resizing:
+            painter.drawImage(bounds, self._for_paint(True))
+        else:
+            painter.drawImage(0, 0, self._for_paint(False))
+
+    def _for_paint(self, resizing):
+        # 首帧直接交付原图。拖动时复用一张全尺寸旧图，避免每帧重新解压。
+        image = self._image
+        if image is None:
+            image = QImage(self._size, self._format)
+            if image.isNull():
+                return image
+            target = image.bits()
+            offset = 0
+            for part in self._parts:
+                raw = zstd.decompress(part)
+                target[offset:offset+len(raw)] = raw
+                offset += len(raw)
+        self._image = image if resizing else None
+        return image
+
+
+def _render_scene(render, *key):
+    result = render(*key)
+    image = result[0] if isinstance(result, tuple) else result
+    if (image.sizeInBytes() < 4 * 1024 * 1024 or image.devicePixelRatio() != 1
+            or image.format() != QImage.Format_ARGB32_Premultiplied):
+        return result
+    try:
+        packed = _SceneImage(image)
+    except (MemoryError, zstd.ZstdError):
+        return result
+    return (packed, *result[1:]) if isinstance(result, tuple) else packed
+
+
+def _draw_background(painter, bounds, image):
+    if isinstance(image, _SceneImage):
+        image.paint(painter, bounds)
+    elif image is not None:
+        if image.size() == bounds.size():
+            painter.drawImage(0,0,image)
+        else:
+            painter.drawImage(bounds,image)
+
+
+class _WindowsBackground(QWindow, _FollowHost):
+    """Windows 分层窗口保留上次提交的画面。只在整幅重画期间持有全屏缓冲。"""
+    def __init__(self):
+        super().__init__()
+        self.setFlags(_LAYER_FLAGS)
+        fmt = self.format()
+        fmt.setAlphaBufferSize(8)
+        self.setFormat(fmt)
+
+    def refresh_background(self):
+        if self.isExposed():
+            self._flush_background()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Windows 放大分层窗口时不会自动重绘新增区域。拖动时先缩放旧底图。
+        self.refresh_background()
+
+    def event(self, event):
+        result = super().event(event)
+        if event.type() == QEvent.DevicePixelRatioChange:
+            self.refresh_background()
+        return result
+
+    def paintEvent(self, event):
+        self._flush_background()
+
+    def _flush_background(self):
+        if self.size().isEmpty():
+            return
+        bounds = QRect(QPoint(), self.size())
+        region = QRegion(bounds)
+        store = QBackingStore(self)
+        store.resize(self.size())
+        store.beginPaint(region)
+        try:
+            with QPainter(store.paintDevice()) as painter:
+                painter.setCompositionMode(QPainter.CompositionMode_Source)
+                painter.fillRect(bounds, Qt.transparent)
+                # 与 QWidget 保持同一混合路径。分数 DPI 下 Source 的缩放采样会偏移。
+                painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
+                _draw_background(painter, bounds, self.background_image())
+        finally:
+            store.endPaint()
+        store.flush(region)
+
+
+class _WidgetBackground(Decoration):
+    def refresh_background(self):
+        self.update()
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            _draw_background(painter, self.rect(), self.background_image())
+
+
+class CachedScene(_WindowsBackground if os.name == 'nt' else _WidgetBackground):
     """One background job at a time. Keep the old full-resolution image during a drag."""
     def __init__(self, worker_name):
         super().__init__()
@@ -205,14 +366,8 @@ class CachedScene(Decoration):
                 return result
         if current != key:
             self.pending_key = key
-            self.pending = self.renderer.submit(render, *key)
+            self.pending = self.renderer.submit(_render_scene, render, *key)
         return None
 
-    def paint_cached(self, image):
-        if image is None:
-            return
-        with QPainter(self) as p:
-            if image.size() == self.size():
-                p.drawImage(0,0,image)
-            else:
-                p.drawImage(self.rect(),image)
+    def background_image(self):
+        raise NotImplementedError

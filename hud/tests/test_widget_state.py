@@ -15,6 +15,122 @@ A='00000001-0000-7000-8000-000000000001'
 B='00000002-0000-7000-8000-000000000002'
 
 class WidgetStateTests(unittest.TestCase):
+    def test_idle_encoder_release_rechecks_usage_visibility_and_generation(self):
+        from context_mix import local_encoder
+        from runtime import ENCODER_IDLE_SECONDS
+
+        w = self.widget()
+        w.closed = False
+        w.log_pool = Mock()
+        w._encoder_idle = None
+        self.addCleanup(local_encoder.cache_clear)
+        self.assertIsNotNone(local_encoder())
+        with patch('runtime.time.monotonic') as clock:
+            for change in ('text', 'expanded', 'switched', 'closed'):
+                clock.return_value = 0
+                w._check_idle_encoder(True)
+                w._check_idle_encoder(False)
+                clock.return_value = ENCODER_IDLE_SECONDS - 1
+                w._check_idle_encoder(False)
+                w.log_pool.submit.assert_not_called()
+                clock.return_value += 1
+                w._check_idle_encoder(False)
+                w.log_pool.submit.assert_called_once()
+                release = w.log_pool.submit.call_args.args[0]
+                w.log_pool.reset_mock()
+                if change == 'text':
+                    local_encoder().encode_ordinary('new')
+                elif change == 'expanded':
+                    w._check_idle_encoder(True)
+                elif change == 'switched':
+                    w.epoch += 1
+                else:
+                    w.closed = True
+                release()
+                self.assertEqual(local_encoder.cache_info().currsize, 1)
+
+    def test_idle_encoder_preserves_incremental_log_and_snapshot(self):
+        import json
+        from context_mix import local_encoder
+        from hud_fixtures import amount, obj, raw, snap, start
+        from telemetry import SessionTelemetry
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        w = RuntimeEngine()
+        w._init_runtime_state(home=root/'home', data=root/'data')
+        w.draw = Mock()
+        self.addCleanup(w.shutdown_background)
+        self.addCleanup(local_encoder.cache_clear)
+        path = root/'s1.jsonl'
+
+        def append(*events):
+            with path.open('a', encoding='utf8') as stream:
+                for event in events:
+                    if event['payload'].get('type') == 'token_count':
+                        event['payload']['info']['model_context_window'] = 2000
+                    stream.write(json.dumps(event)+'\n')
+
+        def poll(now, visible=False):
+            with patch.object(w, '_needs_context_mix', return_value=visible), \
+                    patch('runtime.time.monotonic', return_value=now):
+                w.poll_logs_once()
+                w.log_pool.submit(lambda: None).result(timeout=10)
+                w.pump_queue()
+            self.assertIsNone(w.error)
+
+        append(start(), obj('response_item', dict(type='message', role='user',
+               content=[dict(type='input_text', text='上文')]), 1), raw(), snap())
+        w.sessions = [dict(id='s1', name='test', files=[str(path)])]
+        w.bind('s1', manual=True)
+        w.log_pool.submit(lambda: None).result(timeout=10)
+        w.pump_queue()
+        tail = w.tail
+        snapshot, offsets = tail.context_mix.snapshot, tail.offsets.copy()
+        self.assertIsNotNone(snapshot)
+        poll(0)
+        poll(100, visible=True)
+        poll(110)
+        poll(200)
+        self.assertEqual(local_encoder.cache_info().currsize, 1)
+        poll(500)
+        self.assertEqual(local_encoder.cache_info().currsize, 0)
+        poll(501, visible=True)
+        self.assertIs(w.tail, tail)
+        self.assertIs(tail.context_mix.snapshot, snapshot)
+        self.assertEqual(tail.offsets, offsets)
+        self.assertEqual(local_encoder.cache_info().currsize, 0)
+        append(obj('response_item', dict(type='function_call_output', call_id='a', output='新结果'), 3),
+               raw('r2', s=4), snap(amount(i=230), s=5))
+        # 即使 Rust 词表尚未加载完，主线程也能拿到新用量，不展示上一批分类。
+        from threading import Event
+        started, resume = Event(), Event()
+
+        def wait_for_encoder():
+            started.set()
+            if not resume.wait(5):
+                raise AssertionError('encoder stalled')
+            return local_encoder()
+
+        with patch('context_mix.local_encoder', side_effect=wait_for_encoder):
+            try:
+                w.poll_logs_once()
+                self.assertTrue(started.wait(5))
+                w.pump_queue()
+                self.assertTrue(tail.mix_pending)
+                self.assertIsNone(w.performance['context_mix'])
+                self.assertEqual(w.total, 250)
+            finally:
+                resume.set()
+                w.log_pool.submit(lambda: None).result(timeout=10)
+                w.pump_queue()
+        self.assertFalse(tail.mix_pending)
+        self.assertEqual(w.performance['context_mix'], tail.context_mix.snapshot)
+        self.assertEqual(local_encoder.cache_info().currsize, 1)
+        reference = SessionTelemetry(path, 's1').poll()
+        self.assertEqual(vars(tail.context_mix), vars(reference.context_mix))
+        self.assertEqual(tail.totals, reference.totals)
+        self.assertEqual(tail.offsets, reference.offsets)
+
     def test_live_initialization_does_not_open_report_database(self):
         with tempfile.TemporaryDirectory() as folder:
             w = RuntimeEngine()

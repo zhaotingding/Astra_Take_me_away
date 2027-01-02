@@ -125,6 +125,13 @@ class LayerScene:
             if dirty is None or dirty.intersects(area):
                 draw(p, min(self.last, until))
 
+    def release_idle_layer(self):
+        # 已提交的静态画面由窗口保留。没有局部任务时，下次绘制本来就会重建整帧。
+        # 等待一秒，避免拖动、悬停或连续重绘时反复分配。保留底板和独立的文字缓存。
+        if (self.layer is not None and not self.jobs and not self.active_motion
+                and not self.layer.paintingActive() and time.monotonic() - self.last >= 1):
+            self.layer = None
+
     def running(self):
         return self.enabled and any(end > self.last for _, _, end in self.jobs)
 

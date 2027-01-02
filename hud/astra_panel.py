@@ -1214,7 +1214,7 @@ class ModelPanel(QDialog):
             for session in self.host.sessions:
                 ident = session['id']
                 if ident in threads:
-                    value = session.get('name') or ''
+                    value = str(session.get('name') or '')
                     if value and value != ident[:18]:
                         names[ident] = ' '.join(value.split())
         counts = Counter(names.values())

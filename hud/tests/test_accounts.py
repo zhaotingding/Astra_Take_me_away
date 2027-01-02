@@ -12,6 +12,62 @@ from meter import read_official
 
 RAW=dict(limit_id='codex',primary=dict(used_percent=20,window_minutes=300,resets_at=10000),secondary=dict(used_percent=30,window_minutes=10080,resets_at=20000))
 class AccountTests(unittest.TestCase):
+    def test_identity_transport_retries_only_before_read_and_cleans_owned_logs(self):
+        import os
+        import subprocess
+        from unittest.mock import MagicMock
+        from accounts import account_key, auth_signature, read_account_key
+        account = dict(account=dict(type='chatgpt'), userId='user',
+                       workspaceRouting=dict(chatgptAccountId='workspace'))
+        init = b'{"id":1,"result":{}}\n'
+        reply = json.dumps(dict(id=2, result=account)).encode()
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            marker = home/'auth.json'
+            marker.touch()
+            for case in ('ok', 'legacy', 'ended', 'login_changed', 'invalid', 'expired'):
+                children = []
+                logs = []
+                def start(command, **kwargs):
+                    child = MagicMock()
+                    child.__enter__.return_value = child
+                    children.append(child)
+                    self.assertEqual(kwargs['creationflags'], subprocess.DETACHED_PROCESS)
+                    self.assertEqual(kwargs['env']['TOKIO_WORKER_THREADS'], '1')
+                    self.assertEqual(kwargs['env']['CODEX_HOME'], str(home))
+                    if len(children) == 1:
+                        self.assertEqual(command[4], '--log-dir')
+                        logs.append(Path(command[5]))
+                        self.assertTrue(logs[-1].is_dir())
+                    else:
+                        self.assertEqual(command, ['codex.exe','app-server','--listen','stdio://'])
+                    def lines():
+                        if len(children) == 1 and case in ('legacy', 'expired'):
+                            if case == 'expired':
+                                clock.return_value += 12
+                            return
+                        yield init
+                        yield init
+                        if case == 'ended':
+                            return
+                        if case == 'login_changed':
+                            marker.write_text('different')
+                        yield b'{"id":2,"result":{}}' if case == 'invalid' else reply
+                    child.stdout = lines()
+                    return child
+                with self.subTest(case=case), patch('accounts.desktop_codex', return_value='codex.exe'), \
+                        patch('accounts.subprocess.Popen', side_effect=start), patch('accounts.threading.Timer'), \
+                        patch.dict(os.environ, TOKIO_WORKER_THREADS='12'), \
+                        patch('accounts.time.monotonic', return_value=100) as clock:
+                    result = read_account_key(home, auth_signature(home))
+                    self.assertEqual(result, account_key(account) if case in ('ok','legacy') else None)
+                    self.assertEqual(len(children), 2 if case == 'legacy' else 1)
+                    reads = [json.loads(call.args[0]) for p in children for call in p.stdin.write.call_args_list
+                             if json.loads(call.args[0])['method'] == 'account/read']
+                    self.assertEqual([r['params'] for r in reads], [] if case == 'expired' else [dict(refreshToken=False)])
+                    self.assertEqual(os.environ['TOKIO_WORKER_THREADS'], '12')
+                    self.assertFalse(logs[0].exists())
+
     def test_quota_scan_includes_a_resumed_chat_in_an_old_directory(self):
         from accounts import recent_limit_events
         import os

@@ -500,7 +500,7 @@ class Scene(LayerScene):
         self.last = now
 
     def scenery(self, p, w, h, t, pill, compact, layout):
-        floor = layout.scenery_top - 1 if layout else h
+        floor = layout.cost_title.top - 1 if (layout and layout.cost_title.height) else h
         self.draw_backdrop(p, w, h, t, pill, compact, (floor,), shell)
         if pill or h < 84:
             return

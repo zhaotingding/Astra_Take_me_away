@@ -236,6 +236,93 @@ class OceanTests(unittest.TestCase):
                 w.deleteLater()
                 self.app.sendPostedEvents(None,QEvent.DeferredDelete)
 
+    @unittest.skipUnless(os.name=='nt','Windows layered windows')
+    def test_static_layer_survives_buffer_release_resize_hide_and_restore(self):
+        from PySide6.QtTest import QTest
+        from hud_fixtures import expose_test_host
+        from hud_qt import _qt_host_frame
+
+        class Host(QWidget):
+            def paintEvent(self, event):
+                with QPainter(self) as p:
+                    p.fillRect(self.rect(),QColor(16,48,80))
+
+        host = Host(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
+        host.setAttribute(Qt.WA_ShowWithoutActivating)
+        screen = self.app.primaryScreen().availableGeometry()
+        host.setGeometry(screen.left()+30,screen.top()+50,358,210)
+        sea = OceanFrame()
+        user, gdi = windows_dll('user32'), windows_dll('gdi32')
+        user.GetDC.argtypes = [wintypes.HWND]
+        user.GetDC.restype = wintypes.HDC
+        user.ReleaseDC.argtypes = [wintypes.HWND,wintypes.HDC]
+        user.WindowFromPoint.argtypes = [wintypes.POINT]
+        user.WindowFromPoint.restype = wintypes.HWND
+        gdi.GetPixel.argtypes = [wintypes.HDC,ctypes.c_int,ctypes.c_int]
+        gdi.GetPixel.restype = ctypes.c_uint32
+
+        def follow():
+            self.app.processEvents()
+            frame = _qt_host_frame(client_frame(owner),self.app.screens())
+            sea.follow(QRect(frame['x'],frame['y'],frame['width'],frame['height']),hwnd)
+
+        def sample():
+            # 只取本测试宿主内三个已核对归属的点，不保存屏幕图像。
+            QTest.qWait(60)
+            b = client_frame(owner)
+            colors = set()
+            dc = user.GetDC(None)
+            try:
+                for f in (.2,.5,.85):
+                    x,y = b['x']+int(b['width']*f),b['y']+int(b['height']*f)
+                    self.assertEqual(user.WindowFromPoint(wintypes.POINT(x,y)),hwnd)
+                    colors.add(gdi.GetPixel(dc,x,y))
+            finally:
+                user.ReleaseDC(None,dc)
+            self.assertNotIn(0xffffffff, colors)
+            self.assertEqual(len(colors),1)
+            return colors.pop()
+
+        try:
+            host.show()
+            self.app.processEvents()
+            hwnd = int(host.winId())
+            owner = dict(hwnd=hwnd,pid=os.getpid())
+            expose_test_host(hwnd)
+            base = sample()
+            follow()
+            self.assertEqual(sample(),base)
+            sea.water = QImage(sea.size(),QImage.Format_ARGB32_Premultiplied)
+            sea.water.fill(QColor(0,255,0,128))
+            from global_view import _draw_background
+            modes = []
+            def observe(painter,bounds,image):
+                modes.append(painter.compositionMode())
+                _draw_background(painter,bounds,image)
+            with patch('global_view._draw_background',side_effect=observe):
+                sea.refresh_background()
+            self.assertEqual(modes,[QPainter.CompositionMode_SourceOver])
+            blended = sample()
+            self.assertNotEqual(blended,base)
+            host.resize(420,285)
+            follow()
+            self.assertEqual(sample(),blended)
+            host.move(host.x()+10,host.y()+10)
+            follow()
+            self.assertEqual(sample(),blended)
+            sea.suspend()
+            self.assertEqual(sample(),base)
+            follow()
+            self.assertEqual(sample(),blended)
+            sea.water.fill(Qt.transparent)
+            sea.refresh_background()
+            self.assertEqual(sample(),base)
+        finally:
+            sea.dispose()
+            host.close()
+            host.deleteLater()
+            self.app.sendPostedEvents(None,QEvent.DeferredDelete)
+
     @unittest.skipUnless(os.name=='nt','Windows click-through')
     def test_school_moves_without_repainting_water_or_intercepting_mouse(self):
         from hud_fixtures import expose_test_host

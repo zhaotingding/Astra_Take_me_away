@@ -9,7 +9,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPen
 
 from global_view import CachedScene, Decoration, SCENE_TIMING, native_color, sample_regions
 from transparent import rgb
-from sky_atlas import BEIJING, NAMES, project
+from sky_atlas import BEIJING, NAMES, catalog, project
 from skin_cosmos import disk, glow, star, stroke
 from skin_scene import motion_allowed, tint
 
@@ -324,6 +324,8 @@ class SkyFrame(CachedScene):
         self.suspend()
         self.sampler.shutdown(wait=False, cancel_futures=True)
         self.renderer.shutdown(wait=True, cancel_futures=True)
+        # 切离星空时释放星表。临时失焦仅 suspend，避免切窗反复读盘。
+        catalog.cache_clear()
         self.meteor.deleteLater()
         self.deleteLater()
 
@@ -338,7 +340,7 @@ class SkyFrame(CachedScene):
         if result is not None:
             self.chart,self.counts = result
             self.chart_key = key
-            self.update()
+            self.refresh_background()
 
     def sync(self, bounds, host, motion, location=BEIJING, labels=False, english=False, style='black', lines=True):
         if bounds is None or bounds.width()<460 or bounds.height()<320:
@@ -356,5 +358,5 @@ class SkyFrame(CachedScene):
         else:
             self.meteor.stop()
 
-    def paintEvent(self, event):
-        self.paint_cached(self.chart)
+    def background_image(self):
+        return self.chart

@@ -1,7 +1,9 @@
 """由本地轮次、工具调用和最后一笔用量记录构建浮窗统计。"""
 from heapq import nlargest
+import marshal
 import math
 import time
+from backports import zstd
 
 
 def valid_ms(value):
@@ -9,21 +11,44 @@ def valid_ms(value):
 
 
 class TurnClock:
+    __slots__ = ('ttft', 'first_seen', 'calls', 'names', 'spans', 'model_spans',
+                 'output_spans', 'started', 'observed', '_packed')
+
     def __init__(self):
         self.ttft = self.first_seen = None
-        self.calls = {}
-        self.names = {}
-        self.spans = set()
-        self.model_spans = set()
-        self.output_spans = set()
-        self.started = {}
+        # 普通用量记录没有分段或工具事件。只在收到对应事件时分配容器。
+        self.calls = self.names = self.started = None
+        self.spans = self.model_spans = self.output_spans = None
         self.observed = False
+        self._packed = None
+
+    def compact(self):
+        """在轮次结束或历史测速缓存后合并计时明细，迟到的事件仍能续写。"""
+        if self._packed is not None:
+            return
+        if sum(len(c) for c in (self.calls, self.names, self.started,
+                                self.spans, self.model_spans, self.output_spans) if c) < 4:
+            return
+        # ID、工具名和时间戳前缀在长轮次中反复出现。短轮次继续使用原容器。
+        raw = marshal.dumps((self.calls, self.names, self.started,
+                             self.spans, self.model_spans, self.output_spans), 2)
+        self._packed = zstd.compress(raw, -3)
+        self.calls = self.names = self.started = None
+        self.spans = self.model_spans = self.output_spans = None
+
+    def _restore(self):
+        if self._packed is not None:
+            # 只读本实例从内部容器生成的字节，不解析文件中的序列化数据。
+            (self.calls, self.names, self.started,
+             self.spans, self.model_spans, self.output_spans) = marshal.loads(zstd.decompress(self._packed))
+            self._packed = None
 
     def first(self, at):
         if valid_ms(at):
             self.first_seen = min(self.first_seen, at) if self.first_seen is not None else at
 
     def item(self, payload):
+        self._restore()
         item = payload.get('item') or {}
         kind = item.get('type')
         begin, end = payload.get('started_at_ms'), payload.get('completed_at_ms')
@@ -34,44 +59,65 @@ class TurnClock:
         if key and (model or tool):
             if payload.get('type') == 'item_started':
                 if valid_ms(begin):
+                    if self.started is None:
+                        self.started = {}
                     self.started[key] = (begin, kind, model)
                     self.observed = True
                 return
-            opened = self.started.pop(key, None)
+            opened = self.started.pop(key, None) if self.started else None
             if opened and begin is None:
                 begin = opened[0]
         if model:
             self.observed = True
             self.first(begin)
             if valid_ms(begin) and valid_ms(end) and end >= begin:
-                self.model_spans.add((begin, end))
+                span = (begin, end)
+                if self.model_spans is None:
+                    self.model_spans = set()
+                self.model_spans.add(span)
                 if kind == 'AgentMessage':
-                    self.output_spans.add((begin, end))
+                    self._add_output(span)
         elif tool and valid_ms(begin) and valid_ms(end) and end >= begin:
             self.observed = True
+            if self.spans is None:
+                self.spans = set()
             self.spans.add((begin, end))
+
+    def _add_output(self, span):
+        if self.output_spans is None:
+            self.output_spans = set()
+        self.output_spans.add(span)
 
     def call(self, kind, call_id, at, created, name=None):
         if not at or not call_id:
             return
+        self._restore()
         self.observed = True
+        if self.calls is None:
+            self.calls = {}
         pair = self.calls.setdefault(call_id, [None, None])
         if kind.endswith('_output'):
             pair[1] = at * 1000
         else:
             pair[0] = at * 1000
             if isinstance(name, str) and name.isascii() and name.replace('_','').isalnum():
+                if self.names is None:
+                    self.names = {}
                 self.names[call_id] = name[:40]
             if valid_ms(created) and created <= at:
                 self.first(created * 1000)
                 if created < at:
-                    self.output_spans.add((created * 1000, at * 1000))
+                    self._add_output((created * 1000, at * 1000))
 
     def output_windows(self, row):
         """按用量记录划分请求。只配对已结束的生成事件，排除请求前的排队与工具等待。"""
-        if row.start is None or not row.output_samples:
+        self._restore()
+        if row.start is None or not row.output_samples or not self.output_spans:
             return 0, 0
-        spans = sorted(self.model_spans | self.output_spans)
+        spans = self.output_spans
+        if self.model_spans:
+            spans = self.model_spans | spans
+        spans = sorted(spans)
         cursor = 0
         previous = row.start * 1000
         tokens = duration = 0
@@ -109,6 +155,7 @@ class TurnClock:
         return tokens, non_tool_at(last) - non_tool_at(first)
 
     def values(self, row, now, *, elapsed_ms=None):
+        self._restore()
         start = row['start']
         total = row['duration_ms']
         if elapsed_ms is not None:
@@ -130,21 +177,23 @@ class TurnClock:
         # 工具发出至返回与执行事件可能重叠，按墙钟区间的并集计时。
         start *= 1000
         finish = start + total
-        spans = list(self.spans)
+        spans = list(self.spans or ())
         running = []
-        for ident, (a, b) in self.calls.items():
+        calls = self.calls.items() if self.calls else ()
+        for ident, (a, b) in calls:
             if a is None or (b is None and row['complete']) or (b is not None and b < a):
                 return out
             spans.append((a, finish if b is None else b))
             if b is None and a <= finish:
-                running.append((a, self.names.get(ident, '')))
+                running.append((a, self.names.get(ident, '') if self.names else ''))
         if row['complete'] and self.started:
             return out
-        other = [(a, kind) for a, kind, model in self.started.values() if not model and a <= finish]
+        started = self.started.values() if self.started else ()
+        other = [(a, kind) for a, kind, model in started if not model and a <= finish]
         spans.extend((a,finish) for a,_ in other)
         # 同一个工具可能同时发出调用记录和执行事件，优先按调用 ID 统计。
         active = running or other
-        generating = [a for a, _, model in self.started.values() if model and a <= finish]
+        generating = [a for a, _, model in started if model and a <= finish]
         if active:
             out.update(tool_count=len(active), tool_wait=not generating,
                        tool_elapsed_ms=round(finish-min(a for a,_ in active)),
@@ -158,7 +207,7 @@ class TurnClock:
         for a,b in spans:
             add(a,b,False)
         if edges:
-            for a,b in self.model_spans:
+            for a,b in self.model_spans or ():
                 add(a,b,True)
             for a in generating:
                 add(a,finish,True)
@@ -202,8 +251,15 @@ def model_rate(output, timing):
 
 def turn_metrics(tail):
     row = tail.turns.get(tail.turn)
-    timing = row['clock'].values(row, time.time()) if row else {}
     revision = getattr(tail, 'recent_revision', None)
+    # 完成后的计时不再随墙钟变化。迟到事件由 _touch 更新历史版本。
+    complete = row is not None and row['complete'] and revision is not None
+    if complete:
+        key = (tail.turn, revision)
+        previous = tail.finished_timing
+        if previous and previous[0] == key:
+            return dict(previous[1])
+    timing = row['clock'].values(row, time.time()) if row else {}
     cached = getattr(tail, 'duration_cache', None)
     if revision is None or not cached or cached[0] != revision:
         recent = nlargest(10, (r for r in tail.turns.values() if r['complete']),
@@ -214,6 +270,9 @@ def turn_metrics(tail):
         if revision is not None:
             tail.duration_cache = cached
     timing['average_ms'], timing['average_count'] = cached[1:]
+    if complete:
+        row['clock'].compact()
+        tail.finished_timing = key, dict(timing)
     return timing
 
 

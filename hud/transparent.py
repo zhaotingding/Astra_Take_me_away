@@ -7,6 +7,16 @@ from statistics import median
 
 KEY='#010203'
 DEFAULT_BG='#211f1f'
+TRANSIENT_POPUP_CLASSES = frozenset({
+    '#32768',
+    'NotifyIconOverflowWindow',
+    'TopLevelWindowForOverflowXamlIsland',
+    'OwlElectron_NotifyIconHostWindow',
+    'Shell_TrayWnd',
+    'Shell_SecondaryTrayWnd',
+    'Xaml_WindowedPopupClass',
+    'Windows.UI.Core.CoreWindow',
+})
 
 def rgb(value):
     return tuple(int(value[i:i+2],16) for i in (1,3,5))
@@ -65,6 +75,9 @@ class DesktopColors:
         self.u.GetWindowThreadProcessId.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.DWORD)]
         self.u.GetAncestor.argtypes=[wintypes.HWND,wintypes.UINT];self.u.GetAncestor.restype=wintypes.HWND
         self.u.WindowFromPoint.argtypes=[wintypes.POINT];self.u.WindowFromPoint.restype=wintypes.HWND
+        self.u.GetClassNameW.argtypes=[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int];self.u.GetClassNameW.restype=ctypes.c_int
+        self.u.GetWindowLongPtrW.argtypes=[wintypes.HWND,ctypes.c_int];self.u.GetWindowLongPtrW.restype=ctypes.c_ssize_t
+        self.u.GetWindow.argtypes=[wintypes.HWND,wintypes.UINT];self.u.GetWindow.restype=wintypes.HWND
         self.g.GetPixel.argtypes=[wintypes.HDC,ctypes.c_int,ctypes.c_int];self.g.GetPixel.restype=wintypes.DWORD
 
     def cursor(self):
@@ -90,6 +103,34 @@ class DesktopColors:
             return False
         return (front.left < strip.right and strip.left < front.right
                 and front.top < strip.bottom and strip.top < front.bottom)
+
+    def is_transient_popup(self, hwnd):
+        """识别系统托盘菜单、任务栏跳转列表及应用右键/悬浮弹窗，避免置顶浮窗遮挡菜单。"""
+        if not self.available or not hwnd:
+            return False
+        get_cls = getattr(self.u, 'GetClassNameW', None)
+        if get_cls is not None:
+            buf = ctypes.create_unicode_buffer(128)
+            if get_cls(hwnd, buf, 128) and buf.value in TRANSIENT_POPUP_CLASSES:
+                return True
+        get_long = getattr(self.u, 'GetWindowLongPtrW', None)
+        if get_long is None:
+            return False
+        style = int(get_long(hwnd, -16)) & 0xFFFFFFFF
+        ex = int(get_long(hwnd, -20)) & 0xFFFFFFFF
+        if ex & 0x00000080:  # WS_EX_TOOLWINDOW
+            return True
+        if (style & 0x80000000) and not (style & (0x00040000 | 0x00C00000)):  # 无边框纯 WS_POPUP
+            return True
+        get_win = getattr(self.u, 'GetWindow', None)
+        if get_win is not None and bool(get_win(hwnd, 4)) and (ex & 0x00000008):  # 置顶被拥有弹窗
+            return True
+        return False
+
+    def foreground_popup_covers(self, host, overlay):
+        if not self.foreground_covers(host, overlay):
+            return False
+        return self.is_transient_popup(self.foreground())
 
     def is_uncovered(self, points, allowed):
         # 检查目标坐标是否未被其他窗口遮挡（用于多屏场景下 Codex 失焦但仍可见时保持显示）

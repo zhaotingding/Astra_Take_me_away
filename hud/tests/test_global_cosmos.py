@@ -145,6 +145,16 @@ class SkyTests(unittest.TestCase):
         with patch('global_cosmos.project',return_value=(dots,{})):
             self.assertEqual(stars,render(False,False)[0])
 
+    def test_sky_catalog_retained_on_suspend_and_released_after_dispose(self):
+        sky = SkyFrame()
+        try:
+            catalog()
+            sky.suspend()
+            self.assertEqual(catalog.cache_info().currsize,1)
+        finally:
+            sky.dispose()
+        self.assertEqual(catalog.cache_info().currsize,0)
+
     def test_chart_refresh_and_location_changes(self):
         sky = SkyFrame()
         sky.resize(880,560)

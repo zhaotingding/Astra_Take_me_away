@@ -1,15 +1,15 @@
 """Theme-specific painting inside the HUD's existing logical rectangles."""
 from functools import lru_cache
+import label_layout as labels
 import skin_ocean as ocean
-import skin_forest as forest
 import skin_industrial as steam
-import skin_cosmos as cosmos
+import qt_scenes
 from skin_scene import remaining_arcs, tint
 import math
 import re
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainterPath, QPen, QPolygonF
 
 
 def dialog_edge(theme, default='', *, frameless=False):
@@ -108,9 +108,9 @@ def chip(p, box, t, color, *, badge=False, radius=9):
     if t['shell']=='industrial':
         return steam.chip(p,box,t,color,badge)
     if t['shell']=='forest':
-        return forest.chip(p,box,t,color,badge)
+        return qt_scenes.forest.chip(p,box,t,color,badge)
     if style == 'star_pill':
-        return cosmos.chip(p,box,color,badge=badge)
+        return qt_scenes.cosmos.chip(p,box,color,badge=badge)
     if style == 'pebble':
         return ocean.chip(p, box, color, badge)
     fill = QColor(color) if badge else tint(color, 34)
@@ -185,11 +185,11 @@ def tile(p, box, t, fill, edge=None, *, slot=0):
         p.restore()
         return
     if style == 'forest':
-        forest.tile(p,box,t,fill,edge)
+        qt_scenes.forest.tile(p,box,t,fill,edge)
         p.restore()
         return
     if style == 'star_glass':
-        cosmos.tile(p,box,t,fill,edge)
+        qt_scenes.cosmos.tile(p,box,t,fill,edge)
         p.restore()
         return
     if style == 'bubble_glass':
@@ -259,11 +259,11 @@ def base_number_font(style, size, bold):
     return f
 
 
-def number_font(style, size, text, width, *, bold=True):
+def number_font(style, size, text, width, *, bold=True, scene=False):
     f = QFont(base_number_font(style, size, bold))
-    while f.pixelSize()>9 and QFontMetricsF(f).horizontalAdvance(text)>width:
+    while f.pixelSize()>9 and labels.advance(f, text, scene=scene)>width:
         f.setPixelSize(f.pixelSize()-1)
-    return f
+    return QFont(labels.direct(f, text, scene=scene))
 
 
 # Segments run clockwise from the top. The last stroke is the centre bar.
@@ -433,7 +433,7 @@ def dial(p, box, percent, ticks, t):
     if t['shell']=='industrial':
         return steam.countdown_gauge(p,box,percent,ticks)
     if t['shell']=='forest':
-        return forest.tree_ring(p,box,percent,'',t,ticks)
+        return qt_scenes.forest.tree_ring(p,box,percent,'',t,ticks)
     p.save()
     style = t['gauge_style']
     polygon = style in ('bricks','skew')
@@ -526,6 +526,6 @@ def margin_effect(p, w, h, theme, now):
                 p.drawRect(QRectF(-1.8,-3,3.6,6))
             else:
                 p.setOpacity(.58*opacity)
-                cosmos.star(p,QPointF(),3.6+wave,theme['accent'])
+                qt_scenes.cosmos.star(p,QPointF(),3.6+wave,theme['accent'])
             p.restore()
     p.restore()

@@ -248,21 +248,21 @@ def estimate(tail, state, *, request_turn=None):
         canonical = row.requests
         requests = [] if ident == request_turn else None
         if canonical:
-            samples = ((rid, tail.requests[(ident, rid)], *meta) for rid, meta in row.price_requests.items())
+            samples = row.price_requests.billable()
         else:
-            samples = ((None, *sample) for sample in row.price_fallback)
+            samples = ((None, count_tokens(delta), delta['reasoning_output_tokens'], *meta)
+                       for delta, *meta in row.price_fallback)
         contexts = effective_history(row.price_contexts)
         scopes = (turn, session)
         turn_efforts = set()
         speeds = set()
         first_usage = None
-        for rid, values, at, model, tier, effort, has_reasoning in samples:
+        for rid, tokens, reasoning, at, model, tier, effort, has_reasoning in samples:
             model, tier, effort = resolve_sample_identity(model, tier, effort, at, contexts, settings)
             turn_efforts.add(effort)
             if model:
                 models.add(model)
             assumed |= not bool(tier)
-            tokens = count_tokens(values)
             quote = _quote(tokens, model, tier, at, catalog)
             if requests is not None and rid is not None:
                 requests.append(_request_detail(rid, at, model, tier, effort, quote.multiplier, quote))
@@ -272,7 +272,7 @@ def estimate(tail, state, *, request_turn=None):
             if at is not None and (first_usage is None or at < first_usage):
                 first_usage = at
             for scope in scopes:
-                scope.add(quote, tier, effort, values['reasoning_output_tokens'] if has_reasoning else None)
+                scope.add(quote, tier, effort, reasoning if has_reasoning else None)
             for i, count in enumerate(tokens):
                 observed[i] += count
                 accounted[i] += count

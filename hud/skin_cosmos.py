@@ -24,10 +24,11 @@ from PySide6.QtGui import (
     QTextLayout,
     QTextOption,
 )
+import label_layout as labels
 from skin_scene import LayerScene, remaining_arcs, tint
 
-ROW_HEIGHT = 82
-COST_INSET = 4
+ROW_HEIGHT = 62
+COST_INSET = 2
 SILVER = '#9cb0cc'
 ICE = '#85a7dc'
 ATLAS_NIGHT = '#040814'
@@ -270,7 +271,7 @@ def draw_stat(p, rect, flags, text):
     if not re.search('[0-9]', text):
         p.drawText(rect, flags, text)
         return
-    layout, height, lines, stars, weight = stat_layout(text, p.font(), rect.width(), int(flags))
+    layout, height, lines, stars, weight = stat_layout(text, labels.direct(p.font(), text, scene=True), rect.width(), int(flags))
     p.save()
     p.setClipRect(rect, Qt.IntersectClip)
     p.translate(rect.left(), rect.center().y() - height / 2)
@@ -873,6 +874,9 @@ def space_ant(p, box, phase=0):
     # Side view. The helmet and the body move together, the feet swing in opposition.
     p.save()
     p.translate(box.center())
+    scale = min(1.0, box.height() / 38.0)
+    if scale < 1.0:
+        p.scale(scale, scale)
     step = sin(phase * 4 * pi)
     p.translate(-2 * phase, -abs(step) * 1.3)
     outline = '#0a1221'
@@ -1103,10 +1107,10 @@ def meteor_bands(w, h, layout):
         return [QRectF(19, 31, w - 38, 10), QRectF(22, 70, w - 44, 13)] if h >= 100 else []
     bands = []
     if layout.speed.height:
-        bands.append(QRectF(18, layout.turn_heading.top - 16, w - 36, 14))
-        bands.append(QRectF(148, layout.speed.top + 44, w - 170, 14))
+        bands.append(QRectF(18, layout.turn_heading.top - 7, w - 36, 10))
+        bands.append(QRectF(148, layout.speed.top + 38, w - 170, 12))
     for row in range(int(layout.quotas.height // ROW_HEIGHT)):
-        bands.append(QRectF(75, layout.quotas.top + 25 + row * ROW_HEIGHT, w - 98, 36))
+        bands.append(QRectF(75, layout.quotas.top + 21 + row * ROW_HEIGHT, w - 98, 32))
     return bands
 
 
