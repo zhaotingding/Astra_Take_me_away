@@ -423,6 +423,7 @@ def main():
     parser.add_argument('--recovery', action='store_true', help='Run destructive failure cases only in a new test root')
     parser.add_argument('--missing-base', action='store_true', help='Simulate a missing runtime file in a fresh delta test')
     parser.add_argument('--missing-registration', action='store_true', help='Exercise repair in an isolated test profile')
+    parser.add_argument('--stale-registration', action='store_true', help='Exercise a stale desktop version during a delta upgrade')
     parser.add_argument('--root', type=Path, help='New test directory for both program and test data')
     args = parser.parse_args()
     if not __debug__:
@@ -464,6 +465,9 @@ def main():
         parser.error('--missing-base requires an isolated upgrade with a matching delta')
     if args.missing_registration and (not args.root or args.recovery or args.missing_base):
         parser.error('--missing-registration requires a separate test root')
+    if args.stale_registration and (not args.root or not Channel.delta or args.recovery
+                                    or args.missing_base or args.missing_registration):
+        parser.error('--stale-registration requires a separate test root and a matching delta')
     if args.root:
         folder = args.root.resolve()
         folder.mkdir(parents=True)
@@ -484,7 +488,7 @@ def main():
     with ThreadingHTTPServer(('127.0.0.1',49261), Channel) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            exercise(args.recovery, server, args.missing_base, args.missing_registration)
+            exercise(args.recovery, server, args.missing_base, args.missing_registration, args.stale_registration)
         finally:
             server.shutdown()
     if args.uninstall:
@@ -493,7 +497,28 @@ def main():
         print('PASS. Installed test profile retained for manual wizard checks.', flush=True)
 
 
-def exercise(recovery, server, missing_base, missing_registration):
+def check_stale_registration(process):
+    # 只改本次隔离安装的登记。保留旧程序运行，先验证坏文件不会被误当成登记过期。
+    assert APP.endswith('-Test') and DEST.parent == ROOT.parents[1]
+    stale = '1.4.3-beta.2' if OLD != '1.4.3-beta.2' else '1.4.3-beta.1'
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+        assert Path(winreg.QueryValueEx(key, 'InstallLocation')[0]).resolve() == DEST
+        assert winreg.QueryValueEx(key, 'DisplayVersion')[0] == OLD
+        winreg.SetValueEx(key, 'DisplayVersion', 0, winreg.REG_SZ, stale)
+    before = snapshot()
+    path = DEST/'app'/'使用说明.md'
+    original = path.read_bytes()
+    try:
+        path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+        attempt = subprocess.run([str(DIST/NEW/Channel.delta), '/S', '/UPDATE'], timeout=90)
+        assert attempt.returncode == 31 and process.poll() is None
+        assert snapshot() == before and not (DEST/'.incoming').exists()
+    finally:
+        path.write_bytes(original)
+    print('PASS stale registration and changed old file refused before stopping client', flush=True)
+
+
+def exercise(recovery, server, missing_base, missing_registration, stale_registration=False):
     install_into_empty_directory()
     process = subprocess.Popen([str(EXE)])
     wait('instance.json', lambda state: state['version'] == OLD and state['pid'] == process.pid)
@@ -564,6 +589,8 @@ def exercise(recovery, server, missing_base, missing_registration):
         finally:
             (ROOT/'held-inventory').rename(inventory)
         print('PASS refused missing inventory before stopping old client', flush=True)
+    if stale_registration:
+        check_stale_registration(process)
     click('install')
     process.wait(timeout=120)
     instance = wait('instance.json', lambda s: s['version'] == NEW and s['pid'] != process.pid, 55)
@@ -574,10 +601,10 @@ def exercise(recovery, server, missing_base, missing_registration):
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG) as key:
         assert winreg.QueryValueEx(key, 'DisplayVersion')[0] == NEW
         assert Path(winreg.QueryValueEx(key, 'InstallLocation')[0]).resolve() == DEST
-    if missing_registration:
+    if missing_registration or stale_registration:
         until(setup_finished)
         assert 'code=0' in (ROOT/'last-install.ini').read_text()
-        print('PASS recovered missing registration from a verified running installation', flush=True)
+        print('PASS recovered registration from a verified running installation', flush=True)
     state = wait('state.json', lambda s: s.get('pid') == instance['pid'] and s.get('version') == NEW
                  and s['language'] == 'en' and not s['visible']
                  and (('No newer stable or beta' in s['status'] and s['beta']) if beta else 'Up to date' in s['status']))

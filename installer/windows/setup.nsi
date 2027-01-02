@@ -177,10 +177,10 @@ Function .onInit
     ${EndIf}
   ${EndIf}
   !ifdef DELTA_FROM
-    ; 分隔符也参与匹配，避免 beta.1 错配 beta.10。
-    ${StrLoc} $2 ",${DELTA_FROM}," ",$1," ">"
+    ; 先核对实际安装版本。登记过期时由助手校验受保护清单后修复。
+    !insertmacro Worker 'check-delta "${DELTA_FROM}"'
     ${If} $Old == ""
-    ${OrIf} $2 == ""
+    ${OrIf} $Result != 0
       MessageBox MB_ICONSTOP "$(DeltaBase)" /SD IDOK
       !insertmacro SetupResult 31
       Abort

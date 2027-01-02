@@ -328,9 +328,10 @@ internal static class InstallTransaction
 
     // MSIX 私有视图可能有安装记录，普通桌面进程却读不到。启动回执仅用于定位，
     // 必须由目录身份、当前用户保护的文件清单和逐文件校验共同确认旧安装。
-    static int RepairRegistration(string candidate, bool auto)
+    static int RepairRegistration(string candidate, bool auto, string sources = null)
     {
         string location = Value("InstallLocation");
+        if (sources != null) Require(!String.IsNullOrEmpty(location) && location != "s");
         if (location != null && location != "s")
         {
             Require(location.StartsWith("s", StringComparison.Ordinal));
@@ -356,10 +357,17 @@ internal static class InstallTransaction
         Require(identity != null && Regular(At(candidate, "Uninstall.exe"), false) &&
                 Regular(At(candidate, "astra.ini"), false) &&
                 File.ReadAllLines(At(candidate, "astra.ini")).Contains("id="+id));
-        string files = ReadInventory(dir, identity);
-        Require(Entries(files).Any(e => Paths.Equals(e.Name, Exe)));
+        Require(Regular(At(dir, Exe), false));
         string installed = FileVersionInfo.GetVersionInfo(At(dir, Exe)).FileVersion;
         Require(!String.IsNullOrEmpty(installed));
+        if (sources != null)
+        {
+            // 桌面和 MSIX 的登记可能停在不同版本。先按磁盘版本判断增量是否适用。
+            Require(sources.Split(',').Contains(installed));
+            if (Value("DisplayVersion") == "s"+installed) return 0;
+        }
+        string files = ReadInventory(dir, identity);
+        Require(Entries(files).Any(e => Paths.Equals(e.Name, Exe)));
         Verify(dir, new State { IncomingId = identity, Files = files, Version = installed });
 
         // 不覆盖指向其他安装的登记，也不在修复阶段排队抽检。
@@ -795,6 +803,7 @@ internal static class InstallTransaction
                     {
                         case "recover": return Recover();
                         case "repair": return RepairRegistration(args[1], args[2] == "1");
+                        case "check-delta": return RepairRegistration(null, false, args[1]);
                         case "begin": error = Conflict; return Begin(args[1], args[2], args[3] == "1");
                         case "activate": error = InvalidPayload; return Activate(Load(), args.Length > 1 ? args[1] : null);
                         case "commit": error = RegisterFailed; return Commit(Load());

@@ -123,6 +123,8 @@ conda run --no-capture-output -n codex-usage-astra python -s installer/build.py 
 
 升级定位失败时检查 `%LOCALAPPDATA%\Astra_Take_me_away\last-install.ini` 和当前桌面进程可见的安装登记。可在独立测试目录使用 `--group installer --missing-registration` 模拟丢失位置和版本，验证清单缺失时拒绝修复、恢复清单后原位升级。不要在正式安装上模拟删除登记。
 
+Windows 桌面与 MSIX 进程可能读到不同的版本登记。增量安装以原目录内 AstraHUD.exe 的实际版本核对来源。登记过期时，校验当前用户保护的文件清单及全部旧文件后再修复。使用 `--group installer --stale-registration` 和独立测试目录验证损坏文件会阻止修复，文件恢复后同一份增量包可以原位升级。
+
 ## 本地回归
 
 Windows 打包时由 [steam_material.py](../hud/steam_material.py) 为六张仪表材质生成 `_internal/steam-textures.bin`。与原始 JPEG 和 PNG 一并放入安装清单。更新或替换原图后从同一源重新构建，保留压缩原图以便缺失或损坏时回退。隔离升级检查映射数量，界面回归检查各材质的格式、偏移、像素比和渲染结果。
