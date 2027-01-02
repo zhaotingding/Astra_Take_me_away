@@ -5,7 +5,7 @@
 
 # Astra Take Me Away
 
-**Windows x64** · Codex Desktop · v1.4.2
+**Windows x64** · Codex Desktop · v1.4.3
 
 ---
 
@@ -49,7 +49,7 @@
 
 #### Codex 全局主题
 
-**Windows 正式版** · [查看 v1.4.2 更新说明](https://github.com/zhaotingding/Astra_Take_me_away/releases/tag/v1.4.2)
+**Windows 正式版** · [查看 v1.4.3 更新说明](https://github.com/zhaotingding/Astra_Take_me_away/releases/tag/v1.4.3)
 
 右键浮窗，打开 **外观主题 → Codex 全局主题**。全局主题和浮窗皮肤分别保存，你可以让鱼群游过代码，也可以在星空下放一个海洋浮窗。两种场景都不阻挡点击。下图截自 Windows 版 Codex 的新聊天页，已遮挡个人信息。
 
@@ -152,7 +152,7 @@
 
 Monitor live generation speed, context window usage, remaining quota, and model fingerprints right beside Codex Desktop on Windows x64.
 
-**Windows v1.4.2** · [Watch fish swim past your code or turn the whole Codex window into a star map.](#codex-global-themes)
+**Windows v1.4.3** · [Watch fish swim past your code or turn the whole Codex window into a star map.](#codex-global-themes)
 
 **Contents:** [Quick Start](#quick-start) · [UI Preview](#ui-preview) ([Codex global themes](#codex-global-themes) · [Featured themes](#featured-themes) · [Three views](#three-views) · [Quota Guard](#quota-guard) · [Panel Customization](#panel-customization) · [Model Fingerprints](#model-fingerprints)) · [Notes](#notes) · [Attribution & License](#attribution--license) · [User Guide (ZH)](使用说明.md) · [Releases](https://github.com/zhaotingding/Astra_Take_me_away/releases) · [Issues](https://github.com/zhaotingding/Astra_Take_me_away/issues)
 
@@ -186,7 +186,7 @@ Open the [latest release page](https://github.com/zhaotingding/Astra_Take_me_awa
 
 #### Codex global themes
 
-**Windows stable release** · [See what’s new in v1.4.2](https://github.com/zhaotingding/Astra_Take_me_away/releases/tag/v1.4.2)
+**Windows stable release** · [See what’s new in v1.4.3](https://github.com/zhaotingding/Astra_Take_me_away/releases/tag/v1.4.3)
 
 This version follows windows with a bundled Rust collector and automatically falls back to C# on failure. It improves matching for chats with identical titles and speed estimates after long initial waits. No Rust installation is needed.
 
